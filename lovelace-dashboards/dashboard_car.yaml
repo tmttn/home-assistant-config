@@ -1,0 +1,93 @@
+---
+views:
+- icon: mdi:car-electric
+  max_columns: 4
+  path: car
+  sections:
+  - cards:
+    - grid_options:
+        columns: full
+      type: custom:car-panel-card
+    column_span: 4
+    type: grid
+  - cards:
+    - heading: Last 24 hours
+      icon: mdi:chart-timeline-variant
+      type: heading
+    - entities:
+      - color: '#5fb88a'
+        entity: sensor.bizzylectric_battery_level
+        name: Battery
+      grid_options:
+        columns: full
+      hours_to_show: 24
+      type: history-graph
+    - entities:
+      - color: '#6ea8e0'
+        entity: sensor.bizzylectric_charger_power
+        name: Car
+      - color: '#f0b453'
+        entity: sensor.power_production_now
+        name: Solar
+      grid_options:
+        columns: full
+      hours_to_show: 24
+      type: history-graph
+    - entities:
+      - entity: input_select.ev_charging_session
+        name: Session
+      - entity: binary_sensor.bizzylectric_charge_cable
+        name: Cable
+      grid_options:
+        columns: full
+      hours_to_show: 24
+      type: history-graph
+    column_span: 2
+    type: grid
+  - cards:
+    - heading: Charged per day
+      icon: mdi:battery-charging-outline
+      type: heading
+    - chart_type: bar
+      days_to_show: 30
+      entities:
+      - color: '#6ea8e0'
+        entity: sensor.bizzylectric_energy_added
+        name: Energy added
+      grid_options:
+        columns: full
+      hide_legend: true
+      period: day
+      stat_types:
+      - change
+      type: statistics-graph
+    - heading: Comfort
+      heading_style: subtitle
+      icon: mdi:car-seat-heater
+      type: heading
+    - entity: climate.bizzylectric_climate
+      features:
+      - hvac_modes:
+        - 'off'
+        - heat_cool
+        style: icons
+        type: climate-hvac-modes
+      - type: target-temperature
+      grid_options:
+        columns: 12
+      name: Climate
+      type: tile
+    - entity: switch.bizzylectric_defrost
+      grid_options:
+        columns: 6
+      name: Defrost
+      type: tile
+    - entity: switch.bizzylectric_sentry_mode
+      grid_options:
+        columns: 6
+      name: Sentry
+      type: tile
+    column_span: 2
+    type: grid
+  title: Car
+  type: sections
