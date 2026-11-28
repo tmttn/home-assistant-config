@@ -122,6 +122,35 @@ logging in again; the old automation configs are in the ha-mcp `edits` backups o
 - **Energy: grid export too high** — skips its nag while smart charging can absorb the surplus.
 
 
+## Car dashboard
+
+The **Car** dashboard (`dashboard-car`, sidebar, since 2026-11-29) shows everything above on one page.
+Its top section is `custom:car-panel-card` (`www/car-panel/car-panel.js`, no dependencies, same look as
+the house-panel cards on Overview):
+
+- **Battery**: big % and range, a bar with marks at the minimum, the morning target (with its time) and
+  the charge limit; the fill takes the session colour (sun / grid / boost) and moves while charging.
+- **Session**: Idle / Solar / Grid / Boost, a headline and one sentence on *why*, built from the same rules
+  as the automations (below minimum, deadline start, poor forecast, waiting for 500 W surplus, boost paused
+  on the peak, ...), plus amps, kW, "full at" and energy added.
+- **Controls**: Smart charging, Charge full now (boost), the car's charge switch (only when plugged in at
+  home) and Preheat. Tap toggles, long-press opens more-info.
+- **Power**: solar, grid import/export and car, import against the month peak with the cap (peak − 300 W),
+  charge current against the peak-safe amps and the charger max, and the 2-min surplus with the start/stop
+  thresholds.
+- **Plan**: minimum, morning target, limit, sun left today and tomorrow (poor/good against the minimum
+  forecast), and whether the deadline start is on. Each row opens its helper.
+- **Car**: lock, doors/windows/trunks, cabin and outside temperature, Sentry, tyre pressure in bar
+  (red below 2.2), odometer, software update.
+
+Below it: 24-hour graphs (battery, car vs solar power, session and cable timeline), energy charged per day
+(30 days, statistics of `sensor.bizzylectric_energy_added`) and comfort tiles (climate, defrost, Sentry).
+
+Every entity in the card has a default in `DEFAULTS` and can be overridden under `entities:` in the card
+config. The card is registered as resource `/local/car-panel/car-panel.js?v=<VERSION>`: after editing the
+file, bump `VERSION` and the `?v=` on the resource (31-day cache). The dashboard exports to
+`lovelace-dashboards/dashboard_car.yaml` through `sensor.lovelace_dashboard_car_last_updated`.
+
 ## Capacity tariff
 
 Flemish grid costs include a capacity tariff on the highest 15-minute average import of each month
