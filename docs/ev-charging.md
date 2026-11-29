@@ -103,6 +103,10 @@ logging in again; the old automation configs are in the ha-mcp `edits` backups o
     and a push (tag `ev_boost_paused`) says so. It resumes on its own once 6 A or more fits for 3 min
     (hysteresis 5/6 A, also checked after an HA restart); the push is cleared on resume or session end.
     A long pause can let the car sleep, so the resume command may cost a wake (20 credits).
+  - Grid peak guard (since 2026-11-29): a grid session uses the same 5/6 A guard, but silently (no push).
+    It pauses when 5 A no longer fits for 2 min and switches back on once 6 A fits for 3 min; a grid
+    session that starts while 5 A does not fit waits paused. Before this, a grid session sat at the 5 A
+    floor and could set a new peak, e.g. cooking during an evening session early in the month.
   - Plugged in at home with no need → native charging is paused and a push
     (`notify.all`, tag `ev_plugged_in`) offers **Nu volladen** (`EV_CHARGE_FULL`), which turns boost on.
   - Every plug-in at home gets one push on tag `ev_plugged_in` (since 2026-11-15; before, only the paused
@@ -170,7 +174,11 @@ file, bump `VERSION` and the `?v=` on the resource (31-day cache). The dashboard
 Flemish grid costs include a capacity tariff on the highest 15-minute average import of each month
 (`sensor.p1_meter_peak_demand_current_month`, minimum 2.5 kW). Grid and boost charging stay
 300 W under that peak, so charging the car never raises it. When even 5 A does not fit (early in the month, when
-the peak is still near the 2.5 kW minimum, plus a big load such as the oven), boost pauses instead of setting a new peak.
+the peak is still near the 2.5 kW minimum, plus a big load such as the oven), boost and grid sessions pause instead of setting a new peak.
+At the start of a month the cap drops to 2.2 kW, so with ~300–600 W night load the car charges at
+~7–8 A instead of 13 A; `binary_sensor.ev_morning_target_charge_needed` already plans with those amps.
+A solar session is not guarded: at the 5 A floor it tops up from the grid until the surplus has been
+below 200 W for 10 min.
 Native charging (smart charging off, session `idle`) is not steered; it only gets the amps-too-high push.
 
 ## Car comfort and reminders
