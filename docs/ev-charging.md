@@ -141,7 +141,12 @@ the house-panel cards on Overview):
 - **Plan**: minimum, morning target, limit, sun left today and tomorrow (poor/good against the minimum
   forecast), and whether the deadline start is on. Each row opens its helper.
 - **Car**: lock, doors/windows/trunks, cabin and outside temperature, Sentry, tyre pressure in bar
-  (red below 2.2), odometer, software update.
+  (red below 2.2), odometer, software update, and **Preheat for Tanja**: a 14-day strip (13 past days and
+  tomorrow) of the mornings the car preheated. A day counts when `input_boolean.ev_preheat_tomorrow` was on at
+  the preheat time (departure − 20 min): her "Ja" turns it on, the preheat run turns it off. A "Nee" after a
+  "Ja" leaves no mark; a preheat still to come shows dashed. The card reads this from recorder history
+  (`history/history_during_period`, refreshed every 15 min and on each change), so it reaches back as far as
+  the recorder keeps states (14 days).
 
 Below it: 24-hour graphs (battery, car vs solar power, session and cable timeline), energy charged per day
 (30 days, statistics of `sensor.bizzylectric_energy_added`) and comfort tiles (climate, defrost, Sentry).
