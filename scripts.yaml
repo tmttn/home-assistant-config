@@ -35,6 +35,7 @@ cozy_lights_living_room:
       entity_id:
       - light.living_room_dining_table_lights
       - light.living_room_middle_lights
+      - light.living_room_playing_corner_lights
   - data:
       entity_id: light.hue_plug
       hs_color:
