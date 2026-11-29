@@ -107,6 +107,8 @@ logging in again; the old automation configs are in the ha-mcp `edits` backups o
     It pauses when 5 A no longer fits for 2 min and switches back on once 6 A fits for 3 min; a grid
     session that starts while 5 A does not fit waits paused. Before this, a grid session sat at the 5 A
     floor and could set a new peak, e.g. cooking during an evening session early in the month.
+  - Solar peak guard (since 2026-11-29): the same 2 min below 5 peak-safe amps ends a solar session
+    at once (no push), rather than waiting for the 10-min stop surplus.
   - Plugged in at home with no need → native charging is paused and a push
     (`notify.all`, tag `ev_plugged_in`) offers **Nu volladen** (`EV_CHARGE_FULL`), which turns boost on.
   - Every plug-in at home gets one push on tag `ev_plugged_in` (since 2026-11-15; before, only the paused
@@ -177,8 +179,9 @@ Flemish grid costs include a capacity tariff on the highest 15-minute average im
 the peak is still near the 2.5 kW minimum, plus a big load such as the oven), boost and grid sessions pause instead of setting a new peak.
 At the start of a month the cap drops to 2.2 kW, so with ~300–600 W night load the car charges at
 ~7–8 A instead of 13 A; `binary_sensor.ev_morning_target_charge_needed` already plans with those amps.
-A solar session is not guarded: at the 5 A floor it tops up from the grid until the surplus has been
-below 200 W for 10 min.
+A solar session uses the same trigger: 2 min below 5 peak-safe amps ends it at once (session `idle`),
+instead of topping up from the grid at the 5 A floor until the 10-min stop surplus; the export trigger
+starts a new solar session once the surplus is back.
 Native charging (smart charging off, session `idle`) is not steered; it only gets the amps-too-high push.
 
 ## Car comfort and reminders
