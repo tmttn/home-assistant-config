@@ -169,7 +169,10 @@ Native charging (smart charging off, session `idle`) is not steered; it only get
 Helpers: `input_boolean.ev_preheat_tomorrow` (armed by Tanja's answer), `input_datetime.ev_preheat_departure`
 (time only, default 06:35, Tanja's early-shift departure) and `input_number.ev_plug_reminder_below` (50 %).
 
-- **Car: ask Tanja to preheat the Tesla tomorrow** — 20:30, car home: if the hourly forecast is below 8 °C
+- **Car: ask Tanja to preheat the Tesla tomorrow** — 20:30 with the car home, or (since 2026-11-29) 2 min after
+  the car gets home later that evening, until 23:59 so "tomorrow" stays right; at most one run per evening
+  (`this.attributes.last_triggered` before 20:29). Before, a car that got home after 20:30 was never asked about.
+  If the hourly forecast is below 8 °C
   around the departure time, push to Tanja only (`notify.mobile_app_t_phone`, tag `ev_preheat`) with
   **Ja, voorverwarmen** (`EV_PREHEAT_YES`) / **Nee** (`EV_PREHEAT_NO`). Her shifts vary (early on some days, afternoon
   on others), so it asks instead of following the workday calendar.
