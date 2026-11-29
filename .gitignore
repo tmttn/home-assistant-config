@@ -159,3 +159,6 @@ image/*
 .ha_run.lock
 .ha_mcp/
 .chores-last-alert
+
+# Tesla Fleet Card photo pack (Tesla imagery, kept out of the public repo)
+www/tesla-fleet-pack/
