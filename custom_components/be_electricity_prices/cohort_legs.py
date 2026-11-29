@@ -49,6 +49,7 @@ from .const import (
     CONF_MANUAL_ENERGY_SINGLE,
     CONF_MANUAL_YEARLY_FEE,
 )
+from .entry_answers import _include_vat
 from .injection import _register_coefficients, _slot_coefficients
 from .providers._rates import (
     DynamicRates,
@@ -62,7 +63,6 @@ from .providers._rates import (
 )
 from .providers._settle import _register_indices, settled_registers
 from .providers.base import SupplierSnapshot
-from .snapshot_resolve import _include_vat
 from .spot_stats import spots_available
 
 
@@ -113,11 +113,15 @@ def _manual_energy_leg(
         base = entry.data.get(CONF_MANUAL_ENERGY_BASE)
         if factor is None and base is None and fee_raw is None:
             return None
+        # A typed base is the formula's, as the contract states it, and the
+        # green option the household took stays on top of it.
+        green = energy.green_option_base
         return DynamicRates(
             factor=float(factor) if factor is not None else energy.factor,
-            base=float(base) if base is not None else energy.base,
+            base=(float(base) + (green or 0.0) if base is not None else energy.base),
             yearly_fixed_fee=fee,
             quarter_hourly=energy.quarter_hourly,
+            green_option_base=green,
         )
     if isinstance(energy, SpotMonthlyRates):
         # Same two boxes as the dynamic leg: this kind is a coefficient pair

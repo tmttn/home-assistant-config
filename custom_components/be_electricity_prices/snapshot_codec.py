@@ -37,7 +37,7 @@ from __future__ import annotations
 import logging
 from dataclasses import fields
 from datetime import date, datetime
-from typing import Any, get_args, get_type_hints, override
+from typing import Any, override
 
 from homeassistant.helpers.storage import Store
 
@@ -57,6 +57,7 @@ from .providers.base import (
     SupplierSnapshot,
     TaxOverlay,
 )
+from .snapshot_figures import _check_figures
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -516,7 +517,9 @@ class _MigratingStore(Store[dict[str, Any]]):
 # the injection column, where a v91 row carried the consumption estimate.
 # v93: Engie's January 2024 cards spell the index "EPEX DAM", so their
 # formulas and month index read, where a v92 row kept the printed figures.
-_SNAPSHOT_SCHEMA_VERSION = 93
+# v94: Engie's and Dots' dynamic cards carry the green option they price per
+# kWh (``green_option_eur_per_kwh``), which a v93 row did not read.
+_SNAPSHOT_SCHEMA_VERSION = 94
 
 # The oldest stored schema a rejected blob may still be replayed from when no
 # fetch can ever replace it (see _SnapshotMixin._replay_stale_snapshot). v16 is
@@ -607,6 +610,8 @@ _ENERGY_OPTIONAL_KEYS = (
     # Set by resolve_volume_tier on a resolved leg, never on a card as parsed.
     "tier_formula_share",
     "tier_base",
+    # And by resolve_green_option, on the same terms.
+    "green_option_base",
     # Engie's Easy Variable, indexed on a forward price its card names.
     "forward_indexed",
 )
@@ -717,6 +722,7 @@ def _snapshot_to_dict(
         "supplier_prosumer_eur_per_kva_year": snap.supplier_prosumer_eur_per_kva_year,
         "welcome_credit_eur": snap.welcome_credit_eur,
         "direct_debit_discount_eur": snap.direct_debit_discount_eur,
+        "green_option_eur_per_kwh": snap.green_option_eur_per_kwh,
         "welcome_credit_eur_per_kwh": snap.welcome_credit_eur_per_kwh,
         "welcome_credit_injection_eur_per_kwh": (
             snap.welcome_credit_injection_eur_per_kwh
@@ -818,6 +824,7 @@ def _snapshot_from_dict(
         ),
         welcome_credit_eur=data.get("welcome_credit_eur"),
         direct_debit_discount_eur=data.get("direct_debit_discount_eur"),
+        green_option_eur_per_kwh=data.get("green_option_eur_per_kwh"),
         welcome_credit_eur_per_kwh=data.get("welcome_credit_eur_per_kwh"),
         welcome_credit_injection_eur_per_kwh=data.get(
             "welcome_credit_injection_eur_per_kwh"
@@ -841,122 +848,6 @@ def _snapshot_from_dict(
         ),
         network_year=_year(data.get("network_year")),
     )
-
-
-# How far a figure of a row read off the card archive may run, by its unit.
-# The archive is billed as it reads, so a row holding a figure that is not a
-# finite number of its unit's size is refused whole, as a row that does not
-# decode is. Measured on 6 November 2026 over the 4.894 rows on file: the
-# rates per kWh run -0,04 to 0,44 EUR, the yearly, monthly and one-off sums 0
-# to 1.089 EUR, the factors 0 to 9,22, the fractions 0 to 0,33 and the
-# quantities, in kWh or months, 12 to 1.000.000.
-_MAX_PER_KWH = 2.0
-_MAX_SUM = 10_000.0
-_MAX_FACTOR = 100.0
-_MAX_FRACTION = 1.0
-_MAX_QUANTITY = 1e8
-# The figures in another unit than EUR per kWh, by name. Every other figure a
-# row holds is a rate per kWh, save a factor, which is named as one.
-_FIGURE_BOUNDS = {
-    **dict.fromkeys(
-        (
-            "yearly_fixed_fee",
-            "yearly_fixed_fee_exclusive_night",
-            "data_management_per_year",
-            "capacity_eur_per_kw_year",
-            "prosumer_eur_per_kva_year",
-            "brussels_osp_by_tier",
-            "brussels_power_term_above_13kva",
-            "energy_fund_eur_per_month",
-            "supplier_prosumer_eur_per_kva_year",
-            "welcome_credit_eur",
-            "welcome_credit_cap_eur",
-            "welcome_credit_direct_debit_eur",
-            "direct_debit_discount_eur",
-        ),
-        _MAX_SUM,
-    ),
-    **dict.fromkeys(
-        (
-            "vat_rate",
-            "published_vat_rate",
-            "card_vat_rate",
-            "assumed_vat_rate",
-            "welcome_credit_pct_of_energy",
-            "tier_formula_share",
-        ),
-        _MAX_FRACTION,
-    ),
-    **dict.fromkeys(
-        (
-            "tier_kwh",
-            "welcome_credit_kwh",
-            "welcome_credit_after_months",
-            "network_year",
-        ),
-        _MAX_QUANTITY,
-    ),
-}
-
-
-def _figure_bound(name: str) -> float:
-    """How far figure ``name`` may run either side of zero."""
-    if "factor" in name:
-        return _MAX_FACTOR
-    return _FIGURE_BOUNDS.get(name, _MAX_PER_KWH)
-
-
-# Each class's figure fields, read off its annotations once: reading them
-# for every part of every row took 40 ms a row.
-_FIGURE_FIELDS: dict[type, tuple[tuple[str, bool], ...]] = {}
-
-
-def _figure_fields(cls: type) -> tuple[tuple[str, bool], ...]:
-    """The fields of ``cls`` holding one figure, each with whether it may be
-    None. Read off the annotations, so a field added later is held too."""
-    held = _FIGURE_FIELDS.get(cls)
-    if held is None:
-        found = []
-        for name, hint in get_type_hints(cls).items():
-            kinds = get_args(hint) or (hint,)
-            if float in kinds or int in kinds:
-                found.append((name, type(None) in kinds))
-        held = _FIGURE_FIELDS[cls] = tuple(found)
-    return held
-
-
-def _check_figure(name: str, value: object, bound: float) -> None:
-    # A NaN fails both comparisons, and a bool is an int that is no figure.
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or not -bound <= value <= bound
-    ):
-        # The row is the archive's: what it holds is quoted short.
-        raise ValueError(f"{name} = {value!r:.40} is not a figure of its unit")
-
-
-def _check_figures(snap: SupplierSnapshot) -> None:
-    """Refuse a card from the archive one of whose figures is not a finite
-    number of its unit's size. Raises ValueError, as a row that does not
-    decode does."""
-    parts: list[object] = [snap, snap.energy, snap.taxes, *snap.dsos.values()]
-    if snap.injection is not None:
-        parts.append(snap.injection)
-    for part in parts:
-        for name, optional in _figure_fields(type(part)):
-            value = getattr(part, name)
-            if not (optional and value is None):
-                _check_figure(name, value, _figure_bound(name))
-    for overlay in snap.dsos.values():
-        tiers = overlay.brussels_osp_by_tier
-        if tiers is not None and not isinstance(tiers, dict):
-            raise ValueError(f"brussels_osp_by_tier = {tiers!r:.40} is not a table")
-        for value in (tiers or {}).values():
-            _check_figure("brussels_osp_by_tier", value, _MAX_SUM)
-    for threshold, rate in snap.taxes.federal_excise_bands or ():
-        _check_figure("federal_excise_bands", threshold, _MAX_QUANTITY)
-        _check_figure("federal_excise_bands", rate, _MAX_PER_KWH)
 
 
 def _archived_snapshot_from_dict(data: dict[str, Any]) -> SupplierSnapshot:
