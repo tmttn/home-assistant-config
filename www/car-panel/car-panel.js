@@ -2,7 +2,7 @@
  * car-panel: one bespoke card for the Car dashboard (Bizzylectric, Teslemetry).
  *
  *   custom:car-panel-card   battery with the smart-charging levels, the session and why it runs,
- *                           power flow against the monthly peak, plan, and the car itself
+ *                           power flow against the monthly peak, plan, and a live top-down Model Y
  *
  * Reads the helpers and automations described in docs/ev-charging.md. Every entity has a
  * default below and can be overridden under `entities:` in the card config.
@@ -15,7 +15,7 @@
  * the ?v= on the resource URL, or clients keep the old copy.
  */
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 
 const DEFAULTS = {
   battery: "sensor.bizzylectric_battery_level",
@@ -123,7 +123,7 @@ const STYLE = `
   ha-icon { --mdc-icon-size: 20px; display: inline-flex; }
   .num { font-variant-numeric: tabular-nums; }
 
-  .wrap { display: grid; gap: 10px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wrap { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .card {
     background: var(--cp-surface);
     border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--cp-line));
@@ -242,8 +242,6 @@ const STYLE = `
   .r.alert .v { color: var(--cp-alert); font-weight: 500; }
   .r.ok .v { color: var(--cp-muted); }
   button.r:hover .v { color: var(--primary-color); }
-  .tires { display: inline-flex; gap: 10px; }
-  .tires span.low { color: var(--cp-alert); font-weight: 500; }
   .preheat { border-top: 1px solid var(--cp-line); margin-top: 2px; }
   .preheat .r { border-top: 0; }
   .days { display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 3px; padding: 2px 0 6px; }
@@ -258,13 +256,51 @@ const STYLE = `
   .day.yes .dn { color: var(--cp-text); font-weight: 500; }
   .day.planned { background: transparent; border: 1px dashed var(--cp-boost); }
 
-  @container (max-width: 900px) {
-    .wrap { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .car { grid-column: 1 / -1; }
+  /* the Model Y, top-down, nose right: doors, trunks, tyres, plug and lock as they are */
+  .vehicle { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px 24px; align-items: start; }
+  .vehicle > .title { grid-column: 1 / -1; }
+  .stage { position: relative; display: block; width: 100%; max-width: 560px; justify-self: center; padding: 0; }
+  .stage svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .stage .paint { fill: url(#cp-paint); stroke: color-mix(in srgb, var(--cp-text) 22%, transparent); stroke-width: 1; }
+  .stage .seam { fill: none; stroke: rgba(0, 0, 0, 0.22); stroke-width: 0.8; }
+  .stage .glass { fill: url(#cp-glass); stroke: rgba(0, 0, 0, 0.35); stroke-width: 0.8; }
+  .stage .glass.warm { fill: url(#cp-glass-warm); }
+  .stage .pillar { fill: var(--cp-paint); opacity: 0.9; }
+  .stage .tyre { fill: #111; }
+  .stage .tyre.low { fill: var(--cp-alert); }
+  .stage .lamp { fill: none; stroke: #fff; stroke-width: 2.2; stroke-linecap: round; opacity: 0.85; }
+  .stage .tail { fill: none; stroke: #c8272c; stroke-width: 2.6; stroke-linecap: round; opacity: 0.85; }
+  .stage .lid.open { fill: color-mix(in srgb, var(--cp-alert) 35%, transparent); stroke: var(--cp-alert); stroke-width: 1.4; }
+  .stage .lid { fill: transparent; }
+  .stage .door { fill: var(--cp-paint); stroke: rgba(0, 0, 0, 0.25); stroke-width: 0.8; }
+  .stage .door.open { stroke: var(--cp-alert); stroke-width: 1.6; }
+  .stage .win { stroke: transparent; stroke-width: 3; stroke-linecap: round; }
+  .stage .win.open { stroke: var(--cp-alert); }
+  .stage .lbl { font-size: 12.5px; fill: var(--cp-muted); font-variant-numeric: tabular-nums; }
+  .stage .lbl.low { fill: var(--cp-alert); font-weight: 600; }
+  .stage .lbl.warn { fill: var(--cp-alert); font-weight: 600; font-size: 10.5px; letter-spacing: 0.4px; }
+  .stage .shadow { fill: #000; opacity: 0.35; filter: url(#cp-blur); }
+  .stage .port { fill: color-mix(in srgb, var(--cp-text) 25%, transparent); }
+  .stage .port.on { fill: var(--cp-accent); filter: url(#cp-glow); }
+  .stage .cable { fill: none; stroke: color-mix(in srgb, var(--cp-text) 55%, var(--cp-surface)); stroke-width: 4; stroke-linecap: round; }
+  .stage .juice { fill: none; stroke: var(--cp-accent); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 4 8; animation: juice 0.9s linear infinite; }
+  @keyframes juice { to { stroke-dashoffset: -12; } }
+  .stage .eye { fill: var(--cp-alert); animation: eye 2.4s ease-in-out infinite; }
+  @keyframes eye { 50% { opacity: 0.25; } }
+  @media (prefers-reduced-motion: reduce) { .stage .juice, .stage .eye { animation: none; } }
+  .stage .badge {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px 4px 7px; border-radius: 14px;
+    background: rgba(10, 12, 16, 0.55); color: #fff; font-size: 12.5px; font-weight: 500;
+    backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); pointer-events: none; white-space: nowrap;
   }
+  .stage .badge ha-icon { --mdc-icon-size: 15px; }
+  .stage .badge.unlocked ha-icon { color: #ff8a80; }
+  .vehicle .rows { align-self: center; }
+
   @container (max-width: 600px) {
     .wrap { grid-template-columns: minmax(0, 1fr); }
-    .car { grid-column: auto; }
+    .vehicle { grid-template-columns: minmax(0, 1fr); }
     .soc .pct { font-size: 52px; }
     .seg span:not(.sel) .n { display: none; }
     .seg span { padding: 0 9px; }
@@ -628,6 +664,97 @@ class CarPanelCard extends HTMLElement {
     return `<section class="card"><div class="title"><ha-icon icon="mdi:calendar-clock-outline"></ha-icon>Plan</div><div class="rows">${rows.join("")}</div></section>`;
   }
 
+  /* Top-down Model Y in a 400 x 200 box, nose right, so the driver's (left) side is on top.
+     Doors swing out on their front hinge, frunk/trunk light up when open, tyres carry their
+     pressure, the charge port (rear left) glows in the session colour with the cable in. */
+  _vehicle(f) {
+    const h = f.h;
+    const open = (id) => isOn(h.states[id]);
+    const cover = (k) => this._st(k)?.state === "open";
+    const [fl, fp, rl, rp, wfl, wfp, wrl, wrp] = OPENINGS.map(([id]) => open(id));
+
+    // door: x from..to along the body edge, hinge at the front (to); top side swings up
+    const door = (from, to, top, isOpen) => {
+      const y = top ? 42.5 : 151.5;
+      const hingeY = top ? 43 : 157;
+      const turn = isOpen ? (top ? 38 : -38) : 0;
+      return `<rect class="door ${isOpen ? "open" : ""}" x="${from}" y="${y}" width="${to - from}" height="6" rx="2"
+        transform="rotate(${turn} ${to} ${hingeY})"/>`;
+    };
+    const win = (from, to, top, isOpen) => {
+      const y = top ? 62.5 : 137.5;
+      return `<line class="win ${isOpen ? "open" : ""}" x1="${from}" y1="${y}" x2="${to}" y2="${y}"/>`;
+    };
+
+    const psi = TIRES.map(([id]) => Number(h.states[id]?.state) * 0.0689476);
+    const tyre = (x, top, bar, name) => {
+      const low = Number.isFinite(bar) && bar < 2.2;
+      const ty = top ? 33 : 151;
+      const ly = top ? 22 : 186;
+      return `<rect class="tyre ${low ? "low" : ""}" x="${x - 19}" y="${ty}" width="38" height="16" rx="5"/>
+        <text class="lbl ${low ? "low" : ""}" x="${x}" y="${ly}" text-anchor="middle">${name} ${Number.isFinite(bar) ? fmt(h, bar, 1) : "—"}</text>`;
+    };
+
+    const climate = this._st("climate");
+    const warm = climate && !bad(climate) && climate.state !== "off";
+    const frunk = cover("frunk");
+    const trunk = cover("trunk");
+    const vents = this._st("vents")?.state === "open";
+    const plugged = f.plugged;
+    const lock = this._st("lock");
+    const locked = lock?.state === "locked";
+    const inside = this._num("inside");
+    const sentry = isOn(this._st("sentry"));
+
+    const svg = `<svg viewBox="0 0 400 200" role="img" aria-label="Model Y: ${locked ? "locked" : "unlocked"}">
+      <defs>
+        <linearGradient id="cp-paint" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="var(--cp-paint)" stop-opacity="0.82"/>
+          <stop offset="0.5" stop-color="var(--cp-paint)"/>
+          <stop offset="1" stop-color="var(--cp-paint)" stop-opacity="0.82"/>
+        </linearGradient>
+        <linearGradient id="cp-glass" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#2b3440"/><stop offset="0.45" stop-color="#11161d"/><stop offset="1" stop-color="#232b35"/>
+        </linearGradient>
+        <linearGradient id="cp-glass-warm" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#4a3a2e"/><stop offset="0.45" stop-color="#1d1611"/><stop offset="1" stop-color="#3d2e24"/>
+        </linearGradient>
+        <linearGradient id="cp-shine" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.16"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+        </linearGradient>
+        <filter id="cp-blur" x="-20%" y="-40%" width="140%" height="180%"><feGaussianBlur stdDeviation="7"/></filter>
+        <filter id="cp-glow" x="-200%" y="-200%" width="500%" height="500%"><feGaussianBlur stdDeviation="2.5" result="b"/>
+          <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+      </defs>
+      <ellipse class="shadow" cx="206" cy="104" rx="160" ry="62"/>
+      ${tyre(300, true, psi[0], "FL")}${tyre(300, false, psi[1], "FR")}${tyre(104, true, psi[2], "RL")}${tyre(104, false, psi[3], "RR")}
+      ${door(128, 198, true, rl)}${door(200, 264, true, fl)}${door(128, 198, false, rp)}${door(200, 264, false, fp)}
+      <path class="paint" d="M52 72 C50 51 63 43 92 43 L298 46 C334 48 356 60 360 82 L361 118 C356 140 334 152 298 154 L92 157 C63 157 50 149 52 128 Z"/>
+      <ellipse cx="270" cy="40" rx="7" ry="4" class="paint"/><ellipse cx="270" cy="160" rx="7" ry="4" class="paint"/>
+      <path class="seam" d="M128 46 L128 58 M200 45 L200 60 M264 46 L264 60 M128 154 L128 142 M200 155 L200 140 M264 154 L264 140"/>
+      <path class="lid ${frunk ? "open" : ""}" d="M298 60 C328 62 350 72 354 100 C350 128 328 138 298 140 C303 118 303 82 298 60 Z"/>
+      <path class="seam" d="M298 60 C328 62 350 72 354 100 C350 128 328 138 298 140"/>
+      <path class="lid ${trunk ? "open" : ""}" d="M58 76 C58 62 72 58 108 60 C103 82 103 118 108 140 C72 142 58 138 58 124 Z"/>
+      <path class="seam" d="M108 60 C103 82 103 118 108 140"/>
+      <path class="glass ${warm ? "warm" : ""}" d="M112 60 C108 80 108 120 112 140 L262 137 C281 131 293 118 294 100 C293 82 281 69 262 63 Z"/>
+      <rect class="pillar" x="196" y="61" width="5" height="78" rx="1.5"/>
+      <path d="M118 66 L250 66 C270 70 282 82 286 96 L118 96 Z" fill="url(#cp-shine)"/>
+      ${win(132, 194, true, wrl || vents)}${win(205, 258, true, wfl || vents)}${win(132, 194, false, wrp || vents)}${win(205, 258, false, wfp || vents)}
+      <path class="lamp" d="M349 64 C354 70 357 76 358 84 M349 136 C354 130 357 124 358 116"/>
+      <path class="tail" d="M56 66 C53 76 52 90 52 100 C52 110 53 124 56 134"/>
+      ${frunk ? `<text class="lbl warn" x="326" y="104" text-anchor="middle">OPEN</text>` : ""}
+      ${trunk ? `<text class="lbl warn" x="82" y="104" text-anchor="middle">OPEN</text>` : ""}
+      ${plugged ? `<path class="cable" d="M72 46 C66 24 44 14 8 12"/>${f.live ? `<path class="juice" d="M8 12 C44 14 66 24 72 46"/>` : ""}` : ""}
+      <circle class="port ${plugged ? "on" : ""}" cx="72" cy="47" r="${plugged ? 3.6 : 2.4}"/>
+      ${sentry ? `<circle class="eye" cx="266" cy="100" r="3"/>` : ""}
+    </svg>`;
+
+    const badge = `<span class="badge ${locked ? "" : "unlocked"}"><ha-icon icon="${locked ? "mdi:lock" : "mdi:lock-open-variant"}"></ha-icon>${
+      Number.isFinite(inside) ? `<span class="num">${fmt(h, inside, 1)}°</span>` : esc(locked ? "Locked" : "Unlocked")}</span>`;
+    return `<button class="stage" data-act="more-info" data-entity="${esc(this._e.lock)}" data-hold="${esc(this._e.climate)}"
+      aria-label="Lock">${svg}${badge}</button>`;
+  }
+
   _car(f) {
     const h = f.h;
     const row = (k, v, entity, cls = "") => `<button class="r ${cls}" data-act="more-info" data-entity="${esc(entity)}">
@@ -642,21 +769,17 @@ class CarPanelCard extends HTMLElement {
     const climate = this._st("climate");
     const climateOn = climate && climate.state !== "off" && !bad(climate);
     const sentry = this._st("sentry");
-    const psi = TIRES.map(([id, n]) => [Number(h.states[id]?.state), n]);
-    const tires = psi.every(([v]) => Number.isFinite(v))
-      ? `<span class="tires num">${psi.map(([v, n]) => `<span class="${v * 0.0689476 < 2.2 ? "low" : ""}">${n} ${fmt(h, v * 0.0689476, 1)}</span>`).join("")}</span>`
-      : "—";
     const update = this._st("update");
     const rows = [
       row("Lock", locked ? "Locked" : esc(lock ? (h.formatEntityState?.(lock) || lock.state) : "—"), this._e.lock, locked ? "ok" : "alert"),
       row("Doors, windows, trunks", open.length ? `${esc(open.join(", "))} open` : "All closed", OPENINGS[0][0], open.length ? "alert" : "ok"),
       row("Cabin", `<span class="num">${fmt(h, this._num("inside"), 1)}°</span> <small>· outside ${fmt(h, this._num("outside"), 1)}°${climateOn ? " · climate on" : ""}</small>`, this._e.climate),
       row("Sentry", isOn(sentry) ? "On" : "Off", this._e.sentry, "ok"),
-      row("Tyres (bar)", tires, TIRES[0][0]),
       row("Odometer", `<span class="num">${fmt(h, this._num("odometer"))} km</span>`, this._e.odometer, "ok"),
     ];
     if (isOn(update)) rows.push(row("Software", "Update available", this._e.update));
-    return `<section class="card car"><div class="title"><ha-icon icon="mdi:car-side"></ha-icon>Car</div><div class="rows">${rows.join("")}</div>${this._preheatStrip()}</section>`;
+    return `<section class="card vehicle"><div class="title"><ha-icon icon="mdi:car-side"></ha-icon>${esc(this._config.name || "Model Y")}</div>
+      ${this._vehicle(f)}<div><div class="rows">${rows.join("")}</div>${this._preheatStrip()}</div></section>`;
   }
 
   _preheatStrip() {
@@ -695,6 +818,7 @@ class CarPanelCard extends HTMLElement {
     if (!this._hass) return;
     const f = this._facts();
     this.setAttribute("session", f.session);
+    this.style.setProperty("--cp-paint", this._config.paint || "#e9eaec");
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>
       <div class="wrap">${this._hero(f)}${this._power(f)}${this._plan(f)}${this._car(f)}</div>`;
   }

@@ -140,8 +140,13 @@ the house-panel cards on Overview):
   thresholds.
 - **Plan**: minimum, morning target, limit, sun left today and tomorrow (poor/good against the minimum
   forecast), and whether the deadline start is on. Each row opens its helper.
-- **Car**: lock, doors/windows/trunks, cabin and outside temperature, Sentry, tyre pressure in bar
-  (red below 2.2), odometer, software update.
+- **Model Y**: a top-down drawing of the car, nose right (driver side on top). Open doors swing out on
+  their hinge, open windows/vents, frunk and trunk turn red, each wheel carries its tyre pressure in bar
+  (red below 2.2), the charge port (rear left) glows in the session colour with the cable drawn in and
+  current flowing while charging, the glass roof warms up with climate on, a red dot pulses for Sentry,
+  and a badge on the roof shows lock + cabin temperature (tap: lock, long-press: climate). Next to it:
+  lock, doors/windows/trunks, cabin and outside temperature, Sentry, odometer, software update.
+  `paint:` in the card config sets the body colour (default pearl white `#e9eaec`), `name:` the title.
 
 Below it: 24-hour graphs (battery, car vs solar power, session and cable timeline), energy charged per day
 (30 days, statistics of `sensor.bizzylectric_energy_added`) and comfort tiles (climate, defrost, Sentry).
