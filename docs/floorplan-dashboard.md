@@ -12,7 +12,8 @@ same style as the house, car and energy panels.
 | Lights mode | Rooms with their light group or a light zone on glow amber; every room shows its temperature |
 | Climate mode | Rooms are tinted from cold blue (14°) to warm coral (25°), with the target and a flame when the room is below target |
 | Badges | Open door (pulsing), activity, playing media, running devices (vacuum, espresso, washing machine) |
-| Doors | Front, living room and storage door contacts are drawn on their opening and turn red when open |
+| Doors | Front, living room and storage door contacts are drawn on their opening: green when closed, red when open, dashed when unavailable. Each floor's overview lists its doors with their state |
+| Batteries | Every battery sensor is placed in the room matching its area (no list to maintain). At or below `battery_threshold` (20 %) the room gets an amber badge and the overview lists it under "Replace batteries"; area `outside` shows on the ground floor. `BATTERY_EXCLUDE` skips the car |
 | Outside | Terrace, porch and garden lamps sit around the house and toggle on tap |
 | Side panel | Floor overview (rooms with a light toggle, "All off", open doors, outside lamps) or, after tapping a room, its heating (−/+ target), light group, zones, scenes, activity, doors, media and devices |
 
