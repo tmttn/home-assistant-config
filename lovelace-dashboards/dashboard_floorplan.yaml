@@ -1,0 +1,19 @@
+---
+views:
+- icon: mdi:floor-plan
+  max_columns: 4
+  path: plan
+  sections:
+  - cards:
+    - floor: gv
+      grid_options:
+        columns: full
+      rooms:
+        vd_sk1: guest_bedroom
+        vd_sk2: bedroom
+        vd_sk3: bedroom_marthe
+      type: custom:floorplan-panel-card
+    column_span: 4
+    type: grid
+  title: Floor plan
+  type: sections
