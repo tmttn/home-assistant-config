@@ -5,12 +5,36 @@ views:
   path: car
   sections:
   - cards:
+    - cars:
+      - entities:
+          energy_added: sensor.bizzylectric_energy_added
+          range: sensor.bizzylectric_ideal_battery_range
+          windows_cover: cover.bizzylectric_vent_windows
+        generation: classic
+        hide_seats:
+        - rl
+        - rr
+        images: /local/tesla-fleet-pack/black/models/y/red/app
+        integration: tesla_fleet
+        model: Model Y
+        name: Bizzylectric
+        paint: black
+        prefix: bizzylectric_
+        show_sentry: true
+      grid_options:
+        columns: full
+      show_tpms: true
+      tpms_min: 32
+      type: custom:tesla-fleet-card
+    column_span: 1
+    type: grid
+  - cards:
     - entities:
         solar_now: sensor.sb3_0_1av_41_570_grid_power
       grid_options:
         columns: full
       type: custom:car-panel-card
-    column_span: 4
+    column_span: 3
     type: grid
   - cards:
     - heading: Last 24 hours

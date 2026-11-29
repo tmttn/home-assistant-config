@@ -1,0 +1,24 @@
+---
+views:
+- icon: mdi:robot-vacuum
+  max_columns: 4
+  path: vacuum
+  sections:
+  - cards:
+    - floor: gv
+      floors:
+      - gv
+      grid_options:
+        columns: full
+      mode: vacuum
+      modes:
+      - vacuum
+      rooms:
+        vd_sk1: guest_bedroom
+        vd_sk2: bedroom
+        vd_sk3: bedroom_marthe
+      type: custom:floorplan-panel-card
+    column_span: 4
+    type: grid
+  title: Vacuum
+  type: sections
