@@ -59,7 +59,13 @@ and battery, alerts (water tank empty), suction, mop/water tank, the last run an
   has no segment of its own.
 - Cleaning picked rooms calls `xiaomi_miio.vacuum_clean_segment`. `vacuum.clean_area` is not used: this
   `xiaomi_miio` entity does not support it.
-- There is no live robot position in HA, so the robot is drawn on its dock room.
+- During a run (cleaning, returning, paused) the robot is drawn at its live position and its path so far as a
+  line. Both come from the Xiaomi Cloud Map Extractor sensors `sensor.brenda_vacuum_path`,
+  `sensor.brenda_vacuum_position` and `sensor.brenda_charger_position` (disabled by default in the integration,
+  enabled 2026-11-29), which refresh every 10 s. While docked the robot sits on the charger position.
+- Map coordinates (mm) are turned into plan coordinates (cm) by the ground floor's `vacmap` in the private plan
+  resource: an affine `[a, b, c, d, e, f]` with `X = a*x + b*y + c` and `Y = d*x + e*y + f`, fitted on a recorded
+  run so the path stays inside the rooms. A floor without `vacmap` falls back to drawing the robot on its dock room.
 
 `dashboard-vacuum` ("Stofzuiger") is the same card locked to that mode on the ground floor:
 
