@@ -9,15 +9,17 @@
  * Supplier entities (Frank Energie now, EnergyVision from 2027) are found by suffix, the same way the
  * tariff template helpers find them, so a contract switch needs no edit here.
  *
- * No dependencies. Colours follow the active HA theme: sun = amber, grid = blue, house = green,
- * car = violet, gas = coral.
+ * The flow diagram is a nested custom:power-flow-card-plus (Marketplace: flixlix/power-flow-card-plus),
+ * configured from the same entities; extra options go under `flow:`. Until that card is loaded the
+ * built-in SVG flow is shown instead. Colours: sun = amber, grid = blue, house = green, car = violet,
+ * gas = coral.
  *
  * Served as /local/energy-panel/energy-panel.js and registered as a dashboard resource with
  * ?v=<VERSION>. /local/ is cached for 31 days: after editing this file, bump VERSION and the ?v= on
  * the resource URL, or clients keep the old copy.
  */
 
-const VERSION = "1.0.2";
+const VERSION = "1.1.0";
 
 const DEFAULTS = {
   solar: "sensor.sb3_0_1av_41_570_grid_power", // inverter AC output (power_production_now is the forecast)
@@ -139,6 +141,8 @@ const STYLE = `
   .chip b { color: var(--ep-text); font-weight: 500; }
   .chip ha-icon { --mdc-icon-size: 15px; }
 
+  .pfc { min-width: 0; }
+  .pfc > * { display: block; }
   svg.flow { width: 100%; height: auto; display: block; overflow: visible; }
   .flow .wire { fill: none; stroke: var(--ep-line); stroke-width: 3; stroke-linecap: round; }
   .flow .dash { fill: none; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 2 13; animation: run linear infinite; }
@@ -269,6 +273,8 @@ class EnergyPanelCard extends HTMLElement {
     this._e = { ...DEFAULTS, ...(this._config.entities || {}) };
     this._devices = this._config.devices || DEVICES;
     this._sup = null;
+    this._built = false;
+    if (this._pfc) this._pfc.setConfig(this._flowConfig());
     if (this._hass) this._render();
   }
 
@@ -276,6 +282,7 @@ class EnergyPanelCard extends HTMLElement {
     const prev = this._hass;
     this._hass = hass;
     if (!this._config) return;
+    if (this._pfc) this._pfc.hass = hass;
     if (!this._sup || !prev || Object.keys(prev.states).length !== Object.keys(hass.states).length) this._sup = this._suppliers();
     if (!prev || this._watched().some((id) => prev.states[id] !== hass.states[id])) this._render();
   }
@@ -414,13 +421,72 @@ class EnergyPanelCard extends HTMLElement {
     </svg>`;
   }
 
+  /* config for the nested power-flow-card-plus; `flow:` in the card config is merged on top */
+  _flowConfig() {
+    const e = this._e;
+    const c = { sun: "#f0b453", grid: "#6ea8e0", car: "#a98be0" };
+    const base = {
+      type: "custom:power-flow-card-plus",
+      entities: {
+        solar: { entity: e.solar, name: "Solar", icon: "mdi:solar-power-variant", color: c.sun, color_icon: true, display_zero_state: true },
+        grid: {
+          entity: e.grid, name: "Grid", icon: "mdi:transmission-tower",
+          color: { consumption: c.grid, production: c.sun },
+          color_icon: "color_dynamically", color_circle: "color_dynamically", display_state: "one_way_no_zero",
+        },
+        home: {
+          name: "House", icon: "mdi:home-lightning-bolt-outline", color_icon: "solar",
+          secondary_info: { entity: e.gas_today, unit_of_measurement: "m³", icon: "mdi:fire", decimals: 2, display_zero: true },
+        },
+        individual: [
+          { entity: e.car, name: "Car", icon: "mdi:car-electric", color: c.car, color_icon: true, color_value: true, display_zero: true, decimals: 1 },
+        ],
+      },
+      clickable_entities: true,
+      display_zero_lines: { mode: "transparency", transparency: 70 },
+      watt_threshold: 1000,
+      base_decimals: 0,
+      kilo_decimals: 1,
+      style_ha_card: "background: none; border: none; box-shadow: none;",
+    };
+    return { ...base, ...(this._config.flow || {}) };
+  }
+
+  /* the nested card, created once and kept across renders so its dot animation never restarts */
+  _flowCard() {
+    if (this._pfc) return this._pfc;
+    if (!customElements.get("power-flow-card-plus")) {
+      if (!this._waiting) {
+        this._waiting = true;
+        customElements.whenDefined("power-flow-card-plus").then(() => { this._built = false; this._render(); });
+      }
+      return null;
+    }
+    const el = document.createElement("power-flow-card-plus");
+    try {
+      el.setConfig(this._flowConfig());
+    } catch (err) {
+      console.warn("energy-panel: power-flow-card-plus config rejected, using built-in flow", err);
+      return null;
+    }
+    el.hass = this._hass;
+    this._pfc = el;
+    return el;
+  }
+
   _hero(f, mode) {
+    return `<section class="card hero">
+      <div class="story">${this._storyHtml(f, mode)}</div>
+      <div class="pfc"></div>
+    </section>`;
+  }
+
+  _storyHtml(f, mode) {
     const h = this._hass;
     const s = this._story(f, mode);
     const chip = (entity, icon, label, value) => `<button class="chip" data-entity="${esc(entity)}"><ha-icon icon="${icon}"></ha-icon>${esc(label)} <b class="num">${value}</b></button>`;
     const kwh = (v) => `${euro(h, v, 3)}`;
-    return `<section class="card hero">
-      <div class="story">
+    return `
         <button class="use" data-entity="${esc(this._e.grid)}">
           <span class="v num">${fmt(h, f.house >= 1000 ? f.house / 1000 : f.house, f.house >= 1000 ? 2 : 0)}<small>${f.house >= 1000 ? "kW" : "W"}</small></span>
           <span class="k">used in the house right now</span>
@@ -431,10 +497,7 @@ class EnergyPanelCard extends HTMLElement {
           ${chip(this._e.price, "mdi:flash", "Buy", `${kwh(f.price)}`)}
           ${chip(this._e.price_injection, "mdi:solar-power", "Sell", `${kwh(f.inj)}`)}
           ${chip(this._e.price_gas, "mdi:fire", "Gas", `${euro(h, this._num("price_gas"), 2)}/m³`)}
-        </div>
-      </div>
-      ${this._flow(f)}
-    </section>`;
+        </div>`;
   }
 
   _today(f) {
@@ -573,8 +636,23 @@ class EnergyPanelCard extends HTMLElement {
     const f = this._facts();
     const mode = this._mode(f);
     this.setAttribute("mode", mode);
-    this.shadowRoot.innerHTML = `<style>${STYLE}</style>
-      <div class="wrap">${this._hero(f, mode)}${this._today(f)}${this._peak(f)}${this._money()}${this._devicesCard(f)}</div>`;
+    const rest = `${this._today(f)}${this._peak(f)}${this._money()}${this._devicesCard(f)}`;
+    if (!this._built) {
+      /* skeleton once; later renders patch story and the lower cards so the flow card stays mounted */
+      this.shadowRoot.innerHTML = `<style>${STYLE}</style>
+        <div class="wrap">${this._hero(f, mode)}<div class="rest" style="display:contents">${rest}</div></div>`;
+      this._built = true;
+    } else {
+      this.shadowRoot.querySelector(".story").innerHTML = this._storyHtml(f, mode);
+      this.shadowRoot.querySelector(".rest").innerHTML = rest;
+    }
+    const slot = this.shadowRoot.querySelector(".pfc");
+    const card = this._flowCard();
+    if (card) {
+      if (card.parentNode !== slot) slot.replaceChildren(card);
+    } else {
+      slot.innerHTML = this._flow(f);
+    }
   }
 }
 
