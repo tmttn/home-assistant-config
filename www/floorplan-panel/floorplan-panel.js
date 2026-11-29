@@ -21,6 +21,7 @@
  *   modes: [vacuum]                              # modes offered (default all; one mode hides the switch)
  *   floors: [gv]                                 # floors offered as tabs (default all)
  *   vacuum: { entity: vacuum.x, segments: { kitchen: [18] } }   # shallow merge onto VACUUM, false disables
+ *                                                # the live path/robot need the plan floor's vacmap (map mm -> plan cm)
  *   battery_threshold: 20                        # % at or below which a battery shows as "replace"
  *   battery_exclude: [sensor.x]                  # battery sensors to ignore (added to BATTERY_EXCLUDE)
  *
@@ -36,7 +37,7 @@
  * keep the old copy.
  */
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -162,6 +163,8 @@ const VACUUM = {
   name: "Brenda",
   segments: { living_room: [17], kitchen: [18], hall: [19], storage: [16, 1] },
   dock: "living_room",
+  /* map extractor sensors (vacuum mm); drawn only on floors whose plan has a vacmap transform */
+  map: { path: "sensor.brenda_vacuum_path", position: "sensor.brenda_vacuum_position", charger: "sensor.brenda_charger_position" },
   battery: "sensor.living_room_robot_vacuum_battery",
   last: { start: "sensor.robot_vacuum_last_clean_start", end: "sensor.robot_vacuum_last_clean_end",
     area: "sensor.robot_vacuum_last_clean_area", duration: "sensor.robot_vacuum_last_clean_duration" },
@@ -179,6 +182,7 @@ const VACUUM = {
   ],
 };
 const VAC_BUSY = new Set(["cleaning", "returning"]);
+const VAC_RUN = new Set([...VAC_BUSY, "paused"]); /* a run is in progress: its path is drawn */
 const MODES = ["lights", "climate", "vacuum"];
 
 /* battery sensors that are not a battery to replace (the car) */
@@ -428,6 +432,7 @@ const STYLE = `
   .plan .robot { color: var(--fp-sel); }
   .plan .robot circle { fill: var(--fp-surface); stroke: currentColor; stroke-width: 4; }
   .plan .robot.busy circle { animation: fp-pulse 2.2s ease-in-out infinite; }
+  .plan .vpath { fill: none; stroke: var(--fp-sel); stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.5; pointer-events: none; }
   .plan .lamp { cursor: pointer; outline: none; }
   .plan .lamp .halo { fill: var(--fp-lamp); opacity: 0; transition: opacity 260ms ease; }
   .plan .lamp.on .halo { opacity: 0.2; }
@@ -628,10 +633,17 @@ class FloorplanPanelCard extends HTMLElement {
       if (num(hass.states[e]?.attributes?.temperature) === p.v || Date.now() > p.until) delete this._pending[e];
     }
     if (prev && (prev.entities !== hass.entities || prev.devices !== hass.devices)) { this._battIdx = null; this._ids = null; }
-    if (!prev || !this._ids || this._watched().some((id) => prev.states[id] !== hass.states[id])) this._render();
+    if (!prev || !this._ids || this._watched().some((id) => prev.states[id] !== hass.states[id]) || this._mapChanged(prev, hass)) this._render();
   }
 
   get hass() { return this._hass; }
+
+  /* the map sensors tick every 10 s; they only matter while a run is drawn */
+  _mapChanged(prev, hass) {
+    const v = this._vac;
+    if (this._mode !== "vacuum" || !v?.map || !VAC_RUN.has(hass.states[v.entity]?.state)) return false;
+    return Object.values(v.map).some((id) => prev.states[id] !== hass.states[id]);
+  }
 
   getCardSize() { return 12; }
 
@@ -998,22 +1010,62 @@ class FloorplanPanelCard extends HTMLElement {
         <marker id="fp-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
           <path class="mk" d="M0 0L10 5L0 10z"/></marker>
       </defs>
-      ${compass}${lamps}${rooms}${floor.deco || ""}${(floor.stairs || []).map(stairsSvg).join("")}
+      ${compass}${lamps}${rooms}${this._pathSvg(floor)}${floor.deco || ""}${(floor.stairs || []).map(stairsSvg).join("")}
       <g class="walls">${floor.walls.map((w) => `<rect x="${w[0]}" y="${w[1]}" width="${w[2]}" height="${w[3]}"/>`).join("")}</g>
       ${openings}${floor.over || ""}
       <g class="labels">${labels}</g>
     </svg>`;
   }
 
-  /* the robot sits on its dock room while docked; while busy it is drawn there too (no live position) */
+  /* vacuum map mm -> plan cm via the floor's affine vacmap [a, b, c, d, e, f]: X = a*x + b*y + c, Y = d*x + e*y + f */
+  _vacXY(floor) {
+    const m = floor.vacmap;
+    if (this._mode !== "vacuum" || !this._vac?.map || !Array.isArray(m) || m.length !== 6) return null;
+    return (q) => [m[0] * q.x + m[1] * q.y + m[2], m[3] * q.x + m[4] * q.y + m[5]];
+  }
+
+  /* the current run's path, thinned to one point per ~4 cm so long runs stay light */
+  _pathSvg(floor) {
+    const xy = this._vacXY(floor);
+    const st = this._hass.states[this._vac?.entity];
+    if (!xy || !st || !VAC_RUN.has(st.state)) return "";
+    const segs = this._hass.states[this._vac.map.path]?.attributes?.path;
+    if (!Array.isArray(segs)) return "";
+    const r = (n) => Math.round(n * 10) / 10;
+    const d = segs.map((seg) => {
+      let last = null;
+      const pts = [];
+      for (const q of seg || []) {
+        if (!Number.isFinite(q?.x) || !Number.isFinite(q?.y)) continue;
+        const p = xy(q);
+        if (last && Math.hypot(p[0] - last[0], p[1] - last[1]) < 4) continue;
+        pts.push(p); last = p;
+      }
+      return pts.length > 1 ? "M" + pts.map((p) => `${r(p[0])} ${r(p[1])}`).join("L") : "";
+    }).join("");
+    return d ? `<path class="vpath" d="${d}"/>` : "";
+  }
+
+  /* live position from the map while a run is on, the charger while docked; without a vacmap, the dock room */
   _robotSvg(floor) {
     if (this._mode !== "vacuum" || !this._vac) return "";
-    const room = floor.rooms.find((r) => this._spaceId(r) === this._vac.dock);
-    if (!room) return "";
     const st = this._hass.states[this._vac.entity];
-    const b = bbox(room.p);
-    const [x, y] = room.vac || [b.x2 - 70, b.y1 + 70];
     const busy = st && VAC_BUSY.has(st.state);
+    const xy = this._vacXY(floor);
+    const pos = (e) => { const a = e && this._hass.states[e]?.attributes; return Number.isFinite(a?.x) && Number.isFinite(a?.y) ? a : null; };
+    let at = null;
+    if (xy) {
+      const live = st && VAC_RUN.has(st.state) ? pos(this._vac.map.position) : null;
+      const q = live || pos(this._vac.map.charger) || pos(this._vac.map.position);
+      if (q) at = xy(q);
+    }
+    if (!at) {
+      const room = floor.rooms.find((r) => this._spaceId(r) === this._vac.dock);
+      if (!room) return "";
+      const b = bbox(room.p);
+      at = room.vac || [b.x2 - 70, b.y1 + 70];
+    }
+    const [x, y] = at.map((n) => Math.round(n));
     return `<g class="robot ${busy ? "busy" : ""}"><circle cx="${x}" cy="${y}" r="38"/>
       <foreignObject x="${x - 24}" y="${y - 24}" width="48" height="48">
       <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="mdi:robot-vacuum" style="--mdc-icon-size:48px"></ha-icon></foreignObject></g>`;
@@ -1112,7 +1164,7 @@ class FloorplanPanelCard extends HTMLElement {
     }).join("");
     if (maint) html += `<div><div class="lbl">Maintenance</div><div class="rows">${maint}</div></div>`;
 
-    html += `<div class="note">Tap rooms on the plan to pick them, then start. The robot has no live position here; it is shown on its dock.</div>`;
+    html += `<div class="note">Tap rooms on the plan to pick them, then start. During a run the robot and its path are drawn live from the map.</div>`;
     return html;
   }
 
