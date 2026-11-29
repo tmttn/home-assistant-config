@@ -125,7 +125,21 @@ logging in again; the old automation configs are in the ha-mcp `edits` backups o
 ## Car dashboard
 
 The **Car** dashboard (`dashboard-car`, sidebar, since 2026-11-29) shows everything above on one page.
-Its top section is `custom:car-panel-card` (`www/car-panel/car-panel.js`, no dependencies, same look as
+It opens with the [Tesla Fleet Card](https://github.com/MrNickIE/tesla-fleet-homeassistant)
+(`custom:tesla-fleet-card`, Marketplace custom repository) in a one-column section: Tesla-app photos of the
+car, a top-down controls view with tyre pressure, lock, frunk and boot, plus climate, charging and
+location panels. Teslemetry names its entities like the official `tesla_fleet` integration, so the card
+runs with `prefix: bizzylectric_` and `integration: tesla_fleet`; `entities:` maps the three that differ
+(`range` → ideal range, `energy_added`, `windows_cover` → vent windows).
+
+The card ships no black Model Y, so the photos are its red pre-refresh pack recoloured to black, served
+from `/config/www/tesla-fleet-pack/black/models/y/red/app/`. That folder is **not in git** (Tesla's images,
+public repo; listed in `.gitignore`), and the path deliberately ends in `models/y/red/app`: the card keys
+its wheel, cable and charge-port calibration on that substring. To rebuild it, take the seven JPEGs from
+`images/models/y/red/app` in the card's repo and map red-dominant pixels onto glossy black (keep the red
+channel as shading).
+
+Next to it (three columns) is `custom:car-panel-card` (`www/car-panel/car-panel.js`, no dependencies, same look as
 the house-panel cards on Overview):
 
 - **Battery**: big % and range, a bar with marks at the minimum, the morning target (with its time) and
@@ -140,13 +154,8 @@ the house-panel cards on Overview):
   thresholds.
 - **Plan**: minimum, morning target, limit, sun left today and tomorrow (poor/good against the minimum
   forecast), and whether the deadline start is on. Each row opens its helper.
-- **Model Y**: a top-down drawing of the car, nose right (driver side on top). Open doors swing out on
-  their hinge, open windows/vents, frunk and trunk turn red, each wheel carries its tyre pressure in bar
-  (red below 2.2), the charge port (rear left) glows in the session colour with the cable drawn in and
-  current flowing while charging, the glass roof warms up with climate on, a red dot pulses for Sentry,
-  and a badge on the roof shows lock + cabin temperature (tap: lock, long-press: climate). Next to it:
-  lock, doors/windows/trunks, cabin and outside temperature, Sentry, odometer, software update.
-  `paint:` in the card config sets the body colour (default pearl white `#e9eaec`), `name:` the title.
+- **Car**: lock, doors/windows/trunks, cabin and outside temperature, Sentry, tyre pressure in bar
+  (red below 2.2), odometer, software update.
 
 Below it: 24-hour graphs (battery, car vs solar power, session and cable timeline), energy charged per day
 (30 days, statistics of `sensor.bizzylectric_energy_added`) and comfort tiles (climate, defrost, Sentry).
