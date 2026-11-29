@@ -17,7 +17,7 @@
  * the resource URL, or clients keep the old copy.
  */
 
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 
 const DEFAULTS = {
   solar: "sensor.sb3_0_1av_41_570_grid_power", // inverter AC output (power_production_now is the forecast)
@@ -61,8 +61,8 @@ const SUPPLIERS = {
 const DEVICES = [
   { entity: "sensor.espresso_machine_power", name: "Espresso", icon: "mdi:coffee-maker-outline" },
   { entity: "sensor.shelly_bathroom_power", name: "Bathroom", icon: "mdi:shower-head" },
-  { entity: "sensor.hombli_smart_outdoor_socket_1_power", name: "Outdoor socket 1", icon: "mdi:power-socket-eu" },
-  { entity: "sensor.hombli_smart_outdoor_socket_2_power", name: "Outdoor socket 2", icon: "mdi:power-socket-eu" },
+  { entity: "sensor.gas_burner_power", name: "Gas burner", icon: "mdi:fire" },
+  { entity: "sensor.heat_pump_boiler_power", name: "Heat pump boiler", icon: "mdi:water-boiler" },
   { entity: "sensor.shelly_kerstboom_power", name: "Christmas tree", icon: "mdi:pine-tree" },
 ];
 
