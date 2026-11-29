@@ -17,6 +17,16 @@
  *   spaces: { kitchen: { climate: climate.x } }  # shallow merge per space
  *   doors: { front: binary_sensor.x }            # door key in the plan -> contact sensor
  *   lamps: { terrace: light.x }                  # outside lamp key in the plan -> light
+ *   mode: vacuum                                 # mode shown first: lights | climate | vacuum
+ *   modes: [vacuum]                              # modes offered (default all; one mode hides the switch)
+ *   floors: [gv]                                 # floors offered as tabs (default all)
+ *   vacuum: { entity: vacuum.x, segments: { kitchen: [18] } }   # shallow merge onto VACUUM, false disables
+ *   battery_threshold: 20                        # % at or below which a battery shows as "replace"
+ *   battery_exclude: [sensor.x]                  # battery sensors to ignore (added to BATTERY_EXCLUDE)
+ *
+ * Batteries are not listed per room: every battery sensor (sensor or binary_sensor with device_class battery) is
+ * placed in the space whose id matches its area (entity area, else its device's area; `area:` on a space overrides).
+ * Area "outside" goes to the Outside section.
  *
  * No dependencies. Colours follow the active HA theme; lamplight amber marks lit rooms (same accent as the house
  * panel).
@@ -26,7 +36,7 @@
  * keep the old copy.
  */
 
-const VERSION = "1.0.1";
+const VERSION = "1.2.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -146,6 +156,36 @@ const LAMPS = {
   garden: { entity: "light.front_garden_light", name: "Garden", icon: "mdi:post-lamp" },
 };
 
+/* robot vacuum: map segments per space (from the map extractor's rooms), status and maintenance entities */
+const VACUUM = {
+  entity: "vacuum.robot_vacuum",
+  name: "Brenda",
+  segments: { living_room: [17], kitchen: [18], hall: [19], storage: [16, 1] },
+  dock: "living_room",
+  battery: "sensor.living_room_robot_vacuum_battery",
+  last: { start: "sensor.robot_vacuum_last_clean_start", end: "sensor.robot_vacuum_last_clean_end",
+    area: "sensor.robot_vacuum_last_clean_area", duration: "sensor.robot_vacuum_last_clean_duration" },
+  current: { area: "sensor.robot_vacuum_current_clean_area", duration: "sensor.robot_vacuum_current_clean_duration" },
+  maintenance: [
+    { entity: "sensor.robot_vacuum_filter_left", name: "Filter", icon: "mdi:air-filter", reset: "button.robot_vacuum_reset_filter", life: 150 },
+    { entity: "sensor.robot_vacuum_main_brush_left", name: "Main brush", icon: "mdi:brush", reset: "button.robot_vacuum_reset_main_brush", life: 300 },
+    { entity: "sensor.robot_vacuum_side_brush_left", name: "Side brush", icon: "mdi:brush-variant", reset: "button.robot_vacuum_reset_side_brush", life: 200 },
+    { entity: "sensor.robot_vacuum_sensor_dirty_left", name: "Sensors", icon: "mdi:eye-outline", reset: "button.robot_vacuum_reset_sensor_dirty", life: 30 },
+  ],
+  alerts: [{ entity: "binary_sensor.robot_vacuum_water_shortage", name: "Water tank empty", icon: "mdi:water-off-outline" }],
+  attached: [
+    { entity: "binary_sensor.robot_vacuum_mop_attached", name: "Mop" },
+    { entity: "binary_sensor.robot_vacuum_water_box_attached", name: "Water tank" },
+  ],
+};
+const VAC_BUSY = new Set(["cleaning", "returning"]);
+const MODES = ["lights", "climate", "vacuum"];
+
+/* battery sensors that are not a battery to replace (the car) */
+const BATTERY_EXCLUDE = ["sensor.bizzylectric_battery_level"];
+const BATTERY_THRESHOLD = 20;
+const OUTSIDE = "outside";
+
 /* climate tint: cold blue -> green -> amber -> coral */
 const TEMP_STOPS = [[14, [110, 168, 224]], [18, [110, 196, 190]], [20, [95, 184, 138]], [22, [240, 180, 83]], [25, [232, 121, 90]]];
 
@@ -264,6 +304,7 @@ const STYLE = `
     --fp-heat: #e8795a;
     --fp-move: #5fb88a;
     --fp-alert: var(--error-color, #db4437);
+    --fp-warn: var(--warning-color, #e0a030);
     --fp-sel: var(--primary-color, #03a9f4);
     --fp-surface: var(--ha-card-background, var(--card-background-color, #1c1c1c));
     --fp-text: var(--primary-text-color);
@@ -344,7 +385,8 @@ const STYLE = `
   .plan .leaf { stroke: var(--fp-wall); stroke-width: 3.5; }
   .plan .swing { fill: none; stroke: var(--fp-muted); stroke-width: 1.6; stroke-dasharray: 7 6; }
   .plan .garage { stroke: var(--fp-muted); stroke-width: 5; stroke-dasharray: 18 8; }
-  .plan .op.sensed .leaf { stroke: var(--fp-text); }
+  .plan .op.sensed .leaf { stroke: var(--fp-move); }
+  .plan .op.sensed.unknown .leaf { stroke: var(--fp-muted); stroke-dasharray: 6 6; }
   .plan .op.open .leaf, .plan .op.open .swing { stroke: var(--fp-alert); stroke-dasharray: none; stroke-width: 5; }
   .plan .op.open .cut { fill: color-mix(in srgb, var(--fp-alert) 35%, var(--fp-surface)); }
   .plan .stair { fill: none; stroke: var(--fp-muted); stroke-width: 2; }
@@ -373,9 +415,19 @@ const STYLE = `
   .plan .badge circle { fill: var(--fp-surface); stroke: currentColor; stroke-width: 3; }
   .plan .badge.move { color: var(--fp-move); }
   .plan .badge.door { color: var(--fp-alert); }
+  .plan .badge.batt { color: var(--fp-warn); }
   .plan .badge.heat { color: var(--fp-heat); }
   .plan .badge.media, .plan .badge.dev { color: var(--fp-sel); }
   .plan .badge.pulse circle { animation: fp-pulse 2.2s ease-in-out infinite; }
+  .plan .room.vac { fill: var(--fp-floor); }
+  .plan .room.vac.pick { fill: color-mix(in srgb, var(--fp-sel) 30%, var(--fp-surface)); }
+  .plan .room.vac.busy { fill: color-mix(in srgb, var(--fp-move) 22%, var(--fp-surface)); }
+  .plan .room.vac.no { fill: var(--fp-surface); cursor: default; }
+  .plan .room.vac.no:hover { stroke: transparent; }
+  .plan .rname.no { fill: var(--fp-muted); }
+  .plan .robot { color: var(--fp-sel); }
+  .plan .robot circle { fill: var(--fp-surface); stroke: currentColor; stroke-width: 4; }
+  .plan .robot.busy circle { animation: fp-pulse 2.2s ease-in-out infinite; }
   .plan .lamp { cursor: pointer; outline: none; }
   .plan .lamp .halo { fill: var(--fp-lamp); opacity: 0; transition: opacity 260ms ease; }
   .plan .lamp.on .halo { opacity: 0.2; }
@@ -447,6 +499,8 @@ const STYLE = `
   .r.on ha-icon { color: var(--fp-sel); }
   .r.move ha-icon { color: var(--fp-move); }
   .r.alert ha-icon, .r.alert .v { color: var(--fp-alert); }
+  .r.ok ha-icon { color: var(--fp-move); }
+  .r.warn ha-icon, .r.warn .v { color: var(--fp-warn); }
   .rr { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--fp-line); }
   .rows > .rr:first-child { border-top: 0; }
   .rr .go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 8px 2px; }
@@ -457,6 +511,7 @@ const STYLE = `
   .rr .ics ha-icon { --mdc-icon-size: 15px; }
   .rr .ics .move { color: var(--fp-move); }
   .rr .ics .door { color: var(--fp-alert); }
+  .rr .ics .batt { color: var(--fp-warn); }
   .rr .ics .on { color: var(--fp-sel); }
   .rr .ics .heat { color: var(--fp-heat); }
   .rr .tp { font-size: 14px; min-width: 44px; text-align: right; }
@@ -474,6 +529,21 @@ const STYLE = `
     background: color-mix(in srgb, var(--fp-alert) 13%, var(--fp-surface)); color: var(--fp-alert);
   }
   .alertbox ha-icon { --mdc-icon-size: 18px; }
+  .vacbar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .vbtn {
+    display: flex; align-items: center; justify-content: center; gap: 8px; height: 44px; border-radius: 12px;
+    background: var(--fp-quiet); font-size: 14px; font-weight: 500;
+  }
+  .vbtn:hover { background: var(--fp-quiet-hover); }
+  .vbtn.go { grid-column: 1 / -1; background: var(--fp-sel); color: var(--text-primary-color, #fff); }
+  .vbtn.go:hover { background: color-mix(in srgb, var(--fp-sel) 85%, #000); }
+  .vbtn[disabled] { opacity: 0.45; cursor: default; }
+  .pill.sel { background: color-mix(in srgb, var(--fp-sel) 22%, var(--fp-surface)); color: var(--fp-sel); }
+  .bar { display: block; height: 4px; border-radius: 2px; background: var(--fp-quiet); margin-top: 5px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--fp-move); }
+  .bar i.warn { background: var(--fp-warn); }
+  .r .kk { flex: 1; min-width: 0; display: block; }
+  .r .kk .k { display: block; }
   .note { font-size: 13px; color: var(--fp-muted); line-height: 1.45; }
   .wait { padding: 28px 16px; text-align: center; color: var(--fp-muted); font-size: 14px; line-height: 1.5; }
 
@@ -537,6 +607,14 @@ class FloorplanPanelCard extends HTMLElement {
     this._doors = doors;
     this._lamps = lamps;
     this._roomMap = c.rooms || {};
+    this._vac = c.vacuum === false ? null : { ...VACUUM, ...(c.vacuum || {}) };
+    this._modes = (c.modes || MODES).filter((m) => MODES.includes(m) && (m !== "vacuum" || this._vac));
+    if (!this._modes.length) this._modes = ["lights"];
+    if (!this._modeSet) { this._mode = this._modes.includes(c.mode) ? c.mode : this._modes[0]; this._modeSet = true; }
+    this._pick = this._pick || new Set();
+    this._battMax = Number.isFinite(num(c.battery_threshold)) ? num(c.battery_threshold) : BATTERY_THRESHOLD;
+    this._battExclude = new Set([...BATTERY_EXCLUDE, ...(c.battery_exclude || [])]);
+    this._battIdx = null;
     if (!this._floor) this._floor = c.floor || "gv";
     this._ids = null;
     this._render();
@@ -549,7 +627,8 @@ class FloorplanPanelCard extends HTMLElement {
     for (const [e, p] of Object.entries(this._pending)) {
       if (num(hass.states[e]?.attributes?.temperature) === p.v || Date.now() > p.until) delete this._pending[e];
     }
-    if (!prev || this._watched().some((id) => prev.states[id] !== hass.states[id])) this._render();
+    if (prev && (prev.entities !== hass.entities || prev.devices !== hass.devices)) { this._battIdx = null; this._ids = null; }
+    if (!prev || !this._ids || this._watched().some((id) => prev.states[id] !== hass.states[id])) this._render();
   }
 
   get hass() { return this._hass; }
@@ -602,9 +681,49 @@ class FloorplanPanelCard extends HTMLElement {
     }
     Object.values(this._doors).forEach((d) => add(d.entity));
     Object.values(this._lamps).forEach((l) => add(l.entity));
+    if (this._vac) {
+      const v = this._vac;
+      [v.entity, v.battery, ...Object.values(v.last || {}), ...Object.values(v.current || {}),
+        ...(v.maintenance || []).map((m) => m.entity), ...(v.alerts || []).map((a) => a.entity),
+        ...(v.attached || []).map((a) => a.entity)].forEach(add);
+    }
+    Object.values(this._batteries()).flat().forEach((b) => add(b.entity));
     this._ids = [...ids];
     return this._ids;
   }
+
+  /* battery sensors grouped by space id (or OUTSIDE), from the entity/device registries */
+  _batteries() {
+    if (this._battIdx) return this._battIdx;
+    const h = this._hass;
+    const idx = {};
+    if (!h?.entities) return idx;
+    const byArea = {};
+    for (const [id, sp] of Object.entries(this._spaces)) byArea[sp.area || id] = id;
+    byArea[OUTSIDE] = OUTSIDE;
+    for (const [eid, ent] of Object.entries(h.entities)) {
+      if (this._battExclude.has(eid) || ent.hidden) continue;
+      if (!eid.startsWith("sensor.") && !eid.startsWith("binary_sensor.")) continue;
+      if (h.states[eid]?.attributes?.device_class !== "battery") continue;
+      const dev = ent.device_id ? h.devices?.[ent.device_id] : null;
+      const space = byArea[ent.area_id || dev?.area_id];
+      if (!space) continue;
+      const name = dev?.name_by_user || dev?.name || h.states[eid].attributes.friendly_name || eid;
+      (idx[space] = idx[space] || []).push({ entity: eid, name });
+    }
+    this._battIdx = idx;
+    return idx;
+  }
+
+  _battState(b) {
+    const st = this._hass.states[b.entity];
+    if (!st || OFFISH.has(st.state) && st.state !== "off") return { ...b, st, low: false, pct: NaN, known: false };
+    if (b.entity.startsWith("binary_sensor.")) return { ...b, st, low: st.state === "on", pct: NaN, known: true };
+    const pct = num(st.state);
+    return { ...b, st, pct, low: Number.isFinite(pct) && pct <= this._battMax, known: Number.isFinite(pct) };
+  }
+
+  _battList(space) { return (this._batteries()[space] || []).map((b) => this._battState(b)); }
 
   _status(id) {
     const sp = this._spaces[id];
@@ -634,6 +753,8 @@ class FloorplanPanelCard extends HTMLElement {
       occupied: occ?.state === "on",
       doors, doorsOpen: doors.filter((d) => d.st?.state === "on"),
       media, devices,
+      batteries: this._battList(id).sort((a, b) => (a.pct || 0) - (b.pct || 0)),
+      battLow: this._battList(id).filter((b) => b.low),
     };
   }
 
@@ -659,6 +780,13 @@ class FloorplanPanelCard extends HTMLElement {
       case "floor": this._floor = d.floor; this._sel = null; this._render(); break;
       case "mode": this._mode = d.mode; this._render(); break;
       case "room":
+        if (this._mode === "vacuum") {
+          const sp = d.space;
+          if (!this._vacSegs(sp).length) break;
+          if (this._pick.has(sp)) this._pick.delete(sp); else this._pick.add(sp);
+          this._render();
+          break;
+        }
         this._sel = this._sel === d.room ? null : d.room;
         this._render();
         // stacked layout (phone): the room panel sits below the plan, bring it into view
@@ -670,7 +798,32 @@ class FloorplanPanelCard extends HTMLElement {
       case "run": h.callService("script", "turn_on", { entity_id: d.entity }); break;
       case "more-info": this._moreInfo(d.entity); break;
       case "temp": this._stepTemp(d.entity, Number(d.delta)); break;
+      case "vac": this._vacAct(d.cmd, d.value); break;
       default: break;
+    }
+  }
+
+  _vacSegs(space) { return (this._vac?.segments || {})[space] || []; }
+
+  _vacAct(cmd, value) {
+    const h = this._hass;
+    const entity_id = this._vac.entity;
+    switch (cmd) {
+      case "rooms": {
+        const segments = [...this._pick].flatMap((sp) => this._vacSegs(sp));
+        if (!segments.length) return;
+        h.callService("xiaomi_miio", "vacuum_clean_segment", { entity_id, segments });
+        this._pick.clear();
+        this._render();
+        break;
+      }
+      case "pick-all":
+        Object.keys(this._vac.segments || {}).forEach((sp) => this._pick.add(sp));
+        this._render();
+        break;
+      case "pick-none": this._pick.clear(); this._render(); break;
+      case "fan": h.callService("vacuum", "set_fan_speed", { entity_id, fan_speed: value }); break;
+      default: h.callService("vacuum", cmd, { entity_id }); break; // start, pause, stop, return_to_base, locate
     }
   }
 
@@ -706,7 +859,8 @@ class FloorplanPanelCard extends HTMLElement {
         : "Loading floor plan…"}</div>`;
       return;
     }
-    const floor = plan.floors.find((f) => f.id === this._floor) || plan.floors[0];
+    const floors = this._floors(plan);
+    const floor = floors.find((f) => f.id === this._floor) || floors[0];
     this._floor = floor.id;
     const status = {};
     for (const f of plan.floors) {
@@ -721,22 +875,32 @@ class FloorplanPanelCard extends HTMLElement {
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>
       <div class="wrap">
         <section class="card main">${this._head(plan, floor, status)}${this._planSvg(plan, floor, status)}</section>
-        <section class="card side">${room ? this._detail(floor, room, status) : this._overview(floor, status)}</section>
+        <section class="card side">${this._mode === "vacuum" ? this._vacPanel(floor, status)
+          : room ? this._detail(floor, room, status) : this._overview(floor, status)}</section>
       </div>`;
     if (focusKey) this.shadowRoot.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)?.focus();
+  }
+
+  _floors(plan) {
+    const want = this._config.floors;
+    const list = want ? plan.floors.filter((f) => want.includes(f.id)) : plan.floors;
+    return list.length ? list : plan.floors;
   }
 
   _floorRooms(floor) { return floor.rooms.filter((r) => !r.inert && !r.merge && this._spaceId(r)); }
 
   _head(plan, floor, status) {
-    const tabs = plan.floors.map((f) => {
+    const floors = this._floors(plan);
+    const tabs = (floors.length > 1 ? floors : []).map((f) => {
       const ids = [...new Set(this._floorRooms(f).map((r) => this._spaceId(r)))];
       const lit = ids.filter((id) => status[id]?.lit).length;
       const temps = ids.map((id) => status[id]?.temp).filter(Number.isFinite);
       const avg = temps.length ? temps.reduce((s, t) => s + t, 0) / temps.length : NaN;
+      const vac = ids.filter((id) => this._vacSegs(id).length).length;
       const sub = this._mode === "climate"
         ? (Number.isFinite(avg) ? `avg ${deg(this._hass, avg)}` : "no sensors")
-        : (lit ? `${lit} lit` : "dark");
+        : this._mode === "vacuum" ? (vac ? `${vac} rooms` : "not mapped")
+          : (lit ? `${lit} lit` : "dark");
       return `<button class="tab ${f.id === floor.id ? "on" : ""}" data-act="floor" data-floor="${esc(f.id)}" data-key="floor-${esc(f.id)}"
         aria-pressed="${f.id === floor.id}">${this._thumb(f, status)}
         <span class="tt"><span class="tn">${esc(this._compact ? f.short || f.name : f.name)}</span>
@@ -744,13 +908,19 @@ class FloorplanPanelCard extends HTMLElement {
     }).join("");
     const seg = (mode, icon, label) => `<button class="${this._mode === mode ? "on" : ""}" data-act="mode" data-mode="${mode}"
       data-key="mode-${mode}" aria-pressed="${this._mode === mode}" title="${label}"><ha-icon icon="${icon}"></ha-icon><span class="t">${label}</span></button>`;
-    return `<div class="head"><div class="tabs">${tabs}</div>
-      <div class="seg">${seg("lights", "mdi:lightbulb-group-outline", "Lights")}${seg("climate", "mdi:thermometer", "Climate")}</div></div>`;
+    const info = { lights: ["mdi:lightbulb-group-outline", "Lights"], climate: ["mdi:thermometer", "Climate"], vacuum: ["mdi:robot-vacuum", "Vacuum"] };
+    const segs = this._modes.length > 1 ? `<div class="seg">${this._modes.map((m) => seg(m, ...info[m])).join("")}</div>` : "";
+    return tabs || segs ? `<div class="head"><div class="tabs">${tabs}</div>${segs}</div>` : "";
   }
 
   _fill(room, status) {
     const s = status[this._spaceId(room)];
     if (!s) return { cls: "base", attr: "" };
+    if (this._mode === "vacuum") {
+      const sp = this._spaceId(room);
+      if (!this._vacSegs(sp).length) return { cls: "vac no", attr: "" };
+      return { cls: `vac${this._pick.has(sp) ? " pick" : ""}`, attr: "" };
+    }
     if (this._mode === "climate") {
       const c = tempColor(s.temp);
       return c ? { cls: "", attr: ` style="fill:${c};fill-opacity:${s.heatOn ? 0.42 : 0.26}"` } : { cls: "base", attr: "" };
@@ -785,18 +955,19 @@ class FloorplanPanelCard extends HTMLElement {
       const hold = s.sp.lights || s.sp.climate || "";
       const name = this._label(r, s);
       return `<polygon class="room ${f.cls} ${selGroup.has(r.id) ? "sel" : ""}" points="${pts}"${f.attr}
-        data-act="room" data-room="${esc(target)}" data-key="room-${esc(r.id)}" ${hold ? `data-hold="${esc(hold)}"` : ""}
+        data-act="room" data-room="${esc(target)}" data-space="${esc(id)}" data-key="room-${esc(r.id)}" ${hold && this._mode !== "vacuum" ? `data-hold="${esc(hold)}"` : ""}
         tabindex="${r.merge ? -1 : 0}" role="button" aria-label="${esc(name)}"><title>${esc(name)}</title></polygon>`;
     }).join("");
 
     const openings = (floor.openings || []).map((o) => {
       if (!o.door) return openingSvg(o, "");
       const d = this._door(o.door);
-      const open = d && h.states[d.entity]?.state === "on";
-      return openingSvg(o, `sensed${open ? " open" : ""}`);
+      const st = d && h.states[d.entity];
+      const cls = !st || !["on", "off"].includes(st.state) ? " unknown" : st.state === "on" ? " open" : "";
+      return openingSvg(o, `sensed${cls}`);
     }).join("");
 
-    const lamps = (floor.lamps || []).map((l) => {
+    const lamps = (this._mode === "vacuum" ? [] : floor.lamps || []).map((l) => {
       const cfg = this._lamps[l.key];
       if (!cfg?.entity) return "";
       const st = h.states[cfg.entity];
@@ -815,7 +986,7 @@ class FloorplanPanelCard extends HTMLElement {
          <text class="compass" x="${vb[0] + 20}" y="${vb[1] + vb[3] - 22}">${esc(plan.compass.bottom.toUpperCase())}</text>`
       : "";
 
-    const labels = floor.rooms.map((r) => this._roomLabel(r, status)).join("");
+    const labels = floor.rooms.map((r) => this._roomLabel(r, status)).join("") + this._robotSvg(floor);
 
     return `<svg class="plan" viewBox="${vb.join(" ")}" role="group" aria-label="${esc(floor.name)} floor plan">
       <defs>
@@ -834,6 +1005,117 @@ class FloorplanPanelCard extends HTMLElement {
     </svg>`;
   }
 
+  /* the robot sits on its dock room while docked; while busy it is drawn there too (no live position) */
+  _robotSvg(floor) {
+    if (this._mode !== "vacuum" || !this._vac) return "";
+    const room = floor.rooms.find((r) => this._spaceId(r) === this._vac.dock);
+    if (!room) return "";
+    const st = this._hass.states[this._vac.entity];
+    const b = bbox(room.p);
+    const [x, y] = room.vac || [b.x2 - 70, b.y1 + 70];
+    const busy = st && VAC_BUSY.has(st.state);
+    return `<g class="robot ${busy ? "busy" : ""}"><circle cx="${x}" cy="${y}" r="38"/>
+      <foreignObject x="${x - 24}" y="${y - 24}" width="48" height="48">
+      <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="mdi:robot-vacuum" style="--mdc-icon-size:48px"></ha-icon></foreignObject></g>`;
+  }
+
+  _vacPanel(floor, status) {
+    const h = this._hass;
+    const v = this._vac;
+    const st = h.states[v.entity];
+    const S = (e) => (e ? h.states[e] : undefined);
+    const fmtS = (x) => (x ? (h.formatEntityState ? h.formatEntityState(x) : x.state) : "—");
+    const state = st ? fmtS(st) : "Unavailable";
+    const busy = st && VAC_BUSY.has(st.state);
+    const batt = num(S(v.battery)?.state ?? st?.attributes?.battery_level);
+    const meta = [state, Number.isFinite(batt) ? `${fmt(h, batt, 0)}%` : "", st?.attributes?.status && st.attributes.status !== state ? st.attributes.status : ""]
+      .filter(Boolean).join(" · ");
+
+    let html = `<div class="sh"><span class="ic ${busy ? "lit" : ""}"><ha-icon icon="mdi:robot-vacuum"></ha-icon></span>
+      <div class="who"><div class="t">${esc(v.name || st?.attributes?.friendly_name || "Vacuum")}</div><div class="m num">${esc(meta)}</div></div></div>`;
+
+    (v.alerts || []).forEach((a) => {
+      if (S(a.entity)?.state !== "on") return;
+      html += `<button class="alertbox" data-act="more-info" data-entity="${esc(a.entity)}"><ha-icon icon="${esc(a.icon || "mdi:alert")}"></ha-icon><span>${esc(a.name)}</span></button>`;
+    });
+
+    // rooms to clean
+    const spaces = [];
+    for (const r of this._floorRooms(floor)) {
+      const id = this._spaceId(r);
+      if (this._vacSegs(id).length && !spaces.includes(id)) spaces.push(id);
+    }
+    const picks = spaces.filter((id) => this._pick.has(id));
+    const roomPills = spaces.map((id) => `<button class="pill ${this._pick.has(id) ? "sel" : ""}" data-act="room" data-space="${esc(id)}"
+      data-key="vp-${esc(id)}" aria-pressed="${this._pick.has(id)}"><ha-icon icon="${esc(status[id]?.sp?.icon || "mdi:floor-plan")}"></ha-icon>${esc(status[id]?.sp?.name || id)}</button>`).join("");
+    if (spaces.length) {
+      const all = picks.length === spaces.length;
+      html += `<div><div class="lbl">Rooms<button class="pill aside" data-act="vac" data-cmd="${all ? "pick-none" : "pick-all"}" data-key="vp-all">
+        ${all ? "None" : "All"}</button></div><div class="pills">${roomPills}</div></div>`;
+    } else {
+      html += `<div class="note">No rooms on this floor are mapped to the vacuum.</div>`;
+    }
+
+    // actions
+    const go = picks.length
+      ? `<button class="vbtn go" data-act="vac" data-cmd="rooms" data-key="vgo"><ha-icon icon="mdi:play"></ha-icon>Clean ${picks.length} ${picks.length === 1 ? "room" : "rooms"}</button>`
+      : `<button class="vbtn go" data-act="vac" data-cmd="start" data-key="vgo"><ha-icon icon="mdi:play"></ha-icon>${st?.state === "paused" ? "Resume" : "Clean everything"}</button>`;
+    html += `<div class="vacbar">${go}
+      <button class="vbtn" data-act="vac" data-cmd="pause" data-key="vpause" ${busy ? "" : "disabled"}><ha-icon icon="mdi:pause"></ha-icon>Pause</button>
+      <button class="vbtn" data-act="vac" data-cmd="return_to_base" data-key="vdock" ${st?.state === "docked" ? "disabled" : ""}><ha-icon icon="mdi:home-import-outline"></ha-icon>Dock</button>
+      <button class="vbtn" data-act="vac" data-cmd="locate" data-key="vloc"><ha-icon icon="mdi:map-marker-question-outline"></ha-icon>Locate</button>
+      <button class="vbtn" data-act="more-info" data-entity="${esc(v.entity)}" data-key="vmore"><ha-icon icon="mdi:dots-horizontal"></ha-icon>More</button></div>`;
+
+    // suction
+    const speeds = st?.attributes?.fan_speed_list || [];
+    if (speeds.length) {
+      html += `<div><div class="lbl">Suction</div><div class="pills">${speeds.map((f) => `<button class="pill ${st.attributes.fan_speed === f ? "sel" : ""}"
+        data-act="vac" data-cmd="fan" data-value="${esc(f)}" data-key="fan-${esc(f)}">${esc(f)}</button>`).join("")}</div></div>`;
+    }
+
+    // run info
+    const rows = [];
+    const cur = v.current || {};
+    const last = v.last || {};
+    const area = (e) => { const n = num(S(e)?.state); return Number.isFinite(n) ? `${fmt(h, n, 0)} m²` : ""; };
+    const mins = (e) => { const n = num(S(e)?.state); return Number.isFinite(n) ? `${Math.round(n / 60)} min` : ""; };
+    if (busy) {
+      rows.push(`<div class="r on"><ha-icon icon="mdi:robot-vacuum"></ha-icon><span class="k">This run</span>
+        <span class="v">${esc([area(cur.area), mins(cur.duration)].filter(Boolean).join(" · ") || "Starting")}</span></div>`);
+    }
+    const end = S(last.end);
+    if (end && !OFFISH.has(end.state)) {
+      rows.push(`<button class="r" data-act="more-info" data-entity="${esc(last.end)}"><ha-icon icon="mdi:history"></ha-icon><span class="k">Last clean</span>
+        <span class="v">${esc([ago(end.state), area(last.area), mins(last.duration)].filter(Boolean).join(" · "))}</span></button>`);
+    }
+    (v.attached || []).forEach((a) => {
+      const x = S(a.entity);
+      if (!x) return;
+      rows.push(`<button class="r ${x.state === "on" ? "ok" : ""}" data-act="more-info" data-entity="${esc(a.entity)}">
+        <ha-icon icon="${x.state === "on" ? "mdi:check-circle-outline" : "mdi:close-circle-outline"}"></ha-icon><span class="k">${esc(a.name)}</span>
+        <span class="v">${x.state === "on" ? "Attached" : "Not attached"}</span></button>`);
+    });
+    if (rows.length) html += `<div class="rows">${rows.join("")}</div>`;
+
+    // maintenance: hours left against the part's life
+    const maint = (v.maintenance || []).map((m) => {
+      const x = S(m.entity);
+      const sec = num(x?.state);
+      if (!Number.isFinite(sec)) return "";
+      const hrs = sec / 3600;
+      const pct = m.life ? clamp((hrs / m.life) * 100, 0, 100) : NaN;
+      const low = Number.isFinite(pct) ? pct <= 10 : hrs < 10;
+      return `<button class="r ${low ? "warn" : ""}" data-act="more-info" data-entity="${esc(m.reset || m.entity)}" data-key="m-${esc(m.entity)}">
+        <ha-icon icon="${esc(m.icon || "mdi:wrench-outline")}"></ha-icon><span class="kk"><span class="k">${esc(m.name)}</span>
+        ${Number.isFinite(pct) ? `<span class="bar"><i class="${low ? "warn" : ""}" style="width:${pct.toFixed(0)}%"></i></span>` : ""}</span>
+        <span class="v">${esc(`${fmt(h, hrs, 0)} h left`)}</span></button>`;
+    }).join("");
+    if (maint) html += `<div><div class="lbl">Maintenance</div><div class="rows">${maint}</div></div>`;
+
+    html += `<div class="note">Tap rooms on the plan to pick them, then start. The robot has no live position here; it is shown on its dock.</div>`;
+    return html;
+  }
+
   _label(room, s) { return room.label || s?.sp?.name || room.id; }
 
   _roomLabel(room, status) {
@@ -849,6 +1131,14 @@ class FloorplanPanelCard extends HTMLElement {
     const fs = Math.max(Math.min(base, ((b.x2 - b.x1) * 0.86) / (name.length * 0.56)), 16);
     if (!s) return `<text class="rname inert" x="${x}" y="${y}" text-anchor="middle" font-size="${fs * 0.8}">${esc(name.toUpperCase())}</text>`;
 
+ if (this._mode === "vacuum") {
+      const ok = this._vacSegs(id).length > 0;
+      let o = `<text class="rname ${ok ? "" : "no"}" x="${x}" y="${y}" text-anchor="middle" font-size="${fs}">${esc(name)}</text>`;
+      if (ok && this._pick.has(id) && !room.small) {
+        o += `<text class="rsub" x="${x}" y="${y + fs * 1.3}" text-anchor="middle" font-size="${fs * 0.7}">selected</text>`;
+      }
+      return o;
+    }
     const climate = this._mode === "climate";
     let out = `<text class="rname" x="${x}" y="${y}" text-anchor="middle" font-size="${fs}">${esc(name)}</text>`;
     const roomy = !room.small && (b.y2 - b.y1) > 200;
@@ -864,6 +1154,7 @@ class FloorplanPanelCard extends HTMLElement {
     // status badges, top-right of the room, stacking leftwards
     const badges = [];
     if (s.doorsOpen.length) badges.push(["door pulse", "mdi:door-open"]);
+    if (s.battLow.length) badges.push(["batt", "mdi:battery-alert-variant-outline"]);
     if (s.occupied) badges.push(["move", "mdi:motion-sensor"]);
     if (climate && s.heating) badges.push(["heat", "mdi:fire"]);
     s.media.filter((m) => m.on).forEach((m) => badges.push(["media", m.icon || "mdi:play"]));
@@ -885,6 +1176,7 @@ class FloorplanPanelCard extends HTMLElement {
   _icons(s) {
     const out = [];
     if (s.doorsOpen.length) out.push(`<ha-icon class="door" icon="mdi:door-open"></ha-icon>`);
+    if (s.battLow.length) out.push(`<ha-icon class="batt" icon="mdi:battery-alert-variant-outline"></ha-icon>`);
     if (s.occupied) out.push(`<ha-icon class="move" icon="mdi:motion-sensor"></ha-icon>`);
     if (s.heating) out.push(`<ha-icon class="heat" icon="mdi:fire"></ha-icon>`);
     s.media.filter((m) => m.on).forEach((m) => out.push(`<ha-icon class="on" icon="${esc(m.icon || "mdi:play")}"></ha-icon>`));
@@ -947,6 +1239,17 @@ class FloorplanPanelCard extends HTMLElement {
         <ha-icon icon="${esc(cfg.icon || "mdi:outdoor-lamp")}"></ha-icon>${esc(cfg.name || l.label)}</button>`;
     }).join("");
 
+    // every sensed door on this floor, open or closed
+    const doorSeen = new Set();
+    const doorRows = ids.flatMap((id) => status[id].doors).filter((d) => !doorSeen.has(d.entity) && doorSeen.add(d.entity))
+      .map((d) => this._doorRow(d)).join("");
+
+    // batteries to replace: rooms on this floor, plus outside devices on the floor that has the outside lamps
+    const outside = (floor.lamps || []).length ? this._battList(OUTSIDE).filter((b) => b.low) : [];
+    const battRows = [...ids.flatMap((id) => status[id].battLow.map((b) => ({ ...b, where: status[id].sp.name }))),
+      ...outside.map((b) => ({ ...b, where: "Outside" }))]
+      .sort((a, b) => (a.pct || 0) - (b.pct || 0)).map((b) => this._battRow(b, true)).join("");
+
     // a floor that is one space (the basement) lists that space's devices instead of a single room row
     const devRows = ids.length === 1 ? status[ids[0]].devices.map((d) => this._deviceRow(d)).join("") : "";
 
@@ -959,8 +1262,26 @@ class FloorplanPanelCard extends HTMLElement {
       ${ids.length > 1 || !devRows ? `<div><div class="lbl">Rooms${off.length ? `<button class="pill aside" data-act="off" data-entities="${esc(off.join(","))}"
         data-key="alloff"><ha-icon icon="mdi:lightbulb-group-off-outline"></ha-icon>All off</button>` : ""}</div>
         <div class="rows">${rows.join("")}</div></div>` : ""}
+      ${doorRows ? `<div><div class="lbl">Doors</div><div class="rows">${doorRows}</div></div>` : ""}
+      ${battRows ? `<div><div class="lbl">Replace batteries<span class="aside">≤ ${esc(fmt(h, this._battMax, 0))}%</span></div><div class="rows">${battRows}</div></div>` : ""}
       ${lamps ? `<div><div class="lbl">Outside</div><div class="pills">${lamps}</div></div>` : ""}
       <div class="note">Tap a room for its lights and heating. Long-press a room for its light group.</div>`;
+  }
+
+  _doorRow(d) {
+    const open = d.st?.state === "on";
+    const known = d.st && ["on", "off"].includes(d.st.state);
+    const v = known ? `${open ? "Open" : "Closed"} · ${ago(d.st.last_changed)}` : "Unavailable";
+    return `<button class="r ${open ? "alert" : known ? "ok" : ""}" data-act="more-info" data-entity="${esc(d.entity)}" data-key="door-${esc(d.entity)}">
+      <ha-icon icon="${open ? "mdi:door-open" : "mdi:door-closed"}"></ha-icon><span class="k">${esc(d.name)}</span><span class="v">${esc(v)}</span></button>`;
+  }
+
+  _battRow(b, where) {
+    const pct = Number.isFinite(b.pct) ? `${fmt(this._hass, b.pct, 0)}%` : b.known ? (b.low ? "Low" : "OK") : "Unavailable";
+    const lvl = Number.isFinite(b.pct) ? Math.min(Math.floor(b.pct / 10) * 10, 90) : null;
+    const icon = b.low ? "mdi:battery-alert-variant-outline" : lvl === null ? "mdi:battery-unknown" : lvl >= 90 ? "mdi:battery" : `mdi:battery-${Math.max(lvl, 10)}`;
+    return `<button class="r ${b.low ? "warn" : ""}" data-act="more-info" data-entity="${esc(b.entity)}" data-key="batt-${esc(b.entity)}">
+      <ha-icon icon="${icon}"></ha-icon><span class="k">${esc(b.name)}</span><span class="v">${where && b.where ? `${esc(b.where)} · ` : ""}${esc(pct)}</span></button>`;
   }
 
   _deviceRow(d) {
@@ -1039,12 +1360,7 @@ class FloorplanPanelCard extends HTMLElement {
       rows.push(`<button class="r ${s.occupied ? "move" : ""}" data-act="more-info" data-entity="${esc(sp.occupancy)}">
         <ha-icon icon="mdi:motion-sensor"></ha-icon><span class="k">Activity</span><span class="v">${esc(v)}</span></button>`);
     }
-    s.doors.forEach((d) => {
-      const open = d.st?.state === "on";
-      const v = !d.st || d.st.state === "unavailable" ? "Unavailable" : `${open ? "Open" : "Closed"} · ${ago(d.st.last_changed)}`;
-      rows.push(`<button class="r ${open ? "alert" : ""}" data-act="more-info" data-entity="${esc(d.entity)}">
-        <ha-icon icon="${open ? "mdi:door-open" : "mdi:door-closed"}"></ha-icon><span class="k">${esc(d.name)}</span><span class="v">${esc(v)}</span></button>`);
-    });
+    s.doors.forEach((d) => rows.push(this._doorRow(d)));
     s.media.forEach((m) => {
       let v = m.st ? (h.formatEntityState ? h.formatEntityState(m.st) : m.st.state) : "unavailable";
       const title = m.st?.attributes?.media_title;
@@ -1054,7 +1370,11 @@ class FloorplanPanelCard extends HTMLElement {
     });
     s.devices.forEach((d) => rows.push(this._deviceRow(d)));
     if (rows.length) html += `<div class="rows">${rows.join("")}</div>`;
-    if (!pills.length && !rows.length && !s.cl && !Number.isFinite(s.temp)) html += `<div class="note">Nothing connected in this room yet.</div>`;
+    if (s.batteries.length) {
+      html += `<div><div class="lbl">Batteries${s.battLow.length ? `<span class="aside">${s.battLow.length} to replace</span>` : ""}</div>
+        <div class="rows">${s.batteries.map((b) => this._battRow(b, false)).join("")}</div></div>`;
+    }
+    if (!pills.length && !rows.length && !s.batteries.length && !s.cl && !Number.isFinite(s.temp)) html += `<div class="note">Nothing connected in this room yet.</div>`;
     return html;
   }
 }

@@ -12,7 +12,8 @@ same style as the house, car and energy panels.
 | Lights mode | Rooms with their light group or a light zone on glow amber; every room shows its temperature |
 | Climate mode | Rooms are tinted from cold blue (14°) to warm coral (25°), with the target and a flame when the room is below target |
 | Badges | Open door (pulsing), activity, playing media, running devices (vacuum, espresso, washing machine) |
-| Doors | Front, living room and storage door contacts are drawn on their opening and turn red when open |
+| Doors | Front, living room and storage door contacts are drawn on their opening: green when closed, red when open, dashed when unavailable. Each floor's overview lists its doors with their state |
+| Batteries | Every battery sensor is placed in the room matching its area (no list to maintain). At or below `battery_threshold` (20 %) the room gets an amber badge and the overview lists it under "Replace batteries"; area `outside` shows on the ground floor. `BATTERY_EXCLUDE` skips the car |
 | Outside | Terrace, porch and garden lamps sit around the house and toggle on tap |
 | Side panel | Floor overview (rooms with a light toggle, "All off", open doors, outside lamps) or, after tapping a room, its heating (−/+ target), light group, zones, scenes, activity, doors, media and devices |
 
@@ -46,3 +47,25 @@ rooms:
 `/local/` is cached for 31 days: after editing the JS, bump `VERSION` and the `?v=` on the resource URL.
 The dashboard export to `lovelace-dashboards/dashboard_floorplan.yaml` runs on
 `sensor.lovelace_dashboard_floorplan_last_updated` (filesize entry for `.storage/lovelace.dashboard_floorplan`).
+
+## Vacuum mode and the Stofzuiger dashboard
+
+The card has a third mode, **Vacuum**, next to Lights and Climate. Rooms mapped to the robot's map segments can be
+picked on the plan (or as pills in the side panel) and cleaned with one tap; the panel also shows the robot's state
+and battery, alerts (water tank empty), suction, mop/water tank, the last run and maintenance hours left per part.
+
+- Segments come from the map extractor's `rooms` attribute (`camera.xiaomi_cloud_map_extractor`) and are mapped in
+  `VACUUM.segments`: living room 17, kitchen 18, hall 19, storage 16 (+ 1, the strip at the storage door). The WC
+  has no segment of its own.
+- Cleaning picked rooms calls `xiaomi_miio.vacuum_clean_segment`. `vacuum.clean_area` is not used: this
+  `xiaomi_miio` entity does not support it.
+- There is no live robot position in HA, so the robot is drawn on its dock room.
+
+`dashboard-vacuum` ("Stofzuiger") is the same card locked to that mode on the ground floor:
+
+```yaml
+type: custom:floorplan-panel-card
+mode: vacuum
+modes: [vacuum]
+floors: [gv]
+```
