@@ -5,7 +5,9 @@ views:
   path: car
   sections:
   - cards:
-    - grid_options:
+    - entities:
+        solar_now: sensor.sb3_0_1av_41_570_grid_power
+      grid_options:
         columns: full
       type: custom:car-panel-card
     column_span: 4
@@ -27,7 +29,7 @@ views:
         entity: sensor.bizzylectric_charger_power
         name: Car
       - color: '#f0b453'
-        entity: sensor.power_production_now
+        entity: sensor.sb3_0_1av_41_570_grid_power
         name: Solar
       grid_options:
         columns: full
