@@ -15,7 +15,7 @@
  * the ?v= on the resource URL, or clients keep the old copy.
  */
 
-const VERSION = "1.0.1";
+const VERSION = "1.1.0";
 
 const DEFAULTS = {
   battery: "sensor.bizzylectric_battery_level",
@@ -244,6 +244,19 @@ const STYLE = `
   button.r:hover .v { color: var(--primary-color); }
   .tires { display: inline-flex; gap: 10px; }
   .tires span.low { color: var(--cp-alert); font-weight: 500; }
+  .preheat { border-top: 1px solid var(--cp-line); margin-top: 2px; }
+  .preheat .r { border-top: 0; }
+  .days { display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 3px; padding: 2px 0 6px; }
+  .day {
+    display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 5px 0;
+    border-radius: 8px; background: var(--cp-quiet); font-size: 10.5px; color: var(--cp-muted);
+  }
+  .day .dn { font-size: 12px; color: var(--cp-text); }
+  .day.today { box-shadow: inset 0 0 0 1px var(--cp-line); }
+  .day.next { background: transparent; border: 1px dashed var(--cp-line); }
+  .day.yes { background: color-mix(in srgb, var(--cp-boost) 28%, var(--cp-surface)); color: var(--cp-boost); }
+  .day.yes .dn { color: var(--cp-text); font-weight: 500; }
+  .day.planned { background: transparent; border: 1px dashed var(--cp-boost); }
 
   @container (max-width: 900px) {
     .wrap { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -287,6 +300,10 @@ function clock(hass, date) {
   return new Intl.DateTimeFormat(lang(hass), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
 }
 
+const PREHEAT_DAYS = 14; // recorder keeps 14 days here
+
+const dayKey = (d) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+
 /* "06:00:00" → "06:00" */
 const hhmm = (s) => String(s || "").slice(0, 5);
 
@@ -317,6 +334,47 @@ class CarPanelCard extends HTMLElement {
     this._hass = hass;
     if (!this._config) return;
     if (!prev || this._watched().some((id) => prev.states[id] !== hass.states[id])) this._render();
+    const pre = this._e.preheat;
+    const stale = !this._preheatAt || Date.now() - this._preheatAt > 15 * 60 * 1000;
+    if (hass.states[pre] && (stale || (prev && prev.states[pre] !== hass.states[pre]))) this._fetchPreheat();
+  }
+
+  /* Mornings the Tesla preheated (or will): input_boolean.ev_preheat_tomorrow was on at the
+     preheat time (departure - 20 min). Tanja's "Ja" turns it on, the preheat run turns it off. */
+  async _fetchPreheat() {
+    this._preheatAt = Date.now();
+    const id = this._e.preheat;
+    const start = new Date(Date.now() - PREHEAT_DAYS * 86400000);
+    let rows = [];
+    try {
+      const res = await this._hass.callWS({
+        type: "history/history_during_period", start_time: start.toISOString(), entity_ids: [id],
+        minimal_response: true, no_attributes: true, significant_changes_only: false,
+      });
+      rows = (res && res[id]) || [];
+    } catch (err) {
+      console.warn("car-panel: preheat history", err);
+      return;
+    }
+    const [hh, mm] = String(this._hass.states[this._e.preheat_time]?.state || "06:35").split(":").map(Number);
+    const days = new Map(); // day key → preheat time (ms)
+    rows.forEach((r, i) => {
+      if (r.s !== "on") return;
+      const from = (r.lc ?? r.lu) * 1000;
+      const next = rows[i + 1];
+      const to = next ? (next.lc ?? next.lu) * 1000 : Infinity;
+      const d = new Date(from); d.setHours(0, 0, 0, 0);
+      // the first preheat time after it turned on; the preheat run turns it off at that
+      // very moment, so allow a couple of minutes for that off
+      for (let k = 0; k < 3; k += 1, d.setDate(d.getDate() + 1)) {
+        const fire = new Date(d); fire.setHours(hh, mm - 20, 0, 0);
+        if (fire.getTime() < from) continue;
+        if (fire.getTime() <= to + 120000) days.set(dayKey(fire), fire.getTime());
+        break;
+      }
+    });
+    this._preheatDays = days;
+    this._render();
   }
 
   get hass() { return this._hass; }
@@ -598,7 +656,39 @@ class CarPanelCard extends HTMLElement {
       row("Odometer", `<span class="num">${fmt(h, this._num("odometer"))} km</span>`, this._e.odometer, "ok"),
     ];
     if (isOn(update)) rows.push(row("Software", "Update available", this._e.update));
-    return `<section class="card car"><div class="title"><ha-icon icon="mdi:car-side"></ha-icon>Car</div><div class="rows">${rows.join("")}</div></section>`;
+    return `<section class="card car"><div class="title"><ha-icon icon="mdi:car-side"></ha-icon>Car</div><div class="rows">${rows.join("")}</div>${this._preheatStrip()}</section>`;
+  }
+
+  _preheatStrip() {
+    const h = this._hass;
+    if (!h.states[this._e.preheat]) return "";
+    const days = this._preheatDays;
+    const time = hhmm(this._st("preheat_time")?.state);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const wd = new Intl.DateTimeFormat(lang(h), { weekday: "narrow" });
+    const long = new Intl.DateTimeFormat(lang(h), { weekday: "long", day: "numeric", month: "short" });
+    const cells = [];
+    let count = 0;
+    let planned = null;
+    for (let k = -(PREHEAT_DAYS - 2); k <= 1; k += 1) {
+      const d = new Date(today); d.setDate(d.getDate() + k);
+      const at = days && days.get(dayKey(d));
+      const yes = !!at;
+      const future = yes && at > Date.now();
+      if (yes && !future) count += 1;
+      if (future) planned = k === 0 ? "today" : "tomorrow";
+      const cls = [yes ? "yes" : "", future ? "planned" : "", k === 0 ? "today" : "", k === 1 ? "next" : ""].join(" ");
+      const tip = `${long.format(d)}: ${yes ? (future ? `preheat at ${time}` : "preheated") : "no preheat"}`;
+      cells.push(`<span class="day ${cls}" title="${esc(tip)}" aria-label="${esc(tip)}">
+        <span class="wd">${esc(wd.format(d))}</span><span class="dn num">${d.getDate()}</span></span>`);
+    }
+    const summary = !days ? "loading…"
+      : `${count ? `${count} of the last ${PREHEAT_DAYS - 1} days` : `none in the last ${PREHEAT_DAYS - 1} days`}${planned ? ` · ${planned} ${time}` : ""}`;
+    return `<div class="preheat">
+      <button class="r" data-act="more-info" data-entity="${esc(this._e.preheat)}">
+        <span class="k">Preheat for Tanja</span><span class="v"><small>${esc(summary)}</small></span></button>
+      <div class="days">${cells.join("")}</div>
+    </div>`;
   }
 
   _render() {
