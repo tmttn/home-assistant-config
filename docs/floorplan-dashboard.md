@@ -27,14 +27,15 @@ when that resource is missing. A source copy is kept next to the digitised build
 
 The plan uses the building plan's own coordinates (cm, origin at the back-left outer corner, y growing towards the
 street). Room ids (`gv_living`, `vd_sk1`, …) map to spaces in the card's `SPACES` table; the dashboard config maps the
-three bedrooms explicitly, so a swap is a config edit:
+three bedrooms explicitly, so a swap is a config edit. Openings are windows, doors (hinge + swing), garage doors
+and `gap` (a doorway without a door, drawn in the floor colour):
 
 ```yaml
 type: custom:floorplan-panel-card
 floor: gv
 rooms:
-  vd_sk1: bedroom          # front bedroom
-  vd_sk2: guest_bedroom    # back bedroom with the chimney
+  vd_sk1: guest_bedroom    # front bedroom
+  vd_sk2: bedroom          # back bedroom with the chimney
   vd_sk3: bedroom_marthe   # small back bedroom
 ```
 
