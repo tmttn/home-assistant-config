@@ -1,0 +1,16 @@
+---
+kiosk_mode:
+  admin_settings:
+    hide_sidebar: false
+  mobile_settings:
+    hide_header: true
+  non_admin_settings:
+    hide_sidebar: true
+title: Mobiel
+views:
+- cards:
+  - type: custom:mobile-panel-card
+  icon: mdi:home-variant-outline
+  path: home
+  title: Home
+  type: panel
