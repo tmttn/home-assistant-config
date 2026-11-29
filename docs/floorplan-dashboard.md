@@ -1,0 +1,47 @@
+# Floor plan dashboard
+
+`dashboard-floorplan` ("Grondplan" in the sidebar) is one `custom:floorplan-panel-card`
+(`www/floorplan-panel/floorplan-panel.js`, resource `/local/floorplan-panel/floorplan-panel.js?v=<VERSION>`), in the
+same style as the house, car and energy panels.
+
+## What the card shows
+
+| Part | Behaviour |
+| --- | --- |
+| Floor tabs | Basement, ground floor, first floor; each tab has a thumbnail with its lit rooms and "N lit" (or the average temperature in climate mode) |
+| Lights mode | Rooms with their light group or a light zone on glow amber; every room shows its temperature |
+| Climate mode | Rooms are tinted from cold blue (14°) to warm coral (25°), with the target and a flame when the room is below target |
+| Badges | Open door (pulsing), activity, playing media, running devices (vacuum, espresso, washing machine) |
+| Doors | Front, living room and storage door contacts are drawn on their opening and turn red when open |
+| Outside | Terrace, porch and garden lamps sit around the house and toggle on tap |
+| Side panel | Floor overview (rooms with a light toggle, "All off", open doors, outside lamps) or, after tapping a room, its heating (−/+ target), light group, zones, scenes, activity, doors, media and devices |
+
+Long-press a room for the more-info of its light group (or thermostat).
+
+## Where the plan lives
+
+The geometry is **not** in this repo, because the repo is public. It is an inline dashboard resource (a small
+module that sets `window.floorplanPlans.home` and fires `floorplan-plan`), stored in `.storage/lovelace_resources`
+and therefore only served to signed-in users and included in HA backups. The card shows "Floor plan data not found"
+when that resource is missing. A source copy is kept next to the digitised building plan, outside the repo.
+
+The plan uses the building plan's own coordinates (cm, origin at the back-left outer corner, y growing towards the
+street). Room ids (`gv_living`, `vd_sk1`, …) map to spaces in the card's `SPACES` table; the dashboard config maps the
+three bedrooms explicitly, so a swap is a config edit:
+
+```yaml
+type: custom:floorplan-panel-card
+floor: gv
+rooms:
+  vd_sk1: bedroom          # front bedroom
+  vd_sk2: guest_bedroom    # back bedroom with the chimney
+  vd_sk3: bedroom_marthe   # small back bedroom
+```
+
+`spaces:`, `doors:` and `lamps:` override the defaults in the JS the same way (see the header comment).
+
+## Changing the card
+
+`/local/` is cached for 31 days: after editing the JS, bump `VERSION` and the `?v=` on the resource URL.
+The dashboard export to `lovelace-dashboards/dashboard_floorplan.yaml` runs on
+`sensor.lovelace_dashboard_floorplan_last_updated` (filesize entry for `.storage/lovelace.dashboard_floorplan`).
