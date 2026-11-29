@@ -26,7 +26,7 @@
  * keep the old copy.
  */
 
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -198,7 +198,7 @@ const bbox = (p) => {
   return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
 };
 
-/* a wall opening in plan notation: window, door (with swing), sliding door or garage door */
+/* a wall opening in plan notation: window, door (with swing), sliding door, garage door or gap (doorway, no door) */
 function openingSvg(o, cls) {
   const { a, b, c, t } = o;
   const w = b - a;
@@ -209,9 +209,10 @@ function openingSvg(o, cls) {
     const [x2, y2] = P(u2, v2);
     return `<line class="${k}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
   };
+  const cut = o.k === "gap" ? "cut gap" : "cut";
   let s = H
-    ? `<rect class="cut" x="${a}" y="${c - 0.6}" width="${w}" height="${t + 1.2}"/>`
-    : `<rect class="cut" x="${c - 0.6}" y="${a}" width="${t + 1.2}" height="${w}"/>`;
+    ? `<rect class="${cut}" x="${a}" y="${c - 0.6}" width="${w}" height="${t + 1.2}"/>`
+    : `<rect class="${cut}" x="${c - 0.6}" y="${a}" width="${t + 1.2}" height="${w}"/>`;
   s += L(a, 0, a, t, "jamb") + L(b, 0, b, t, "jamb");
   if (o.k === "win") {
     s += L(a, t * 0.36, b, t * 0.36, "glass") + L(a, t * 0.64, b, t * 0.64, "glass");
@@ -337,6 +338,7 @@ const STYLE = `
   .plan .room.inert:hover { stroke: transparent; }
   .plan .walls rect { fill: var(--fp-wall); }
   .plan .cut { fill: var(--fp-surface); }
+  .plan .cut.gap { fill: var(--fp-floor); }
   .plan .jamb { stroke: var(--fp-wall); stroke-width: 2.5; }
   .plan .glass { stroke: var(--fp-muted); stroke-width: 2; }
   .plan .leaf { stroke: var(--fp-wall); stroke-width: 3.5; }
