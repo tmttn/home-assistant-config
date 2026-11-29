@@ -17,7 +17,7 @@
  * the resource URL, or clients keep the old copy.
  */
 
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
 
 const DEFAULTS = {
   solar: "sensor.sb3_0_1av_41_570_grid_power", // inverter AC output (power_production_now is the forecast)
@@ -32,6 +32,10 @@ const DEFAULTS = {
   car_session: "input_select.ev_charging_session",
   import_today: "sensor.daily_power",
   export_today: "sensor.daily_power_export",
+  self_today: "sensor.daily_solar_self_consumption", // kWh of own solar used at home (yield − export)
+  self_rate_today: "sensor.daily_solar_self_consumption_rate", // %
+  self_month: "sensor.monthly_solar_self_consumption",
+  self_rate_month: "sensor.monthly_solar_self_consumption_rate",
   gas_today: "sensor.daily_gas",
   cost_power_today: "sensor.daily_power_cost",
   cost_gas_today: "sensor.daily_gas_cost",
@@ -181,6 +185,8 @@ const STYLE = `
   .ratio svg { flex: none; width: 40px; height: 40px; transform: rotate(-90deg); }
   .ratio circle { fill: none; stroke-width: 5; }
   .ratio .bg { stroke: var(--ep-quiet); }
+  button.ratio { padding: 4px; margin: -4px; border-radius: 10px; }
+  button.ratio:hover { background: var(--ep-quiet); }
 
   /* meters */
   .meter { margin: 8px 0 4px; }
@@ -437,8 +443,11 @@ class EnergyPanelCard extends HTMLElement {
     const forecast = this._num("forecast_today");
     const imp = this._num("import_today");
     const exp = this._num("export_today");
-    const used = Math.max(fin(solarKwh) - fin(exp), 0); // own solar used
-    const selfUse = solarKwh > 0.05 ? used / solarKwh : NaN;
+    const selfToday = this._num("self_today");
+    const used = Number.isFinite(selfToday) ? Math.max(selfToday, 0) : Math.max(fin(solarKwh) - fin(exp), 0); // own solar used
+    const rateToday = this._num("self_rate_today");
+    const selfUse = Number.isFinite(rateToday) ? rateToday / 100 : solarKwh > 0.05 ? used / solarKwh : NaN;
+    const rateMonth = this._num("self_rate_month");
     const selfSuff = used + fin(imp) > 0.05 ? used / (used + fin(imp)) : NaN;
     const ring = (v, color) => {
       const C = 2 * Math.PI * 16;
@@ -461,9 +470,12 @@ class EnergyPanelCard extends HTMLElement {
       </div>
       <div class="ratios">
         <div class="ratio">${ring(selfSuff, "var(--ep-home)")}<span><b class="num">${pct(selfSuff)}</b>from own sun</span></div>
-        <div class="ratio">${ring(selfUse, "var(--ep-sun)")}<span><b class="num">${pct(selfUse)}</b>of sun used</span></div>
+        <button class="ratio" data-entity="${esc(this._e.self_rate_today)}">${ring(selfUse, "var(--ep-sun)")}<span><b class="num">${pct(selfUse)}</b>of sun used</span></button>
       </div>
       <div class="rows" style="margin-top:10px">
+        <button class="r" data-entity="${esc(this._e.self_rate_month)}"><span class="k">Own sun used this month
+          <small>${fmt(h, this._num("self_month"), 0)} kWh</small></span>
+          <span class="v num">${pct(Number.isFinite(rateMonth) ? rateMonth / 100 : NaN)}</span></button>
         <button class="r" data-entity="${esc(this._e.forecast_tomorrow)}"><span class="k">Sun tomorrow</span>
           <span class="v num">${fmt(h, this._num("forecast_tomorrow"), 1)} kWh</span></button>
       </div>
