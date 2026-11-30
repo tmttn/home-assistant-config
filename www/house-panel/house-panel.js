@@ -29,6 +29,8 @@ const STYLE = `
     --hp-quiet: color-mix(in srgb, var(--hp-text) 6%, transparent);
     --hp-quiet-hover: color-mix(in srgb, var(--hp-text) 10%, transparent);
     display: block;
+    /* fill the height the dashboard gives the card, so cards in one row line up */
+    height: 100%;
     font-family: var(--ha-font-family-body, inherit);
     color: var(--hp-text);
     -webkit-tap-highlight-color: transparent;
@@ -43,6 +45,7 @@ const STYLE = `
   .num { font-variant-numeric: tabular-nums; }
 
   .card {
+    height: 100%;
     background: var(--hp-surface);
     border: var(--ha-card-border-width, 1px) solid var(--ha-card-border-color, var(--hp-line));
     border-radius: var(--hp-radius);
@@ -214,7 +217,7 @@ class HousePanelBase extends HTMLElement {
 const ROOMS_STYLE = `
   /* the house at night: everything is grey, only light gets colour */
   .floors {
-    display: grid; column-gap: 48px; row-gap: 6px; align-items: start; padding: 14px 20px 16px;
+    display: grid; column-gap: 48px; row-gap: 6px; align-items: start; align-content: start; padding: 14px 20px 16px;
     grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   }
   .fname { padding: 2px 0 8px; font-size: 12.5px; color: var(--hp-muted); }
