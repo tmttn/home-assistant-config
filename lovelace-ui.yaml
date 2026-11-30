@@ -1,13 +1,4 @@
 ---
-#-
-#  _                _                            _
-# | | _____   _____| | __ _  ___ ___       _   _(_)
-# | |/ _ \ \ / / _ \ |/ _` |/ __/ _ \_____| | | | |
-# | | (_) \ V /  __/ | (_| | (_|  __/_____| |_| | |
-# |_|\___/ \_/ \___|_|\__,_|\___\___|      \__,_|_|
-#
-#
-#- from github.com/tmttn/home-assistant-config
 background: var(--background-image)
 decluttering_templates:
   automation_template:
@@ -73,7 +64,7 @@ views:
       type: markdown
     layout: responsive
   icon: mdi:home
-  max_columns: 4
+  max_columns: 3
   path: default_view
   sections:
   - cards:
@@ -176,85 +167,6 @@ views:
       grid_options:
         columns: full
       type: custom:house-rooms-card
-    - grid_options:
-        columns: 12
-      icon: mdi:shield-home-outline
-      rows:
-      - entity: alarm_control_panel.bunderhome_alarm
-        name: Alarm
-      - entities:
-        - - binary_sensor.openclose_front_door
-          - Front door
-        - - binary_sensor.openclose_back_door
-          - Back door
-        - - binary_sensor.openclose_living_room_door
-          - Living room door
-        - - binary_sensor.openclose_storage_door
-          - Storage door
-        name: Doors
-        type: doors
-      title: Security
-      type: custom:house-status-card
-    - grid_options:
-        columns: 12
-      icon: mdi:lightning-bolt-outline
-      navigate: /energy
-      rows:
-      - decimals: 0
-        entity: sensor.sb3_0_1av_41_570_pv_power
-        name: Solar
-        secondary: sensor.energy_production_today
-        secondary_decimals: 1
-        secondary_suffix: ' expected'
-      - entity: sensor.p1_meter_active_power
-        name: Grid
-        type: power
-      - entities:
-        - sensor.daily_power_cost
-        - sensor.daily_gas_cost
-        - sensor.daily_energy_fixed_cost
-        name: Today
-        prefix: €
-        type: sum
-      - entities:
-        - sensor.monthly_power_cost
-        - sensor.monthly_gas_cost
-        - sensor.monthly_energy_fixed_cost
-        name: This month
-        prefix: €
-        type: sum
-      - entities:
-        - sensor.monthly_power_cost_last_period
-        - sensor.monthly_gas_cost_last_period
-        - sensor.monthly_energy_fixed_cost_last_period
-        name: Last month
-        prefix: €
-        type: sum
-      title: Energy
-      type: custom:house-status-card
-    - grid_options:
-        columns: 12
-      icon: mdi:devices
-      rows:
-      - decimals: 0
-        entity: sensor.bizzylectric_battery_level
-        name: Bizzylectric
-        navigate: /lovelace/car
-        secondary: device_tracker.bizzylectric_location
-      - attribute: status
-        entity: vacuum.robot_vacuum
-        name: Vacuum
-        navigate: /lovelace/vacuum
-      - alert_when_on: true
-        entity: binary_sensor.robot_vacuum_water_shortage
-        name: Water tank
-        only_when_on: true
-      - entity: binary_sensor.washing_machine
-        name: Washer
-        since: true
-        when_on: sensor.washing_machine_remaining_time
-      title: Devices
-      type: custom:house-status-card
     column_span: 3
     type: grid
   - cards:
@@ -347,11 +259,88 @@ views:
         type: schedule
       title: Schedule
       type: custom:house-status-card
+    type: grid
+  - cards:
+    - icon: mdi:shield-home-outline
+      rows:
+      - entity: alarm_control_panel.bunderhome_alarm
+        name: Alarm
+      - entities:
+        - - binary_sensor.openclose_front_door
+          - Front door
+        - - binary_sensor.openclose_back_door
+          - Back door
+        - - binary_sensor.openclose_living_room_door
+          - Living room door
+        - - binary_sensor.openclose_storage_door
+          - Storage door
+        name: Doors
+        type: doors
+      title: Security
+      type: custom:house-status-card
+    - icon: mdi:lightning-bolt-outline
+      navigate: /energy
+      rows:
+      - decimals: 0
+        entity: sensor.sb3_0_1av_41_570_pv_power
+        name: Solar
+        secondary: sensor.energy_production_today
+        secondary_decimals: 1
+        secondary_suffix: ' expected'
+      - entity: sensor.p1_meter_active_power
+        name: Grid
+        type: power
+      - entities:
+        - sensor.daily_power_cost
+        - sensor.daily_gas_cost
+        - sensor.daily_energy_fixed_cost
+        name: Today
+        prefix: €
+        type: sum
+      - entities:
+        - sensor.monthly_power_cost
+        - sensor.monthly_gas_cost
+        - sensor.monthly_energy_fixed_cost
+        name: This month
+        prefix: €
+        type: sum
+      - entities:
+        - sensor.monthly_power_cost_last_period
+        - sensor.monthly_gas_cost_last_period
+        - sensor.monthly_energy_fixed_cost_last_period
+        name: Last month
+        prefix: €
+        type: sum
+      title: Energy
+      type: custom:house-status-card
+    - icon: mdi:devices
+      rows:
+      - decimals: 0
+        entity: sensor.bizzylectric_battery_level
+        name: Bizzylectric
+        navigate: /lovelace/car
+        secondary: device_tracker.bizzylectric_location
+      - attribute: status
+        entity: vacuum.robot_vacuum
+        name: Vacuum
+        navigate: /lovelace/vacuum
+      - alert_when_on: true
+        entity: binary_sensor.robot_vacuum_water_shortage
+        name: Water tank
+        only_when_on: true
+      - entity: binary_sensor.washing_machine
+        name: Washer
+        since: true
+        when_on: sensor.washing_machine_remaining_time
+      title: Devices
+      type: custom:house-status-card
+    type: grid
+  - cards:
     - camera_view: auto
       entity: camera.front_door_snapshot
       grid_options:
-        columns: 4
-        rows: 2
+        columns: 12
+        rows: 4
       name: Door
       show_state: false
       tap_action:
@@ -361,8 +350,8 @@ views:
     - camera_view: auto
       entity: camera.front_garden_snapshot
       grid_options:
-        columns: 4
-        rows: 2
+        columns: 6
+        rows: 3
       name: Garden
       show_state: false
       tap_action:
@@ -372,8 +361,8 @@ views:
     - camera_view: auto
       entity: camera.porch_snapshot
       grid_options:
-        columns: 4
-        rows: 2
+        columns: 6
+        rows: 3
       name: Porch
       show_state: false
       tap_action:
