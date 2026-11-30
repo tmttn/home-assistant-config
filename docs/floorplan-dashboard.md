@@ -1,7 +1,7 @@
 # Floor plan dashboard
 
 `dashboard-floorplan` ("Grondplan" in the sidebar) is one `custom:floorplan-panel-card`
-(`www/floorplan-panel/floorplan-panel.js`, resource `/local/floorplan-panel/floorplan-panel.js?v=<VERSION>`), in the
+(`www/floorplan-panel/floorplan-panel.js`, loaded through `www/panel-loader/panel-loader.js`), in the
 same style as the house, car and energy panels.
 
 ## What the card shows
@@ -43,7 +43,8 @@ rooms:
 
 ## Changing the card
 
-`/local/` is cached for 31 days: after editing the JS, bump `VERSION` and the `?v=` on the resource URL.
+The resource is `/local/panel-loader/panel-loader.js?v=1&src=/local/floorplan-panel/floorplan-panel.js`. The loader
+keys the browser cache on the file's ETag, so a deployed edit shows up on the next reload; no `?v=` bump.
 The dashboard export to `lovelace-dashboards/dashboard_floorplan.yaml` runs on
 `sensor.lovelace_dashboard_floorplan_last_updated` (filesize entry for `.storage/lovelace.dashboard_floorplan`).
 

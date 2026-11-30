@@ -14,9 +14,10 @@
  * built-in SVG flow is shown instead. Colours: sun = amber, grid = blue, house = green, car = violet,
  * gas = coral.
  *
- * Served as /local/energy-panel/energy-panel.js and registered as a dashboard resource with
- * ?v=<VERSION>. /local/ is cached for 31 days: after editing this file, bump VERSION and the ?v= on
- * the resource URL, or clients keep the old copy.
+ * Served as /local/energy-panel/energy-panel.js through the panel-loader resource
+ * (/local/panel-loader/panel-loader.js?v=1&src=/local/energy-panel/energy-panel.js), which keys the
+ * browser cache on this file's ETag: a deployed edit reaches clients on their next reload, no
+ * ?v= bump needed. VERSION is only logged to the console.
  */
 
 const VERSION = "1.1.0";

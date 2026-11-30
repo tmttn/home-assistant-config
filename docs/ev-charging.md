@@ -165,8 +165,8 @@ Below it: 24-hour graphs (battery, car vs solar power, session and cable timelin
 (30 days, statistics of `sensor.bizzylectric_energy_added`) and comfort tiles (climate, defrost, Sentry).
 
 Every entity in the card has a default in `DEFAULTS` and can be overridden under `entities:` in the card
-config. The card is registered as resource `/local/car-panel/car-panel.js?v=<VERSION>`: after editing the
-file, bump `VERSION` and the `?v=` on the resource (31-day cache). The dashboard exports to
+config. The card loads through the panel loader (`www/panel-loader/panel-loader.js`), which keys the browser
+cache on the file's ETag, so a deployed edit shows up on the next reload without a `?v=` bump. The dashboard exports to
 `lovelace-dashboards/dashboard_car.yaml` through `sensor.lovelace_dashboard_car_last_updated`.
 
 ## Capacity tariff
