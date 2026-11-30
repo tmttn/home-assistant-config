@@ -30,7 +30,9 @@
  *
  * Batteries are not listed per room: every battery sensor (sensor or binary_sensor with device_class battery) is
  * placed in the space whose id matches its area (entity area, else its device's area; `area:` on a space overrides).
- * Area "outside" goes to the Outside section.
+ * Area "outside" goes to the Outside section. A battery sensor that is `unavailable` counts as a battery to replace
+ * ("Offline"): a battery device that drops off the network has usually run flat. For Zigbee2MQTT devices this needs
+ * availability enabled for the device, otherwise MQTT keeps replaying the last retained level.
  *
  * No dependencies. Colours follow the active HA theme; lamplight amber marks lit rooms (same accent as the house
  * panel).
@@ -40,7 +42,7 @@
  * keep the old copy.
  */
 
-const VERSION = "1.5.1";
+const VERSION = "1.6.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -756,6 +758,7 @@ class FloorplanPanelCard extends HTMLElement {
 
   _battState(b) {
     const st = this._hass.states[b.entity];
+    if (st?.state === "unavailable") return { ...b, st, low: true, offline: true, pct: NaN, known: false };
     if (!st || OFFISH.has(st.state) && st.state !== "off") return { ...b, st, low: false, pct: NaN, known: false };
     if (b.entity.startsWith("binary_sensor.")) return { ...b, st, low: st.state === "on", pct: NaN, known: true };
     const pct = num(st.state);
@@ -1375,9 +1378,9 @@ class FloorplanPanelCard extends HTMLElement {
   }
 
   _battRow(b, where) {
-    const pct = Number.isFinite(b.pct) ? `${fmt(this._hass, b.pct, 0)}%` : b.known ? (b.low ? "Low" : "OK") : "Unavailable";
+    const pct = b.offline ? `Offline · ${ago(b.st.last_changed)}` : Number.isFinite(b.pct) ? `${fmt(this._hass, b.pct, 0)}%` : b.known ? (b.low ? "Low" : "OK") : "Unavailable";
     const lvl = Number.isFinite(b.pct) ? Math.min(Math.floor(b.pct / 10) * 10, 90) : null;
-    const icon = b.low ? "mdi:battery-alert-variant-outline" : lvl === null ? "mdi:battery-unknown" : lvl >= 90 ? "mdi:battery" : `mdi:battery-${Math.max(lvl, 10)}`;
+    const icon = b.offline ? "mdi:battery-off-outline" : b.low ? "mdi:battery-alert-variant-outline" : lvl === null ? "mdi:battery-unknown" : lvl >= 90 ? "mdi:battery" : `mdi:battery-${Math.max(lvl, 10)}`;
     return `<button class="r ${b.low ? "warn" : ""}" data-act="more-info" data-entity="${esc(b.entity)}" data-key="batt-${esc(b.entity)}">
       <ha-icon icon="${icon}"></ha-icon><span class="k">${esc(b.name)}</span><span class="v">${where && b.where ? `${esc(b.where)} · ` : ""}${esc(pct)}</span></button>`;
   }

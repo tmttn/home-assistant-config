@@ -32,6 +32,10 @@ and 2025-09-13 (Marthe bedroom). Their HA values (57.18 %, 54.54 %, 56.87 %) are
 Zigbee2MQTT, then hold the sensor's button about 5 s until the LED blinks. The old trend helpers
 (`binary_sensor.humidity_*_rising`, `sensor.humidity_*_derivative`) are unavailable for the same reason.
 
+Since 2026-11-30 Zigbee2MQTT availability is enabled for these three devices only (`availability: true` per device;
+global availability stays off). A dead sensor now goes `unavailable` instead of replaying its 2025 values, and the
+floor plan card lists it under "Replace batteries" as Offline.
+
 ## Energy: weekly house report
 
 Sunday 20:00, `notify.all` (tag `weekly_house_report`): solar yield and self-consumption, grid import and export,
