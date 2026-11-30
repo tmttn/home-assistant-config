@@ -15,8 +15,8 @@
  * Every entity has a default below; override any of them under `entities:` and the room list
  * under `floors:` (same shape as house-rooms-card in www/house-panel).
  *
- * Served as /local/mobile-panel/mobile-panel.js through the panel-loader resource
- * (/local/panel-loader/panel-loader.js?v=1&src=/local/mobile-panel/mobile-panel.js), which keys the
+ * Served as /local/mobile-panel/mobile-panel.js through the shared panel-loader resource
+ * (one &src= on /local/panel-loader/panel-loader.js, see that file), which keys the
  * browser cache on this file's ETag: a deployed edit reaches clients on their next reload, no
  * ?v= bump needed. VERSION is only logged to the console.
  */

@@ -43,7 +43,8 @@ rooms:
 
 ## Changing the card
 
-The resource is `/local/panel-loader/panel-loader.js?v=1&src=/local/floorplan-panel/floorplan-panel.js`. The loader
+The card is one `&src=/local/floorplan-panel/floorplan-panel.js` on the shared panel-loader resource
+(`/local/panel-loader/panel-loader.js?v=2&src=...`; see that file for why it must stay one resource). The loader
 keys the browser cache on the file's ETag, so a deployed edit shows up on the next reload; no `?v=` bump.
 The dashboard export to `lovelace-dashboards/dashboard_floorplan.yaml` runs on
 `sensor.lovelace_dashboard_floorplan_last_updated` (filesize entry for `.storage/lovelace.dashboard_floorplan`).
