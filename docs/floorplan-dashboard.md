@@ -8,10 +8,9 @@ same style as the house, car and energy panels.
 
 | Part | Behaviour |
 | --- | --- |
-| Floor tabs | Basement, ground floor, first floor; each tab has a thumbnail with its lit rooms and "N lit" (or the average temperature in climate mode) |
-| Lights mode | Rooms with their light group or a light zone on glow amber; every room shows its temperature |
-| Climate mode | Rooms are tinted from cold blue (14°) to warm coral (25°), with the target and a flame when the room is below target |
-| Badges | Open door (pulsing), activity, playing media, running devices (vacuum, espresso, washing machine) |
+| Floor tabs | Basement, ground floor, first floor; each tab has a thumbnail with its lit rooms, "N lit" and the average temperature |
+| Home mode | Lights and climate in one view (until 1.5.0 these were two modes; `mode: lights`/`climate` and `?mode=lights`/`climate` still map to it). Rooms are tinted from cold blue (14°) to warm coral (25°); rooms with their light group or a light zone on glow amber on top. Each room shows its name, status icons and temperature, plus "heating to X" or "thermostat offline" when relevant |
+| Status icons | A centred row right under the room name: open door (pulsing), low battery, lights on, activity, heating, playing media, running devices (vacuum, espresso, washing machine). As many as fit the room's width |
 | Doors | Front, living room and storage door contacts are drawn on their opening: green when closed, red when open, dashed when unavailable. Each floor's overview lists its doors with their state |
 | Batteries | Every battery sensor is placed in the room matching its area (no list to maintain). At or below `battery_threshold` (20 %) the room gets an amber badge and the overview lists it under "Replace batteries"; area `outside` shows on the ground floor. `BATTERY_EXCLUDE` skips the car |
 | Outside | Terrace, porch and garden lamps sit around the house and toggle on tap |
@@ -50,7 +49,7 @@ The dashboard export to `lovelace-dashboards/dashboard_floorplan.yaml` runs on
 
 ## Vacuum mode
 
-The card has a third mode, **Vacuum**, next to Lights and Climate. Rooms mapped to the robot's map segments can be
+The card has a second mode, **Vacuum**, next to Home. Rooms mapped to the robot's map segments can be
 picked on the plan (or as pills in the side panel) and cleaned with one tap; the panel also shows the robot's state
 and battery, alerts (water tank empty), suction, mop/water tank, the last run and maintenance hours left per part.
 
