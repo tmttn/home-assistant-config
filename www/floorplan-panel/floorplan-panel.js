@@ -40,7 +40,7 @@
  * keep the old copy.
  */
 
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -187,7 +187,7 @@ const VACUUM = {
 const VAC_BUSY = new Set(["cleaning", "returning"]);
 const VAC_RUN = new Set([...VAC_BUSY, "paused"]); /* a run is in progress: its path is drawn */
 const MODES = ["home", "vacuum"];
-/* the former Lights and Climate modes are one "home" mode since 1.4.0; old config and links still work */
+/* the former Lights and Climate modes are one "home" mode since 1.5.0; old config and links still work */
 const MODE_ALIAS = { lights: "home", climate: "home" };
 const modeOf = (m) => MODE_ALIAS[m] || m;
 
