@@ -14,7 +14,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 
 const STYLE = `
   :host {
@@ -212,41 +212,51 @@ class HousePanelBase extends HTMLElement {
 /* ---------- rooms ---------- */
 
 const ROOMS_STYLE = `
-  /* one panel per floor, rooms as aligned rows: icon | name + status | temperature */
+  /* the house at night: everything is grey, only light gets colour */
   .floors {
-    display: grid; column-gap: 16px; row-gap: 8px; align-items: start; padding: 6px;
-    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+    display: grid; column-gap: 48px; row-gap: 6px; align-items: start; padding: 14px 20px 16px;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
   }
-  .fname { padding: 8px 10px 6px; font-size: 13px; font-weight: 500; color: var(--hp-muted); }
+  .fname { padding: 2px 0 8px; font-size: 12.5px; color: var(--hp-muted); }
   .room {
-    display: grid; grid-template-columns: 36px minmax(0, 1fr) auto auto; align-items: center;
-    column-gap: 12px; row-gap: 8px; padding: 9px 10px; border-radius: 10px;
-    transition: background-color 200ms ease;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+    column-gap: 12px; padding: 6px 0;
   }
-  .room + .room { margin-top: 2px; }
-  .room.lit { background: color-mix(in srgb, var(--hp-lamp) 10%, var(--hp-surface)); }
-  .main {
-    width: 36px; height: 36px; border-radius: 50%;
-    display: grid; place-items: center; background: var(--hp-quiet); color: var(--hp-muted);
+  .head {
+    display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 32px;
+    margin-left: -8px; padding: 0 8px; border-radius: 8px;
+  }
+  button.head:hover { background: var(--hp-quiet); }
+  .lamp {
+    flex: none; width: 8px; height: 8px; border-radius: 50%;
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--hp-text) 28%, transparent);
+    transition: background-color 200ms ease, box-shadow 200ms ease;
+  }
+  .lamp.none { box-shadow: none; }
+  .name { font-size: 15px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .note { font-size: 12.5px; color: var(--hp-muted); white-space: nowrap; }
+  .note.alert { color: var(--hp-alert); font-weight: 500; }
+  .lit .lamp {
+    background: var(--hp-lamp);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--hp-lamp) 22%, transparent),
+      0 0 16px 3px color-mix(in srgb, var(--hp-lamp) 45%, transparent);
+  }
+  .lit .name { color: color-mix(in srgb, var(--hp-lamp) 72%, var(--hp-text)); }
+  .temp {
+    font-size: 15px; color: var(--hp-muted); padding: 4px 6px; margin-right: -6px; border-radius: 6px;
+  }
+  .temp:hover { background: var(--hp-quiet); }
+  .temp.heat { color: var(--hp-heat); }
+  .zones { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 2px; margin: 0 0 0 12px; }
+  .zone {
+    padding: 4px 8px; border-radius: 6px; font-size: 13px; color: var(--hp-muted);
     transition: background-color 160ms ease, color 160ms ease;
   }
-  .main ha-icon { --mdc-icon-size: 19px; }
-  .main:hover { background: var(--hp-quiet-hover); }
-  .main.static { cursor: default; background: transparent; box-shadow: inset 0 0 0 1px var(--hp-line); }
-  .main.on { background: color-mix(in srgb, var(--hp-lamp) 26%, var(--hp-surface)); color: var(--hp-lamp); }
-  .who { min-width: 0; }
-  .name { font-size: 14.5px; font-weight: 500; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .meta { font-size: 12.5px; color: var(--hp-muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .meta .alert { color: var(--hp-alert); font-weight: 500; }
-  .temp { min-width: 52px; text-align: right; line-height: 1; }
-  .temp .now { font-size: 22px; font-weight: 300; letter-spacing: -0.3px; }
-  .temp .now small { font-size: 13px; font-weight: 400; vertical-align: top; margin-left: 1px; color: var(--hp-muted); }
-  .temp .goal { display: block; font-size: 11.5px; margin-top: 4px; color: var(--hp-heat); }
-  .temp.off .now { color: var(--hp-muted); }
-  .room .pills { grid-column: 2 / -1; gap: 5px; }
-  .room .pill { height: 28px; padding: 0 10px 0 8px; font-size: 12.5px; }
-  .room .pill ha-icon { --mdc-icon-size: 16px; }
-  .scenes { display: inline-flex; gap: 5px; }
+  .zone:hover { background: var(--hp-quiet); color: var(--hp-text); }
+  .zone.on { color: color-mix(in srgb, var(--hp-lamp) 72%, var(--hp-text)); }
+  .zone.scene { color: color-mix(in srgb, var(--hp-muted) 75%, transparent); }
+  .zone.scene:hover { color: var(--hp-text); }
+  .zones .gap { width: 14px; }
 `;
 
 class HouseRoomsCard extends HousePanelBase {
@@ -282,64 +292,59 @@ class HouseRoomsCard extends HousePanelBase {
     const lit = groupOn || zonesOn > 0;
     const doors = [].concat(r.door || []).filter((d) => isOn(h.states[d]));
 
-    // main control: the room's light group, or all light zones together
-    let main;
-    const icon = `<ha-icon icon="${esc(r.icon || "mdi:lightbulb-outline")}"></ha-icon>`;
+    // only exceptions get words: an open door, a configured note
+    const notes = [];
+    if (doors.length) notes.push(`<span class="note alert">${doors.length > 1 ? "Doors" : "Door"} open</span>`);
+    (r.notes || []).forEach((n) => { if (isOn(h.states[n.entity])) notes.push(`<span class="note">${esc(n.text)}</span>`); });
+
+    // the name toggles the room: its light group, or all its light zones
+    const inner = `<span class="lamp ${r.lights || lightZones.length ? "" : "none"}"></span>
+      <span class="name">${esc(r.name)}</span>${notes.join("")}`;
+    let head;
     if (r.lights) {
-      main = `<button class="main ${groupOn ? "on" : ""}" data-act="toggle" data-entity="${esc(r.lights)}"
-        data-hold="${esc(r.lights)}" aria-label="${esc(r.name)} lights">${icon}</button>`;
+      head = `<button class="head" data-act="toggle" data-entity="${esc(r.lights)}" data-hold="${esc(r.lights)}"
+        aria-pressed="${lit}" aria-label="${esc(r.name)} lights">${inner}</button>`;
     } else if (lightZones.length) {
-      main = `<button class="main ${zonesOn ? "on" : ""}" data-act="all"
-        data-entities="${esc(lightZones.map((z) => z.entity).join(","))}" aria-label="${esc(r.name)} lights">${icon}</button>`;
+      head = `<button class="head" data-act="all" data-entities="${esc(lightZones.map((z) => z.entity).join(","))}"
+        aria-pressed="${lit}" aria-label="${esc(r.name)} lights">${inner}</button>`;
     } else {
-      main = `<span class="main static" aria-hidden="true">${icon}</span>`;
+      head = `<div class="head">${inner}</div>`;
     }
 
-    // status line
-    const bits = [];
-    if (doors.length) bits.push(`<span class="alert">${doors.length > 1 ? "Doors" : "Door"} open</span>`);
-    if (lightZones.length > 1) bits.push(zonesOn ? `${zonesOn} of ${lightZones.length} on` : "Lights off");
-    else if (r.lights || lightZones.length) bits.push(lit ? "Lights on" : "Lights off");
-    else if (r.climate && h.states[r.climate]) bits.push(h.states[r.climate].state === "off" ? "Heating off" : "Heating on");
-    (r.notes || []).forEach((n) => { if (isOn(h.states[n.entity])) bits.push(esc(n.text)); });
-
-    // temperature
-    let temp = "";
+    // temperature: one size everywhere; the heat colour means "heating now"
+    let temp = "<span></span>";
     const cl = r.climate && h.states[r.climate];
     if (cl && !bad(cl)) {
       const cur = Number(cl.attributes.current_temperature);
       const goal = Number(cl.attributes.temperature);
       const heating = cl.state === "heat" && Number.isFinite(goal) && goal - cur >= 0.3;
-      temp = `<button class="temp ${cl.state === "off" ? "off" : ""}" data-act="more-info" data-entity="${esc(r.climate)}"
-          aria-label="${esc(r.name)} thermostat">
-        <span class="now num">${Number.isFinite(cur) ? fmtNumber(h, cur, 1) : "—"}<small>°</small></span>
-        ${heating ? `<span class="goal num" title="Heating to ${fmtNumber(h, goal, goal % 1 ? 1 : 0)}°">→ ${fmtNumber(h, goal, goal % 1 ? 1 : 0)}°</span>` : ""}
-      </button>`;
+      const goalTxt = Number.isFinite(goal) ? fmtNumber(h, goal, goal % 1 ? 1 : 0) : "";
+      temp = `<button class="temp num ${heating ? "heat" : ""}" data-act="more-info" data-entity="${esc(r.climate)}"
+          title="${heating ? `Heating to ${goalTxt}°` : esc(r.name)}"
+          aria-label="${esc(r.name)} ${heating ? `heating to ${goalTxt}°` : "thermostat"}">${
+            Number.isFinite(cur) ? fmtNumber(h, cur, 1) : "—"}°</button>`;
     } else if (r.temperature) {
       const st = h.states[r.temperature.entity];
       const v = st && (r.temperature.attribute ? st.attributes[r.temperature.attribute] : st.state);
-      temp = `<button class="temp" data-act="more-info" data-entity="${esc(r.temperature.entity)}">
-        <span class="now num">${v !== undefined && v !== null ? fmtNumber(h, v, 0) : "—"}<small>°</small></span></button>`;
+      temp = `<button class="temp num" data-act="more-info" data-entity="${esc(r.temperature.entity)}">${
+        v !== undefined && v !== null ? fmtNumber(h, v, 0) : "—"}°</button>`;
     }
 
-    // pills: zones, then scenes
-    const pills = zones.map((z) => {
+    // zones and scenes as plain words; lit zones take the lamp colour
+    const words = zones.map((z) => {
       const st = h.states[z.entity];
       const on = isOn(st);
-      return `<button class="pill ${on ? "on" : ""} ${bad(st) ? "unavailable" : ""}" data-act="toggle"
-          data-entity="${esc(z.entity)}" data-hold="${esc(z.entity)}" aria-pressed="${on}">
-        <ha-icon icon="${esc(z.icon || "mdi:lightbulb-outline")}"></ha-icon>${esc(z.name)}</button>`;
+      return `<button class="zone ${on ? "on" : ""} ${bad(st) ? "unavailable" : ""}" data-act="toggle"
+          data-entity="${esc(z.entity)}" data-hold="${esc(z.entity)}" aria-pressed="${on}">${esc(z.name)}</button>`;
     });
-    const scenes = (r.scenes || []).map((s) => `<button class="pill scene" data-act="run"
-        data-service="script.turn_on" data-data='${esc(JSON.stringify({ entity_id: s.script }))}'>
-        <ha-icon icon="${esc(s.icon || "mdi:palette-outline")}"></ha-icon>${esc(s.name)}</button>`);
-    // scenes sit in the head row next to the temperature, zones get the second row to themselves
-    const sceneGroup = scenes.length ? `<span class="scenes">${scenes.join("")}</span>` : "<span></span>";
-    const pillRow = pills.length ? `<div class="pills">${pills.join("")}</div>` : "";
+    const scenes = (r.scenes || []).map((s) => `<button class="zone scene" data-act="run"
+        data-service="script.turn_on" data-data='${esc(JSON.stringify({ entity_id: s.script }))}'
+        title="${esc(s.name)} scene">${esc(s.name)}</button>`);
+    const row = words.length || scenes.length
+      ? `<div class="zones">${words.join("")}${words.length && scenes.length ? '<span class="gap"></span>' : ""}${scenes.join("")}</div>`
+      : "";
 
-    return `<div class="room ${lit ? "lit" : ""}">${main}
-        <div class="who"><div class="name">${esc(r.name)}</div><div class="meta">${bits.join(" · ")}</div></div>
-        ${sceneGroup}${temp || "<span></span>"}${pillRow}</div>`;
+    return `<div class="room ${lit ? "lit" : ""}">${head}${temp}${row}</div>`;
   }
 
   _render() {
