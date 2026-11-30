@@ -48,7 +48,7 @@ rooms:
 The dashboard export to `lovelace-dashboards/dashboard_floorplan.yaml` runs on
 `sensor.lovelace_dashboard_floorplan_last_updated` (filesize entry for `.storage/lovelace.dashboard_floorplan`).
 
-## Vacuum mode and the Stofzuiger dashboard
+## Vacuum mode
 
 The card has a third mode, **Vacuum**, next to Lights and Climate. Rooms mapped to the robot's map segments can be
 picked on the plan (or as pills in the side panel) and cleaned with one tap; the panel also shows the robot's state
@@ -67,11 +67,6 @@ and battery, alerts (water tank empty), suction, mop/water tank, the last run an
   resource: an affine `[a, b, c, d, e, f]` with `X = a*x + b*y + c` and `Y = d*x + e*y + f`, fitted on a recorded
   run so the path stays inside the rooms. A floor without `vacmap` falls back to drawing the robot on its dock room.
 
-`dashboard-vacuum` ("Stofzuiger") is the same card locked to that mode on the ground floor:
-
-```yaml
-type: custom:floorplan-panel-card
-mode: vacuum
-modes: [vacuum]
-floors: [gv]
-```
+A link can open the card in a given mode and floor: `/dashboard-floorplan/plan?mode=vacuum&floor=gv`. The mobile
+panel's "Clean a room" button uses this. A separate `dashboard-vacuum` ("Stofzuiger", the card locked to
+`modes: [vacuum]`) existed until 2026-11-30 and was removed as redundant.

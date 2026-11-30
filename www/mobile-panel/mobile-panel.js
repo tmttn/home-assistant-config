@@ -20,7 +20,7 @@
  * on the resource URL, or clients keep the old copy.
  */
 
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 
 const E = {
   weather: "weather.home",
@@ -1048,7 +1048,7 @@ class MobilePanelCard extends HTMLElement {
           <button data-act="run" data-service="${vacBusy ? "vacuum.pause" : "vacuum.start"}" data-data='${esc(JSON.stringify({ entity_id: e.vacuum }))}'
             aria-label="${vacBusy ? "Pause" : "Start"}"><ha-icon icon="${vacBusy ? "mdi:pause" : "mdi:play"}"></ha-icon></button>
           <button data-act="run" data-service="vacuum.return_to_base" data-data='${esc(JSON.stringify({ entity_id: e.vacuum }))}' aria-label="Dock"><ha-icon icon="mdi:home-import-outline"></ha-icon></button>
-          <button data-act="navigate" data-path="/dashboard-vacuum" aria-label="Clean a room"><ha-icon icon="mdi:floor-plan"></ha-icon></button>
+          <button data-act="navigate" data-path="/dashboard-floorplan/plan?mode=vacuum&amp;floor=gv" aria-label="Clean a room"><ha-icon icon="mdi:floor-plan"></ha-icon></button>
         </div></div>
       <div class="dev"><span class="main static"><ha-icon icon="mdi:washing-machine"></ha-icon></span>
         <button class="who" data-act="more-info" data-entity="${esc(e.washer)}"><div class="name">Washer</div>
