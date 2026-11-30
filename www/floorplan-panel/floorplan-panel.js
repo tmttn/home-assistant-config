@@ -40,7 +40,7 @@
  * keep the old copy.
  */
 
-const VERSION = "1.5.0";
+const VERSION = "1.5.1";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -62,7 +62,7 @@ const SPACES = {
       { name: "White", icon: "mdi:white-balance-sunny", script: "script.white_lights_living_room" },
     ],
     occupancy: "binary_sensor.activity_in_living_room",
-    doors: ["living"],
+    doors: ["living", "back"],
     media: [{ entity: "media_player.tv", name: "TV", icon: "mdi:television" }],
     devices: [
       { entity: "vacuum.robot_vacuum", name: "Vacuum", icon: "mdi:robot-vacuum", active: ["cleaning", "returning"] },
@@ -75,7 +75,6 @@ const SPACES = {
     climate: "climate.kitchen",
     lights: "light.kitchen_lights",
     occupancy: "binary_sensor.activity_in_kitchen",
-    doors: ["back"],
     media: [{ entity: "media_player.kitchen_display", name: "Display", icon: "mdi:tablet" }],
     devices: [{ entity: "switch.espresso_machine", name: "Espresso", icon: "mdi:coffee-maker-outline" }],
   },
