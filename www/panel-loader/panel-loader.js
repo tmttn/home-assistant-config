@@ -1,28 +1,35 @@
 /*
- * panel-loader: loads one of the bespoke panel cards (www/*-panel) under a cache key that
- * follows the file itself, so an edited card reaches every client without touching the
- * dashboard resource.
+ * panel-loader: loads the bespoke panel cards (www/*-panel) under a cache key that follows
+ * each file itself, so an edited card reaches every client without touching the dashboard
+ * resource.
  *
  * /local/ is served with a 31-day cache, so a card registered as /local/x/x.js?v=1.0.0 stays
  * stale until someone bumps the ?v=, a step that lives outside the repo and is easy to miss.
- * Instead, each panel is registered as a resource pointing at this loader:
+ * Instead, ONE dashboard resource points at this loader and names every panel in a src=:
  *
- *   /local/panel-loader/panel-loader.js?v=1&src=/local/house-panel/house-panel.js
+ *   /local/panel-loader/panel-loader.js?v=2&src=/local/house-panel/house-panel.js&src=/local/car-panel/car-panel.js&...
  *
- * The loader asks the server for the file's ETag (a HEAD request that skips the cache) and
- * imports the file under that tag. An unchanged file keeps its tag, so the browser cache still
- * works; a deployed edit gets a new tag and is fetched once. If the HEAD request fails, the
- * file is imported without a tag (whatever the cache holds).
+ * For each src the loader asks the server for the file's ETag (a HEAD request that skips the
+ * cache) and imports the file under that tag. An unchanged file keeps its tag, so the browser
+ * cache still works; a deployed edit gets a new tag and is fetched once. If the HEAD request
+ * fails, the file is imported without a tag (whatever the cache holds). Panels load side by
+ * side and independently: one that fails to load is logged and does not hold up the others.
  *
- * This file should rarely change. If it does, bump the v= on every loader resource, because
- * the loader itself is cached for 31 days.
+ * Keep it to one resource. Spook's duplicate-resource repair ignores the query string on
+ * /local/ URLs, so several resources pointing at this file look like one card listed several
+ * times, and its fix deletes all but the last (that broke four dashboards on 2026-11-30).
+ * A new panel is one more &src= on the existing resource.
+ *
+ * This file should rarely change. If it does, bump the v= on the resource, because the loader
+ * itself is cached for 31 days.
  */
 
-const src = new URL(import.meta.url).searchParams.get("src");
+const sources = new URL(import.meta.url).searchParams.getAll("src");
 
-if (!src || !src.startsWith("/local/")) {
-  console.error("panel-loader: src must be a /local/ path, got", src);
-} else {
+async function load(src) {
+  if (!src.startsWith("/local/")) {
+    throw new Error(`src must be a /local/ path, got ${src}`);
+  }
   let tag = "";
   try {
     const res = await fetch(src, { method: "HEAD", cache: "no-store" });
@@ -33,3 +40,14 @@ if (!src || !src.startsWith("/local/")) {
   tag = tag.replace(/^W\//, "").replace(/"/g, "");
   await import(tag ? `${src}?v=${encodeURIComponent(tag)}` : src);
 }
+
+if (sources.length === 0) {
+  console.error("panel-loader: no src= given in", import.meta.url);
+}
+
+const results = await Promise.allSettled(sources.map(load));
+results.forEach((result, i) => {
+  if (result.status === "rejected") {
+    console.error("panel-loader: could not load", sources[i], result.reason);
+  }
+});

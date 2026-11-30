@@ -8,8 +8,8 @@
  * No dependencies. Colours follow the active HA theme; one accent ("lamplight")
  * marks lights that are on.
  *
- * Served as /local/house-panel/house-panel.js through the panel-loader resource
- * (/local/panel-loader/panel-loader.js?v=1&src=/local/house-panel/house-panel.js), which keys the
+ * Served as /local/house-panel/house-panel.js through the shared panel-loader resource
+ * (one &src= on /local/panel-loader/panel-loader.js, see that file), which keys the
  * browser cache on this file's ETag: a deployed edit reaches clients on their next reload, no
  * ?v= bump needed. VERSION is only logged to the console.
  */

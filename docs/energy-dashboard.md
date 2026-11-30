@@ -44,7 +44,8 @@ dashboard computes the same ratio from statistics for whatever period the date p
 
 ## Changing the card
 
-The resource is `/local/panel-loader/panel-loader.js?v=1&src=/local/energy-panel/energy-panel.js`. The loader
+The card is one `&src=/local/energy-panel/energy-panel.js` on the shared panel-loader resource
+(`/local/panel-loader/panel-loader.js?v=2&src=...`; see that file for why it must stay one resource). The loader
 keys the browser cache on the file's ETag, so a deployed edit shows up on the next reload; no `?v=` bump.
 The dashboard export to `lovelace-dashboards/dashboard_energy.yaml` runs on
 `sensor.lovelace_dashboard_energy_last_updated` (filesize entry for `.storage/lovelace.dashboard_energy`).
