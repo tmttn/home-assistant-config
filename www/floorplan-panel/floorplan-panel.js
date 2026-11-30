@@ -17,7 +17,7 @@
  *   spaces: { kitchen: { climate: climate.x } }  # shallow merge per space
  *   doors: { front: binary_sensor.x }            # door key in the plan -> contact sensor
  *   lamps: { terrace: light.x }                  # outside lamp key in the plan -> light
- *   mode: vacuum                                 # mode shown first: lights | climate | vacuum
+ *   mode: vacuum                                 # mode shown first: home | vacuum (lights/climate = home)
  *   modes: [vacuum]                              # modes offered (default all; one mode hides the switch)
  *   floors: [gv]                                 # floors offered as tabs (default all)
  *
@@ -186,7 +186,10 @@ const VACUUM = {
 };
 const VAC_BUSY = new Set(["cleaning", "returning"]);
 const VAC_RUN = new Set([...VAC_BUSY, "paused"]); /* a run is in progress: its path is drawn */
-const MODES = ["lights", "climate", "vacuum"];
+const MODES = ["home", "vacuum"];
+/* the former Lights and Climate modes are one "home" mode since 1.4.0; old config and links still work */
+const MODE_ALIAS = { lights: "home", climate: "home" };
+const modeOf = (m) => MODE_ALIAS[m] || m;
 
 /* battery sensors that are not a battery to replace (the car) */
 const BATTERY_EXCLUDE = ["sensor.bizzylectric_battery_level"];
@@ -384,6 +387,7 @@ const STYLE = `
   .plan .room.sel { stroke: var(--fp-sel); stroke-width: 16; }
   .plan .room.inert { cursor: default; fill: color-mix(in srgb, var(--fp-text) 8%, var(--fp-surface)); }
   .plan .room.inert:hover { stroke: transparent; }
+  .plan .glow { pointer-events: none; }
   .plan .walls rect { fill: var(--fp-wall); }
   .plan .cut { fill: var(--fp-surface); }
   .plan .cut.gap { fill: var(--fp-floor); }
@@ -423,6 +427,7 @@ const STYLE = `
   .plan .badge.move { color: var(--fp-move); }
   .plan .badge.door { color: var(--fp-alert); }
   .plan .badge.batt { color: var(--fp-warn); }
+  .plan .badge.lit { color: var(--fp-lamp); }
   .plan .badge.heat { color: var(--fp-heat); }
   .plan .badge.media, .plan .badge.dev { color: var(--fp-sel); }
   .plan .badge.pulse circle { animation: fp-pulse 2.2s ease-in-out infinite; }
@@ -572,7 +577,7 @@ class FloorplanPanelCard extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._sel = null;
-    this._mode = "lights";
+    this._mode = "home";
     this._pending = {};
     this._timers = {};
     this._compact = false;
@@ -617,9 +622,9 @@ class FloorplanPanelCard extends HTMLElement {
     this._lamps = lamps;
     this._roomMap = c.rooms || {};
     this._vac = c.vacuum === false ? null : { ...VACUUM, ...(c.vacuum || {}) };
-    this._modes = (c.modes || MODES).filter((m) => MODES.includes(m) && (m !== "vacuum" || this._vac));
-    if (!this._modes.length) this._modes = ["lights"];
-    if (!this._modeSet) { this._mode = this._modes.includes(c.mode) ? c.mode : this._modes[0]; this._modeSet = true; }
+    this._modes = [...new Set((c.modes || MODES).map(modeOf))].filter((m) => MODES.includes(m) && (m !== "vacuum" || this._vac));
+    if (!this._modes.length) this._modes = ["home"];
+    if (!this._modeSet) { this._mode = this._modes.includes(modeOf(c.mode)) ? modeOf(c.mode) : this._modes[0]; this._modeSet = true; }
     this._pick = this._pick || new Set();
     this._battMax = Number.isFinite(num(c.battery_threshold)) ? num(c.battery_threshold) : BATTERY_THRESHOLD;
     this._battExclude = new Set([...BATTERY_EXCLUDE, ...(c.battery_exclude || [])]);
@@ -661,7 +666,7 @@ class FloorplanPanelCard extends HTMLElement {
     if (key === this._urlKey || !this._modes) return false;
     this._urlKey = key;
     let changed = false;
-    const mode = q.get("mode");
+    const mode = modeOf(q.get("mode"));
     if (mode && this._modes.includes(mode) && mode !== this._mode) { this._mode = mode; changed = true; }
     const floor = q.get("floor");
     const floors = this._config?.floors;
@@ -933,18 +938,16 @@ class FloorplanPanelCard extends HTMLElement {
       const temps = ids.map((id) => status[id]?.temp).filter(Number.isFinite);
       const avg = temps.length ? temps.reduce((s, t) => s + t, 0) / temps.length : NaN;
       const vac = ids.filter((id) => this._vacSegs(id).length).length;
-      const sub = this._mode === "climate"
-        ? (Number.isFinite(avg) ? `avg ${deg(this._hass, avg)}` : "no sensors")
-        : this._mode === "vacuum" ? (vac ? `${vac} rooms` : "not mapped")
-          : (lit ? `${lit} lit` : "dark");
+      const sub = this._mode === "vacuum" ? (vac ? `${vac} rooms` : "not mapped")
+        : [lit ? `${lit} lit` : "dark", Number.isFinite(avg) ? deg(this._hass, avg) : ""].filter(Boolean).join(" · ");
       return `<button class="tab ${f.id === floor.id ? "on" : ""}" data-act="floor" data-floor="${esc(f.id)}" data-key="floor-${esc(f.id)}"
         aria-pressed="${f.id === floor.id}">${this._thumb(f, status)}
         <span class="tt"><span class="tn">${esc(this._compact ? f.short || f.name : f.name)}</span>
-        <span class="ts ${lit && this._mode === "lights" ? "lit" : ""}">${esc(sub)}</span></span></button>`;
+        <span class="ts ${lit && this._mode === "home" ? "lit" : ""}">${esc(sub)}</span></span></button>`;
     }).join("");
     const seg = (mode, icon, label) => `<button class="${this._mode === mode ? "on" : ""}" data-act="mode" data-mode="${mode}"
       data-key="mode-${mode}" aria-pressed="${this._mode === mode}" title="${label}"><ha-icon icon="${icon}"></ha-icon><span class="t">${label}</span></button>`;
-    const info = { lights: ["mdi:lightbulb-group-outline", "Lights"], climate: ["mdi:thermometer", "Climate"], vacuum: ["mdi:robot-vacuum", "Vacuum"] };
+    const info = { home: ["mdi:home-outline", "Home"], vacuum: ["mdi:robot-vacuum", "Vacuum"] };
     const segs = this._modes.length > 1 ? `<div class="seg">${this._modes.map((m) => seg(m, ...info[m])).join("")}</div>` : "";
     return tabs || segs ? `<div class="head"><div class="tabs">${tabs}</div>${segs}</div>` : "";
   }
@@ -957,17 +960,17 @@ class FloorplanPanelCard extends HTMLElement {
       if (!this._vacSegs(sp).length) return { cls: "vac no", attr: "" };
       return { cls: `vac${this._pick.has(sp) ? " pick" : ""}`, attr: "" };
     }
-    if (this._mode === "climate") {
-      const c = tempColor(s.temp);
-      return c ? { cls: "", attr: ` style="fill:${c};fill-opacity:${s.heatOn ? 0.42 : 0.26}"` } : { cls: "base", attr: "" };
-    }
-    return s.lit ? { cls: "lit", attr: ' fill="url(#fp-lit)"' } : { cls: "base", attr: "" };
+    /* home: the room is tinted by its temperature; a lit room also glows (an overlay, see _planSvg) */
+    const c = tempColor(s.temp);
+    const tint = c ? { cls: "", attr: ` style="fill:${c};fill-opacity:${s.heatOn ? 0.34 : 0.2}"` } : { cls: "base", attr: "" };
+    return { ...tint, glow: !!s.lit };
   }
 
   _thumb(floor, status) {
     const rooms = floor.rooms.map((r) => {
       const f = this._fill(r, status);
-      return `<polygon class="tr ${f.cls}" points="${r.p.map((q) => q.join(",")).join(" ")}"${f.attr.replace("url(#fp-lit)", "url(#fp-lit-t)")}/>`;
+      const attr = f.glow ? ' fill="url(#fp-lit-t)"' : f.attr;
+      return `<polygon class="tr ${f.glow ? "lit" : f.cls}" points="${r.p.map((q) => q.join(",")).join(" ")}"${attr}/>`;
     }).join("");
     const walls = floor.walls.filter((w) => w[1] >= 0).map((w) => `<rect class="tw" x="${w[0]}" y="${w[1]}" width="${w[2]}" height="${w[3]}"/>`).join("");
     return `<svg class="thumb" viewBox="-20 -20 1320 1040" aria-hidden="true"><defs>
@@ -994,6 +997,9 @@ class FloorplanPanelCard extends HTMLElement {
         data-act="room" data-room="${esc(target)}" data-space="${esc(id)}" data-key="room-${esc(r.id)}" ${hold && this._mode !== "vacuum" ? `data-hold="${esc(hold)}"` : ""}
         tabindex="${r.merge ? -1 : 0}" role="button" aria-label="${esc(name)}"><title>${esc(name)}</title></polygon>`;
     }).join("");
+
+    const glow = floor.rooms.filter((r) => this._fill(r, status).glow)
+      .map((r) => `<polygon class="glow" points="${r.p.map((q) => q.join(",")).join(" ")}" fill="url(#fp-lit)"/>`).join("");
 
     const openings = (floor.openings || []).map((o) => {
       if (!o.door) return openingSvg(o, "");
@@ -1034,7 +1040,7 @@ class FloorplanPanelCard extends HTMLElement {
         <marker id="fp-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
           <path class="mk" d="M0 0L10 5L0 10z"/></marker>
       </defs>
-      ${compass}${lamps}${rooms}${this._pathSvg(floor)}${floor.deco || ""}${(floor.stairs || []).map(stairsSvg).join("")}
+      ${compass}${lamps}${rooms}${glow}${this._pathSvg(floor)}${floor.deco || ""}${(floor.stairs || []).map(stairsSvg).join("")}
       <g class="walls">${floor.walls.map((w) => `<rect x="${w[0]}" y="${w[1]}" width="${w[2]}" height="${w[3]}"/>`).join("")}</g>
       ${openings}${floor.over || ""}
       <g class="labels">${labels}</g>
@@ -1215,41 +1221,51 @@ class FloorplanPanelCard extends HTMLElement {
       }
       return o;
     }
-    const climate = this._mode === "climate";
-    let out = `<text class="rname" x="${x}" y="${y}" text-anchor="middle" font-size="${fs}">${esc(name)}</text>`;
+    /* home: name, then the room's status icons right under it, then temperature (and heating/offline) */
+    const w = b.x2 - b.x1;
     const roomy = !room.small && (b.y2 - b.y1) > 200;
-    if (Number.isFinite(s.temp) && roomy) {
-      const ts = fs * (climate ? 1.75 : 1.3);
-      out += `<text class="rtemp num ${climate && s.heating ? "heat" : ""}" x="${x}" y="${y + ts * 1.08}" text-anchor="middle" font-size="${ts}">${esc(deg(h, s.temp))}</text>`;
-      if (climate && s.clOffline) {
-        out += `<text class="rsub" x="${x}" y="${y + ts * 1.08 + fs * 1.05}" text-anchor="middle" font-size="${fs * 0.7}">thermostat offline</text>`;
-      } else if (climate && s.cl) {
-        const sub = s.heatOn ? `${s.heating ? "heating to" : "set"} ${deg(h, s.target)}` : "heating off";
-        out += `<text class="rsub" x="${x}" y="${y + ts * 1.08 + fs * 1.05}" text-anchor="middle" font-size="${fs * 0.7}">${esc(sub)}</text>`;
-      }
-    } else if (climate && s.clOffline && roomy) {
-      out += `<text class="rsub" x="${x}" y="${y + fs * 1.4}" text-anchor="middle" font-size="${fs * 0.7}">thermostat offline</text>`;
-    }
-
-    // status badges, top-right of the room, stacking leftwards
-    const badges = [];
-    if (s.doorsOpen.length) badges.push(["door pulse", "mdi:door-open"]);
-    if (s.battLow.length) badges.push(["batt", "mdi:battery-alert-variant-outline"]);
-    if (s.occupied) badges.push(["move", "mdi:motion-sensor"]);
-    if (climate && s.heating) badges.push(["heat", "mdi:fire"]);
-    s.media.filter((m) => m.on).forEach((m) => badges.push(["media", m.icon || "mdi:play"]));
-    s.devices.filter((d) => d.on).forEach((d) => badges.push(["dev", d.icon || "mdi:power"]));
-    if (!badges.length || room.merge) return out;
-    const r = (room.small ? 17 : 22) * (this._compact ? 1.4 : 1);
-    const [bx, by] = room.badge || [b.x2 - r - 14, b.y1 + r + 14];
-    const max = room.small ? 1 : 4;
-    badges.slice(0, max).forEach(([cls, icon], i) => {
-      const cx = bx - i * (r * 2 + 8);
+    const icons = [];
+    if (s.doorsOpen.length) icons.push(["door pulse", "mdi:door-open"]);
+    if (s.battLow.length) icons.push(["batt", "mdi:battery-alert-variant-outline"]);
+    if (s.lit) icons.push(["lit", "mdi:lightbulb-on"]);
+    if (s.occupied) icons.push(["move", "mdi:motion-sensor"]);
+    if (s.heating) icons.push(["heat", "mdi:fire"]);
+    s.media.filter((m) => m.on).forEach((m) => icons.push(["media", m.icon || "mdi:play"]));
+    s.devices.filter((d) => d.on).forEach((d) => icons.push(["dev", d.icon || "mdi:power"]));
+    const r = Math.max(fs * 0.78, 16);
+    const gapX = r * 0.35;
+    const fit = Math.max(Math.floor((w * 0.9 + gapX) / (r * 2 + gapX)), 1);
+    const shown = room.merge ? [] : icons.slice(0, fit);
+    const showTemp = Number.isFinite(s.temp) && roomy;
+    const ts = fs * 1.45;
+    const sub = s.clOffline ? "thermostat offline" : s.heating ? `heating to ${deg(h, s.target)}` : "";
+    const showSub = sub && roomy;
+    const gap = fs * 0.35;
+    const total = fs + (shown.length ? gap + r * 2 : 0) + (showTemp ? gap + ts : 0) + (showSub ? gap * 0.5 + fs * 0.75 : 0);
+    let cy = y - total / 2 + fs * 0.5; // line centre, text drawn with dominant-baseline central
+    let out = `<text class="rname" x="${x}" y="${cy}" dominant-baseline="central" text-anchor="middle" font-size="${fs}">${esc(name)}</text>`;
+    cy += fs * 0.5;
+    if (shown.length) {
+      const icy = cy + gap + r;
+      const x0 = x - ((shown.length - 1) * (r * 2 + gapX)) / 2;
       const is = r * 1.25;
-      out += `<g class="badge ${cls}"><circle cx="${cx}" cy="${by}" r="${r}"/>
-        <foreignObject x="${cx - is / 2}" y="${by - is / 2}" width="${is}" height="${is}">
-        <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="${icon}" style="--mdc-icon-size:${is}px"></ha-icon></foreignObject></g>`;
-    });
+      shown.forEach(([cls, icon], i) => {
+        const cx = x0 + i * (r * 2 + gapX);
+        out += `<g class="badge ${cls}"><circle cx="${cx}" cy="${icy}" r="${r}"/>
+          <foreignObject x="${cx - is / 2}" y="${icy - is / 2}" width="${is}" height="${is}">
+          <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="${icon}" style="--mdc-icon-size:${is}px"></ha-icon></foreignObject></g>`;
+      });
+      cy = icy + r;
+    }
+    if (showTemp) {
+      cy += gap + ts / 2;
+      out += `<text class="rtemp num ${s.heating ? "heat" : ""}" x="${x}" y="${cy}" dominant-baseline="central" text-anchor="middle" font-size="${ts}">${esc(deg(h, s.temp))}</text>`;
+      cy += ts / 2;
+    }
+    if (showSub) {
+      cy += gap * 0.5 + fs * 0.375;
+      out += `<text class="rsub" x="${x}" y="${cy}" dominant-baseline="central" text-anchor="middle" font-size="${fs * 0.75}">${esc(sub)}</text>`;
+    }
     return out;
   }
 
@@ -1308,7 +1324,7 @@ class FloorplanPanelCard extends HTMLElement {
         alerts.push(d);
       }
     }
-    const offline = this._mode === "climate" ? ids.filter((id) => status[id].clOffline) : [];
+    const offline = ids.filter((id) => status[id].clOffline);
     const alertHtml = (offline.length ? `<button class="alertbox" data-act="more-info" data-entity="${esc(status[offline[0]].sp.climate)}">
       <ha-icon icon="mdi:thermometer-off"></ha-icon><span>${offline.length === 1 ? `${esc(status[offline[0]].sp.name)} thermostat` : `${offline.length} thermostats`} offline · ${esc(ago(status[offline[0]].cl?.last_changed))}</span></button>` : "")
       + alerts.map((d) => `<button class="alertbox" data-act="more-info" data-entity="${esc(d.entity)}">
