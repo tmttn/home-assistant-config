@@ -14,7 +14,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 
 const STYLE = `
   :host {
@@ -212,58 +212,41 @@ class HousePanelBase extends HTMLElement {
 /* ---------- rooms ---------- */
 
 const ROOMS_STYLE = `
-  /* the container is a wrapper: @container rules only style descendants, never the container itself */
-  .wrap { container-type: inline-size; }
-  .grid {
-    display: grid; gap: 10px;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* one panel per floor, rooms as aligned rows: icon | name + status | temperature */
+  .floors {
+    display: grid; column-gap: 16px; row-gap: 8px; align-items: start; padding: 6px;
+    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
   }
-  .floor {
-    grid-column: 1 / -1; margin: 6px 2px -2px; font-size: 13px; color: var(--hp-muted);
-  }
-  .floor:first-child { margin-top: 0; }
+  .fname { padding: 8px 10px 6px; font-size: 13px; font-weight: 500; color: var(--hp-muted); }
   .room {
-    display: flex; flex-direction: column; gap: 12px; padding: 14px 14px 14px 14px; min-height: 112px;
-    transition: background-color 200ms ease, border-color 200ms ease;
+    display: grid; grid-template-columns: 36px minmax(0, 1fr) auto auto; align-items: center;
+    column-gap: 12px; row-gap: 8px; padding: 9px 10px; border-radius: 10px;
+    transition: background-color 200ms ease;
   }
-  .room.span2 { grid-column: span 2; }
-  .room.span3 { grid-column: span 3; }
-  .room.lit {
-    background: color-mix(in srgb, var(--hp-lamp) 9%, var(--hp-surface));
-    border-color: color-mix(in srgb, var(--hp-lamp) 38%, transparent);
-  }
-  .head { display: flex; align-items: flex-start; gap: 12px; }
+  .room + .room { margin-top: 2px; }
+  .room.lit { background: color-mix(in srgb, var(--hp-lamp) 10%, var(--hp-surface)); }
   .main {
-    flex: none; width: 40px; height: 40px; border-radius: 50%;
+    width: 36px; height: 36px; border-radius: 50%;
     display: grid; place-items: center; background: var(--hp-quiet); color: var(--hp-muted);
     transition: background-color 160ms ease, color 160ms ease;
   }
+  .main ha-icon { --mdc-icon-size: 19px; }
   .main:hover { background: var(--hp-quiet-hover); }
   .main.static { cursor: default; background: transparent; box-shadow: inset 0 0 0 1px var(--hp-line); }
   .main.on { background: color-mix(in srgb, var(--hp-lamp) 26%, var(--hp-surface)); color: var(--hp-lamp); }
-  .who { flex: 1; min-width: 0; padding-top: 2px; }
-  .name { font-size: 15px; font-weight: 500; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .meta { font-size: 12.5px; color: var(--hp-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .who { min-width: 0; }
+  .name { font-size: 14.5px; font-weight: 500; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { font-size: 12.5px; color: var(--hp-muted); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .meta .alert { color: var(--hp-alert); font-weight: 500; }
-  .temp { flex: none; text-align: right; line-height: 1; }
-  .temp .now { font-size: 28px; font-weight: 300; letter-spacing: -0.5px; }
-  .temp .now small { font-size: 15px; font-weight: 400; vertical-align: top; margin-left: 1px; color: var(--hp-muted); }
-  .temp .goal { display: block; font-size: 12px; margin-top: 5px; color: var(--hp-heat); }
+  .temp { min-width: 52px; text-align: right; line-height: 1; }
+  .temp .now { font-size: 22px; font-weight: 300; letter-spacing: -0.3px; }
+  .temp .now small { font-size: 13px; font-weight: 400; vertical-align: top; margin-left: 1px; color: var(--hp-muted); }
+  .temp .goal { display: block; font-size: 11.5px; margin-top: 4px; color: var(--hp-heat); }
   .temp.off .now { color: var(--hp-muted); }
-  .scenes { display: inline-flex; gap: 6px; margin-left: auto; }
-
-  /* span3 only fills a 4-wide row; below that a 1-wide room closes the row without a hole */
-  @container (max-width: 860px) {
-    .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .room.span3 { grid-column: auto; }
-  }
-  @container (max-width: 640px) {
-    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  }
-  @container (max-width: 400px) {
-    .grid { grid-template-columns: minmax(0, 1fr); }
-    .room.span2, .room.span3 { grid-column: auto; }
-  }
+  .room .pills { grid-column: 2 / -1; gap: 5px; }
+  .room .pill { height: 28px; padding: 0 10px 0 8px; font-size: 12.5px; }
+  .room .pill ha-icon { --mdc-icon-size: 16px; }
+  .scenes { display: inline-flex; gap: 5px; }
 `;
 
 class HouseRoomsCard extends HousePanelBase {
@@ -350,23 +333,20 @@ class HouseRoomsCard extends HousePanelBase {
     const scenes = (r.scenes || []).map((s) => `<button class="pill scene" data-act="run"
         data-service="script.turn_on" data-data='${esc(JSON.stringify({ entity_id: s.script }))}'>
         <ha-icon icon="${esc(s.icon || "mdi:palette-outline")}"></ha-icon>${esc(s.name)}</button>`);
-    // scenes wrap as one group, pushed to the right edge, so a lone scene never dangles on its own line
-    const pillRow = pills.length || scenes.length
-      ? `<div class="pills">${pills.join("")}${scenes.length ? `<span class="scenes">${scenes.join("")}</span>` : ""}</div>`
-      : "";
+    // scenes sit in the head row next to the temperature, zones get the second row to themselves
+    const sceneGroup = scenes.length ? `<span class="scenes">${scenes.join("")}</span>` : "<span></span>";
+    const pillRow = pills.length ? `<div class="pills">${pills.join("")}</div>` : "";
 
-    return `<section class="card room ${lit ? "lit" : ""} ${r.span ? `span${r.span}` : ""}">
-      <div class="head">${main}
+    return `<div class="room ${lit ? "lit" : ""}">${main}
         <div class="who"><div class="name">${esc(r.name)}</div><div class="meta">${bits.join(" · ")}</div></div>
-        ${temp}
-      </div>${pillRow}</section>`;
+        ${sceneGroup}${temp || "<span></span>"}${pillRow}</div>`;
   }
 
   _render() {
     if (!this._hass) return;
-    const body = this._config.floors.map((f) =>
-      `${f.name ? `<div class="floor">${esc(f.name)}</div>` : ""}${(f.rooms || []).map((r) => this._room(r)).join("")}`).join("");
-    this.shadowRoot.innerHTML = `<style>${STYLE}${ROOMS_STYLE}</style><div class="wrap"><div class="grid">${body}</div></div>`;
+    const body = this._config.floors.map((f) => `<section class="floor">
+      ${f.name ? `<div class="fname">${esc(f.name)}</div>` : ""}${(f.rooms || []).map((r) => this._room(r)).join("")}</section>`).join("");
+    this.shadowRoot.innerHTML = `<style>${STYLE}${ROOMS_STYLE}</style><div class="card floors">${body}</div>`;
   }
 }
 
@@ -384,8 +364,8 @@ const ACTIONS_STYLE = `
   .btn:hover { background: var(--hp-quiet-hover); }
   .btn.wide { grid-column: 1 / -1; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .label { font-size: 13px; color: var(--hp-muted); flex: none; }
-  .stack { display: flex; flex-direction: column; gap: 8px; }
+  .label { font-size: 13px; font-weight: 500; color: var(--hp-muted); flex: none; }
+  .stack { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
   .seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 18px; background: var(--hp-quiet); }
   .seg button { height: 28px; padding: 0 12px; border-radius: 14px; font-size: 13px; color: var(--hp-muted); }
   .seg button:hover { color: var(--hp-text); }
@@ -426,7 +406,7 @@ class HouseActionsCard extends HousePanelBase {
     const h = this._hass;
     const c = this._config;
     const parts = [];
-    parts.push(`<div class="title"><ha-icon icon="${esc(c.icon || "mdi:home-outline")}"></ha-icon>${esc(c.title || "Home")}</div>`);
+    if (c.title) parts.push(`<div class="title"><ha-icon icon="${esc(c.icon || "mdi:home-outline")}"></ha-icon>${esc(c.title)}</div>`);
     const btns = (c.buttons || []).map((b) => this._button(b, false)).join("")
       + (c.wide || []).map((b) => this._button(b, true)).join("");
     if (btns) parts.push(`<div class="buttons">${btns}</div>`);
@@ -434,13 +414,13 @@ class HouseActionsCard extends HousePanelBase {
     for (const s of c.selects || []) {
       const st = h.states[s.entity];
       const opts = (s.options || (st?.attributes.options || []).map((o) => ({ option: o, name: o })));
-      parts.push(`<div class="row"><span class="label">${esc(s.name)}</span><div class="seg" role="radiogroup">${opts.map((o) =>
+      parts.push(`<div class="stack"><span class="label">${esc(s.name)}</span><div class="seg" role="radiogroup">${opts.map((o) =>
         `<button role="radio" aria-checked="${st?.state === o.option}" class="${st?.state === o.option ? "sel" : ""}"
           data-act="select" data-entity="${esc(s.entity)}" data-option="${esc(o.option)}">${esc(o.name)}</button>`).join("")}</div></div>`);
     }
 
     for (const g of c.groups || []) {
-      parts.push(`<div class="${g.stack ? "stack" : "row"}"><span class="label">${esc(g.name)}</span><div class="pills">${(g.items || []).map((i) =>
+      parts.push(`<div class="stack"><span class="label">${esc(g.name)}</span><div class="pills">${(g.items || []).map((i) =>
         `<button class="pill scene" data-act="run" data-service="${esc(i.service)}"
           data-data='${esc(JSON.stringify(i.data || {}))}'>${i.icon ? `<ha-icon icon="${esc(i.icon)}"></ha-icon>` : ""}${esc(i.name)}</button>`).join("")}</div></div>`);
     }
@@ -487,20 +467,36 @@ const STATUS_STYLE = `
   .r.alert .v { color: var(--hp-alert); font-weight: 500; }
   .r.good .v { color: var(--hp-muted); }
   button.r:hover .v { color: var(--primary-color); }
+  /* groups: 2 across, 4 on a wide card, 1 on a narrow one (container on a wrapper, see rooms) */
+  /* 2 across flows as newspaper columns so short groups stack instead of leaving a hole */
+  .gwrap { container-type: inline-size; }
+  .groups { columns: 2; column-gap: 32px; }
+  .groups > section { break-inside: avoid; padding-bottom: 12px; }
+  @container (min-width: 900px) { .groups { columns: 4; } }
+  @container (max-width: 439px) { .groups { columns: 1; } }
+  .gname { display: flex; align-items: center; gap: 4px; width: 100%; padding: 2px 0 4px;
+    font-size: 13px; font-weight: 500; color: var(--hp-muted); }
+  .gname .chev { margin-left: auto; --mdc-icon-size: 16px; }
+  button.gname:hover { color: var(--primary-color); }
+  .card.grouped { padding: 12px 16px 6px; }
 `;
 
 class HouseStatusCard extends HousePanelBase {
   setConfig(config) {
-    if (!Array.isArray(config?.rows)) throw new Error("house-status-card: `rows` list is required");
+    if (!Array.isArray(config?.rows) && !Array.isArray(config?.groups)) {
+      throw new Error("house-status-card: `rows` or `groups` list is required");
+    }
     this._config = config;
     if (this._hass) this._render();
   }
 
-  getGridOptions() { return { columns: 12, rows: "auto" }; }
+  getGridOptions() { return { columns: this._config?.groups ? "full" : 12, rows: "auto" }; }
+
+  _rows() { return this._config.groups ? this._config.groups.flatMap((g) => g.rows || []) : this._config.rows; }
 
   _watched() {
     const ids = [];
-    for (const r of this._config.rows) {
+    for (const r of this._rows()) {
       ["entity", "secondary", "when_on", "alarm"].forEach((k) => r[k] && ids.push(r[k]));
       (r.entities || []).forEach((e) => ids.push(Array.isArray(e) ? e[0] : e));
       (r.bins || []).forEach((b) => ids.push(b[1]));
@@ -593,6 +589,17 @@ class HouseStatusCard extends HousePanelBase {
         ? `<button class="title" data-act="navigate" data-path="${esc(c.navigate)}">${titleInner}</button>`
         : `<div class="title">${titleInner}</div>`)
       : "";
+    if (c.groups) {
+      const groups = c.groups.map((g) => {
+        const name = g.navigate
+          ? `<button class="gname" data-act="navigate" data-path="${esc(g.navigate)}">${esc(g.title)}<ha-icon class="chev" icon="mdi:chevron-right"></ha-icon></button>`
+          : `<div class="gname">${esc(g.title)}</div>`;
+        return `<section>${name}<div class="rows">${(g.rows || []).map((r) => this._row(r)).join("")}</div></section>`;
+      }).join("");
+      this.shadowRoot.innerHTML = `<style>${STYLE}${STATUS_STYLE}</style>
+        <div class="card grouped">${title}<div class="gwrap"><div class="groups">${groups}</div></div></div>`;
+      return;
+    }
     this.shadowRoot.innerHTML = `<style>${STYLE}${STATUS_STYLE}</style>
       <div class="card">${title}<div class="rows">${c.rows.map((r) => this._row(r)).join("")}</div></div>`;
   }
