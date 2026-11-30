@@ -1,13 +1,4 @@
 ---
-#-
-#  _                _                            _
-# | | _____   _____| | __ _  ___ ___       _   _(_)
-# | |/ _ \ \ / / _ \ |/ _` |/ __/ _ \_____| | | | |
-# | | (_) \ V /  __/ | (_| | (_|  __/_____| |_| | |
-# |_|\___/ \_/ \___|_|\__,_|\___\___|      \__,_|_|
-#
-#
-#- from github.com/tmttn/home-assistant-config
 background: var(--background-image)
 decluttering_templates:
   automation_template:
@@ -77,13 +68,12 @@ views:
   path: default_view
   sections:
   - cards:
-    - heading: Rooms
+    - heading: Ground floor
       heading_style: title
-      icon: mdi:floor-plan
+      icon: mdi:home-floor-g
       type: heading
     - floors:
-      - name: Ground floor
-        rooms:
+      - rooms:
         - climate: climate.living_room
           door: binary_sensor.openclose_living_room_door
           icon: mdi:sofa-outline
@@ -146,8 +136,17 @@ views:
           - entity: light.front_garden_light
             icon: mdi:post-lamp
             name: Garden
-      - name: First floor
-        rooms:
+      grid_options:
+        columns: full
+      type: custom:house-rooms-card
+    type: grid
+  - cards:
+    - heading: First floor
+      heading_style: title
+      icon: mdi:home-floor-1
+      type: heading
+    - floors:
+      - rooms:
         - climate: climate.bedroom
           icon: mdi:bed-outline
           lights: light.bedroom_lights
@@ -178,7 +177,6 @@ views:
       grid_options:
         columns: full
       type: custom:house-rooms-card
-    column_span: 3
     type: grid
   - cards:
     - heading: Controls
@@ -345,7 +343,7 @@ views:
           type: schedule
         title: Schedule
       type: custom:house-status-card
-    column_span: 2
+    column_span: 3
     type: grid
   - cards:
     - heading: Cameras
