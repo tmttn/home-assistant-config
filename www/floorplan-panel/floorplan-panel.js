@@ -37,7 +37,7 @@
  * keep the old copy.
  */
 
-const VERSION = "1.3.0";
+const VERSION = "1.3.1";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -748,6 +748,7 @@ class FloorplanPanelCard extends HTMLElement {
     const cl = S(sp.climate);
     let temp = num(S(sp.temperature)?.state);
     if (!Number.isFinite(temp)) temp = num(cl?.attributes?.current_temperature);
+    const clOffline = !!sp.climate && (!cl || cl.state === "unavailable" || cl.state === "unknown");
     const heatOn = !!cl && !OFFISH.has(cl.state);
     const pend = this._pending[sp.climate];
     const target = heatOn ? (pend ? pend.v : num(cl.attributes.temperature)) : NaN;
@@ -760,7 +761,7 @@ class FloorplanPanelCard extends HTMLElement {
       return { ...d, st, on: !!st && (d.active ? d.active.includes(st.state) : st.state === "on") };
     });
     return {
-      id, sp, cl, temp, target, heatOn, heating, occ,
+      id, sp, cl, clOffline, temp, target, heatOn, heating, occ,
       groupOn, zonesOn, lit: groupOn || zonesOn.length > 0,
       occupied: occ?.state === "on",
       doors, doorsOpen: doors.filter((d) => d.st?.state === "on"),
@@ -1197,10 +1198,14 @@ class FloorplanPanelCard extends HTMLElement {
     if (Number.isFinite(s.temp) && roomy) {
       const ts = fs * (climate ? 1.75 : 1.3);
       out += `<text class="rtemp num ${climate && s.heating ? "heat" : ""}" x="${x}" y="${y + ts * 1.08}" text-anchor="middle" font-size="${ts}">${esc(deg(h, s.temp))}</text>`;
-      if (climate && s.cl) {
+      if (climate && s.clOffline) {
+        out += `<text class="rsub" x="${x}" y="${y + ts * 1.08 + fs * 1.05}" text-anchor="middle" font-size="${fs * 0.7}">thermostat offline</text>`;
+      } else if (climate && s.cl) {
         const sub = s.heatOn ? `${s.heating ? "heating to" : "set"} ${deg(h, s.target)}` : "heating off";
         out += `<text class="rsub" x="${x}" y="${y + ts * 1.08 + fs * 1.05}" text-anchor="middle" font-size="${fs * 0.7}">${esc(sub)}</text>`;
       }
+    } else if (climate && s.clOffline && roomy) {
+      out += `<text class="rsub" x="${x}" y="${y + fs * 1.4}" text-anchor="middle" font-size="${fs * 0.7}">thermostat offline</text>`;
     }
 
     // status badges, top-right of the room, stacking leftwards
@@ -1280,7 +1285,10 @@ class FloorplanPanelCard extends HTMLElement {
         alerts.push(d);
       }
     }
-    const alertHtml = alerts.map((d) => `<button class="alertbox" data-act="more-info" data-entity="${esc(d.entity)}">
+    const offline = this._mode === "climate" ? ids.filter((id) => status[id].clOffline) : [];
+    const alertHtml = (offline.length ? `<button class="alertbox" data-act="more-info" data-entity="${esc(status[offline[0]].sp.climate)}">
+      <ha-icon icon="mdi:thermometer-off"></ha-icon><span>${offline.length === 1 ? `${esc(status[offline[0]].sp.name)} thermostat` : `${offline.length} thermostats`} offline · ${esc(ago(status[offline[0]].cl?.last_changed))}</span></button>` : "")
+      + alerts.map((d) => `<button class="alertbox" data-act="more-info" data-entity="${esc(d.entity)}">
       <ha-icon icon="mdi:door-open"></ha-icon><span>${esc(d.name)} open · ${esc(ago(d.st?.last_changed))}</span></button>`).join("");
 
     const lamps = (floor.lamps || []).map((l) => {
@@ -1368,6 +1376,10 @@ class FloorplanPanelCard extends HTMLElement {
       <ha-icon icon="mdi:door-open"></ha-icon><span>${esc(d.name)} open · ${esc(ago(d.st?.last_changed))}</span></button>`).join("");
 
     // climate
+    if (s.clOffline) {
+      html += `<button class="alertbox" data-act="more-info" data-entity="${esc(sp.climate)}"><ha-icon icon="mdi:thermometer-off"></ha-icon>
+        <span>Thermostat offline · ${esc(ago(s.cl?.last_changed))}. Heating cloud unreachable, target can't be read or set</span></button>`;
+    }
     if (s.cl || Number.isFinite(s.temp)) {
       const src = sp.temperature && h.states[sp.temperature] ? sp.temperature : sp.climate;
       let set = "";
@@ -1379,7 +1391,7 @@ class FloorplanPanelCard extends HTMLElement {
             <b class="num">${esc(deg(h, s.target))}</b><small>${s.heating ? "heating" : "target"}</small></button>
           <button class="step" data-act="temp" data-entity="${esc(sp.climate)}" data-delta="1" data-key="tup" aria-label="Raise target">
             <ha-icon icon="mdi:plus"></ha-icon></button></div>`;
-      } else if (s.cl) {
+      } else if (s.cl && !s.clOffline) {
         set = `<button class="toff" data-act="more-info" data-entity="${esc(sp.climate)}">Heating off</button>`;
       }
       html += `<div class="clim"><button class="tnow" data-act="more-info" data-entity="${esc(src)}">
