@@ -20,6 +20,9 @@
  *   mode: vacuum                                 # mode shown first: lights | climate | vacuum
  *   modes: [vacuum]                              # modes offered (default all; one mode hides the switch)
  *   floors: [gv]                                 # floors offered as tabs (default all)
+ *
+ * A link can open a mode/floor directly: /dashboard-floorplan/plan?mode=vacuum&floor=gv (used by the mobile panel's
+ * "Clean a room" button). Unknown or unoffered values are ignored.
  *   vacuum: { entity: vacuum.x, segments: { kitchen: [18] } }   # shallow merge onto VACUUM, false disables
  *                                                # the live path/robot need the plan floor's vacmap (map mm -> plan cm)
  *   battery_threshold: 20                        # % at or below which a battery shows as "replace"
@@ -37,7 +40,7 @@
  * keep the old copy.
  */
 
-const VERSION = "1.3.1";
+const VERSION = "1.4.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -575,6 +578,7 @@ class FloorplanPanelCard extends HTMLElement {
     this._compact = false;
     this._held = false;
     this._onPlan = () => this._render();
+    this._onLocation = () => { if (this._urlState()) this._render(); };
     const root = this.shadowRoot;
     root.addEventListener("click", (ev) => this._onClick(ev));
     root.addEventListener("keydown", (ev) => {
@@ -621,6 +625,7 @@ class FloorplanPanelCard extends HTMLElement {
     this._battExclude = new Set([...BATTERY_EXCLUDE, ...(c.battery_exclude || [])]);
     this._battIdx = null;
     if (!this._floor) this._floor = c.floor || "gv";
+    this._urlState();
     this._ids = null;
     this._render();
   }
@@ -649,8 +654,25 @@ class FloorplanPanelCard extends HTMLElement {
 
   getGridOptions() { return { columns: "full", rows: "auto" }; }
 
+  /** Apply ?mode= / ?floor= from the URL once per navigation; returns true when something changed. */
+  _urlState() {
+    const q = new URLSearchParams(location.search);
+    const key = location.pathname + location.search;
+    if (key === this._urlKey || !this._modes) return false;
+    this._urlKey = key;
+    let changed = false;
+    const mode = q.get("mode");
+    if (mode && this._modes.includes(mode) && mode !== this._mode) { this._mode = mode; changed = true; }
+    const floor = q.get("floor");
+    const floors = this._config?.floors;
+    if (floor && (!floors || floors.includes(floor)) && floor !== this._floor) { this._floor = floor; this._sel = null; changed = true; }
+    return changed;
+  }
+
   connectedCallback() {
     window.addEventListener(PLAN_EVENT, this._onPlan);
+    window.addEventListener("location-changed", this._onLocation);
+    this._urlState();
     this._tick = setInterval(() => this._render(), 60000);
     this._missingTimer = setTimeout(() => { this._missing = true; this._render(); }, 10000);
     if (window.ResizeObserver) {
@@ -665,6 +687,7 @@ class FloorplanPanelCard extends HTMLElement {
 
   disconnectedCallback() {
     window.removeEventListener(PLAN_EVENT, this._onPlan);
+    window.removeEventListener("location-changed", this._onLocation);
     clearInterval(this._tick);
     clearTimeout(this._missingTimer);
     this._ro?.disconnect();
