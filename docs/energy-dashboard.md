@@ -1,7 +1,7 @@
 # Energy dashboard
 
 `dashboard-energy` ("Energie" in the sidebar) leads with `custom:energy-panel-card`
-(`www/energy-panel/energy-panel.js`, resource `/local/energy-panel/energy-panel.js?v=<VERSION>`), in the same
+(`www/energy-panel/energy-panel.js`, loaded through `www/panel-loader/panel-loader.js`), in the same
 style as the house and car panels. Below it sit the native energy cards (date picker, usage, solar, gas, Sankey,
 self-sufficiency and solar-consumed gauges, devices) and a 24-hour power graph.
 
@@ -44,6 +44,7 @@ dashboard computes the same ratio from statistics for whatever period the date p
 
 ## Changing the card
 
-`/local/` is cached for 31 days: after editing the JS, bump `VERSION` and the `?v=` on the resource URL.
+The resource is `/local/panel-loader/panel-loader.js?v=1&src=/local/energy-panel/energy-panel.js`. The loader
+keys the browser cache on the file's ETag, so a deployed edit shows up on the next reload; no `?v=` bump.
 The dashboard export to `lovelace-dashboards/dashboard_energy.yaml` runs on
 `sensor.lovelace_dashboard_energy_last_updated` (filesize entry for `.storage/lovelace.dashboard_energy`).

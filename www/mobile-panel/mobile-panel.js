@@ -15,9 +15,10 @@
  * Every entity has a default below; override any of them under `entities:` and the room list
  * under `floors:` (same shape as house-rooms-card in www/house-panel).
  *
- * Served as /local/mobile-panel/mobile-panel.js and registered as a dashboard resource with
- * ?v=<VERSION>. /local/ is cached for 31 days: after editing this file, bump VERSION and the ?v=
- * on the resource URL, or clients keep the old copy.
+ * Served as /local/mobile-panel/mobile-panel.js through the panel-loader resource
+ * (/local/panel-loader/panel-loader.js?v=1&src=/local/mobile-panel/mobile-panel.js), which keys the
+ * browser cache on this file's ETag: a deployed edit reaches clients on their next reload, no
+ * ?v= bump needed. VERSION is only logged to the console.
  */
 
 const VERSION = "1.0.1";
