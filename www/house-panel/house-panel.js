@@ -13,7 +13,7 @@
  * file, bump VERSION and the ?v= on the resource URL, or clients keep the old copy.
  */
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 
 const STYLE = `
   :host {
@@ -211,8 +211,9 @@ class HousePanelBase extends HTMLElement {
 /* ---------- rooms ---------- */
 
 const ROOMS_STYLE = `
+  /* the container is a wrapper: @container rules only style descendants, never the container itself */
+  .wrap { container-type: inline-size; }
   .grid {
-    container-type: inline-size;
     display: grid; gap: 10px;
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
@@ -248,15 +249,15 @@ const ROOMS_STYLE = `
   .temp .now small { font-size: 15px; font-weight: 400; vertical-align: top; margin-left: 1px; color: var(--hp-muted); }
   .temp .goal { display: block; font-size: 12px; margin-top: 5px; color: var(--hp-heat); }
   .temp.off .now { color: var(--hp-muted); }
-  .sep { width: 1px; height: 20px; background: var(--hp-line); align-self: center; margin: 0 2px; }
+  .scenes { display: inline-flex; gap: 6px; margin-left: auto; }
 
+  /* span3 only fills a 4-wide row; below that a 1-wide room closes the row without a hole */
   @container (max-width: 860px) {
     .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .room.span3 { grid-column: span 3; }
+    .room.span3 { grid-column: auto; }
   }
   @container (max-width: 640px) {
     .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .room.span3 { grid-column: span 2; }
   }
   @container (max-width: 400px) {
     .grid { grid-template-columns: minmax(0, 1fr); }
@@ -348,8 +349,9 @@ class HouseRoomsCard extends HousePanelBase {
     const scenes = (r.scenes || []).map((s) => `<button class="pill scene" data-act="run"
         data-service="script.turn_on" data-data='${esc(JSON.stringify({ entity_id: s.script }))}'>
         <ha-icon icon="${esc(s.icon || "mdi:palette-outline")}"></ha-icon>${esc(s.name)}</button>`);
+    // scenes wrap as one group, pushed to the right edge, so a lone scene never dangles on its own line
     const pillRow = pills.length || scenes.length
-      ? `<div class="pills">${pills.join("")}${pills.length && scenes.length ? '<span class="sep"></span>' : ""}${scenes.join("")}</div>`
+      ? `<div class="pills">${pills.join("")}${scenes.length ? `<span class="scenes">${scenes.join("")}</span>` : ""}</div>`
       : "";
 
     return `<section class="card room ${lit ? "lit" : ""} ${r.span ? `span${r.span}` : ""}">
@@ -363,7 +365,7 @@ class HouseRoomsCard extends HousePanelBase {
     if (!this._hass) return;
     const body = this._config.floors.map((f) =>
       `${f.name ? `<div class="floor">${esc(f.name)}</div>` : ""}${(f.rooms || []).map((r) => this._room(r)).join("")}`).join("");
-    this.shadowRoot.innerHTML = `<style>${STYLE}${ROOMS_STYLE}</style><div class="grid">${body}</div>`;
+    this.shadowRoot.innerHTML = `<style>${STYLE}${ROOMS_STYLE}</style><div class="wrap"><div class="grid">${body}</div></div>`;
   }
 }
 
