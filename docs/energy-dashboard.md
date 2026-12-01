@@ -42,7 +42,8 @@ no card edit. Any default entity can be overridden under `entities:`, and the de
 | 30 days | the last 30 full days, up to yesterday | days | the 30 days before |
 | 12 months | the last 12 full months, up to last month | months | the 12 months before (when there is data) |
 
-The chosen tab is remembered per browser (`localStorage`). Today refetches every five minutes while visible.
+The chosen tab is remembered per browser (`localStorage`). Today refetches every five minutes while visible. A failed load (for example while Core is still
+starting and the energy commands do not exist yet) retries after 30 seconds.
 
 Each period shows:
 
@@ -51,6 +52,11 @@ Each period shows:
   each with its change against the period before;
 - a chart with three views: electricity (own sun used + bought above the line, sold below), gas, cost (bought
   electricity + gas above, sold below). Pointing at or tapping a bar shows that hour/day/month in numbers;
+- next to the legend, today's buy, sell and gas prices ("Prijs nu"). Frank Energie Variabel has one price for every hour
+  of a month and EnergyVision is fixed from 2027, so a price line over hours or days would be flat;
+- in the 12-month view, a dotted strip under the bars with the average price paid per month (bought electricity per kWh,
+  or gas per m³ in the gas view: cost statistic ÷ energy), on its own scale. Hollow dots mark months before
+  2026-11-27, when the cost statistics used hand-typed tariffs;
 - "What stands out": the change against the period before with the device that moved most, what the sun covered,
   what exporting earned against what it would have saved at home, the car's share, gas explained by the outside
   temperature, the busiest hour/day/month, and for Today the remaining and tomorrow's solar forecast;
@@ -79,7 +85,9 @@ exceed the house in a month with road trips; the card says so instead of showing
 
 Month statistics are slow on this install: Core reduces every hourly row, which took over a minute for two years of
 twenty meters. The 12-month tab therefore reads each meter's cumulative `sum` at the 25 month boundaries (one hourly
-row per meter, about 0.1 s) and takes the differences; the temperature comes from daily means. Day and hour periods
+row per meter, about 0.1 s) and takes the differences; the temperature comes from daily means. The cost statistics have gaps of
+weeks (no rows in summer); a month whose boundary sum is missing even a week back is filled with
+`recorder/statistic_during_period` (Core's change over a fixed period, which handles gaps), about 20 extra calls. Day and hour periods
 use `change` directly (60 days of daily rows: about 0.4 s).
 
 ## Self-consumption

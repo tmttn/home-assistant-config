@@ -26,7 +26,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "2.0.0";
+const VERSION = "2.1.0";
 
 const DEFAULTS = {
   solar: "sensor.sb3_0_1av_41_570_grid_power", // inverter AC output (power_production_now is the forecast)
@@ -658,6 +658,8 @@ const PERIODS = [
 const HOUR = 36e5;
 const DAY = 864e5;
 const STORE_KEY = "energy-history-period";
+/* costs before this used hand-typed tariffs (about 18 % low), see docs/energy-prices.md */
+const LIVE_PRICES_SINCE = new Date(2026, 10, 27).getTime();
 
 function startOfDay(d) { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; }
 function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
@@ -755,6 +757,19 @@ const HISTORY_STYLE = `
   .c-buy { background: var(--eh-buy); }
   .c-sold { background: var(--eh-sold); }
   .c-gas { background: var(--eh-gas); }
+  .legend .pnow { margin-left: auto; }
+  .legend .pnow b { color: var(--ep-text); font-weight: 500; }
+  .legend i.lk { width: 18px; height: 0; border-radius: 0; background: none; border-top: 3px dotted var(--pc); }
+  .pyax { position: relative; height: 64px; margin-top: 14px; }
+  .pyax span { position: absolute; right: 8px; font-size: 12px; color: var(--ep-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .pyax .hi { top: 0; transform: translateY(-50%); }
+  .pyax .lo { bottom: 0; transform: translateY(50%); }
+  .pstrip { position: relative; height: 64px; margin-top: 14px; border-top: 1px solid var(--ep-line); border-bottom: 1px solid var(--ep-line); }
+  .pstrip svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .pstrip polyline { fill: none; stroke: var(--pc); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 0.1 7; }
+  .pdot { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; background: var(--pc); box-shadow: 0 0 0 2px var(--ep-surface); }
+  .pdot.est { background: var(--ep-surface); border: 2px solid var(--pc); }
+  .pnote { grid-column: 2; margin-top: 8px; font-size: 13px; line-height: 1.4; color: var(--ep-muted); }
 
   .chart { display: grid; grid-template-columns: 44px minmax(0, 1fr); }
   .yax { position: relative; height: 220px; }
@@ -883,7 +898,7 @@ class EnergyHistoryCard extends HTMLElement {
     }, 5 * 60e3);
   }
 
-  disconnectedCallback() { clearInterval(this._timer); }
+  disconnectedCallback() { clearInterval(this._timer); clearTimeout(this._retry); }
 
   getCardSize() { return 16; }
 
@@ -932,13 +947,19 @@ class EnergyHistoryCard extends HTMLElement {
     this._loading = key;
     this._render();
     try {
-      if (!this._sources) this._sources = await this._loadSources();
-      if (!this._sources.imp.length) throw new Error("geen netmeter in de instellingen van het Energie-dashboard.");
+      if (!this._sources) {
+        /* not cached until it worked: while Core is still starting, the energy commands do not exist yet */
+        const src = await this._loadSources();
+        if (!src.imp.length) throw new Error("geen netmeter in de instellingen van het Energie-dashboard (Home Assistant start misschien nog op).");
+        this._sources = src;
+      }
       this._cache[key] = await this._fetch(key);
       this._error = null;
     } catch (err) {
       console.warn("energy-history: could not load statistics", err);
       this._error = err?.message || String(err);
+      clearTimeout(this._retry);
+      this._retry = setTimeout(() => this._load(), 30e3);
     }
     if (this._loading === key) this._loading = null;
     if (this._period === key) this._render();
@@ -974,14 +995,28 @@ class EnergyHistoryCard extends HTMLElement {
          The meter sum at each month boundary needs one hourly row per meter instead. */
       const bounds = [...bucketStarts(w.prev, w.end, "month"), w.end.getTime()];
       const sums = await this._sumsAt(meters, bounds);
+      const gaps = [];
       for (const id of meters) {
         const m = (rows[id] = new Map());
         for (let k = 0; k + 1 < bounds.length; k += 1) {
           const a = sums[id]?.get(bounds[k]);
           const b = sums[id]?.get(bounds[k + 1]);
           if (Number.isFinite(a) && Number.isFinite(b)) m.set(bounds[k], { change: b - a });
+          else gaps.push([id, bounds[k], bounds[k + 1]]);
         }
       }
+      /* a meter silent for over a week before a boundary (the cost statistics skip summer months): let Core
+         compute that month's change, it handles gaps; a meter without any data there stays empty */
+      await Promise.all(gaps.map(async ([id, from, to]) => {
+        try {
+          const r = await h.callWS({
+            type: "recorder/statistic_during_period", statistic_id: id, types: ["change"],
+            fixed_period: { start_time: new Date(from).toISOString(), end_time: new Date(to).toISOString() },
+            units: { energy: "kWh", volume: "m³" },
+          });
+          if (Number.isFinite(r?.change)) rows[id].set(from, { change: r.change });
+        } catch (e) { /* leave the month empty */ }
+      }));
       if (s.temp) {
         const monthOf = (t) => { const d = startOfDay(t); d.setDate(1); return d.getTime(); };
         put(await ws(w.prev, w.end, "day", ["mean"], [s.temp]), monthOf);
@@ -1303,9 +1338,11 @@ class EnergyHistoryCard extends HTMLElement {
       .map(([k, l]) => `<button data-mode="${k}" aria-pressed="${k === mode}">${l}</button>`).join("");
     const head = `<div class="chead"><h3>${what} <small>${u} ${unitWord}</small></h3><div class="seg" role="group" aria-label="Grafiek">${seg}</div></div>`;
     const legendItems = [...S.pos, ...S.neg];
-    const legend = legendItems.length > 1
-      ? `<div class="legend">${legendItems.map(([, c, l], i) => `<span><i class="${c}"></i>${l}${i >= S.pos.length ? " (onder de lijn)" : ""}</span>`).join("")}</div>`
-      : `<div class="legend"></div>`;
+    const strip = w.unit === "month" ? this._priceStrip(data, mode) : null;
+    const keys = legendItems.length > 1
+      ? legendItems.map(([, c, l], i) => `<span><i class="${c}"></i>${l}${i >= S.pos.length ? " (onder de lijn)" : ""}</span>`).join("") : "";
+    const stripKey = strip ? `<span style="--pc:${strip.color}"><i class="lk"></i>${strip.label} (onderaan)</span>` : "";
+    const legend = `<div class="legend">${keys}${stripKey}${this._priceNow(mode)}</div>`;
     if (maxPos + maxNeg < 0.001) {
       return `${head}${legend}<div class="empty">${mode === "gas" ? "Geen gas verbruikt in deze periode." : "Nog niets gemeten in deze periode."}</div>`;
     }
@@ -1350,7 +1387,9 @@ class EnergyHistoryCard extends HTMLElement {
       <div class="chart">
         <div class="yax">${ylab}</div>
         <div class="plot" style="--zero:${zero}%">${grid}<div class="cols" style="${tpl}">${cols}</div></div>
+        ${strip ? strip.html : ""}
         <div class="xax" style="${tpl}">${labels}</div>
+        ${strip?.note ? `<div class="pnote">${strip.note}</div>` : ""}
       </div>
       <div class="detail" aria-live="polite">${this._sel !== null && cur[this._sel] ? this._detailText(data, this._sel) : this._defaultDetail(data)}</div>`;
   }
@@ -1381,7 +1420,80 @@ class EnergyHistoryCard extends HTMLElement {
       const car = this._devices.find((d) => d.car);
       if (car && p.dev[car.stat] >= 0.1) parts.push(`auto ${kwh(h, p.dev[car.stat])}`);
     }
+    if (data.w.unit === "month") {
+      const price = this._paidPrice(p, this._mode);
+      if (Number.isFinite(price)) {
+        const est = p.t < LIVE_PRICES_SINCE ? " (geschat tarief)" : "";
+        parts.push(this._mode === "gas" ? `gemiddeld ${euro(h, price, 2)}/m³${est}` : `gemiddeld ${euro(h, price, 3)}/kWh${est}`);
+      }
+    }
     return plain ? `${when}: ${parts.join(", ")}` : `<span class="when">${esc(when)}</span>${parts.join(" · ")}`;
+  }
+
+  /* average price paid in a bucket: bought electricity per kWh, or gas per m³ */
+  _paidPrice(p, mode) {
+    /* small volumes and missing cost rows give nonsense averages: keep only plausible prices */
+    const v = mode === "gas" ? (p.gas >= 2 ? p.cGas / p.gas : NaN) : (p.imp >= 1 ? p.cImp / p.imp : NaN);
+    const [lo, hi] = mode === "gas" ? [0.2, 5] : [0.05, 1.5];
+    return v >= lo && v <= hi ? v : NaN;
+  }
+
+  /* today's prices, as text next to the legend: they are the same every hour of the month on this contract */
+  _priceNow(mode) {
+    const h = this._hass;
+    const buy = stateNum(h, DEFAULTS.price);
+    const sell = stateNum(h, DEFAULTS.price_injection);
+    const gas = stateNum(h, DEFAULTS.price_gas);
+    const parts = [];
+    if (mode !== "gas" && Number.isFinite(buy)) parts.push(`kopen <b>${euro(h, buy, 3)}</b>`);
+    if (mode !== "gas" && Number.isFinite(sell)) parts.push(`terugleveren <b>${euro(h, sell, 3)}</b>`);
+    let txt = parts.length ? `${parts.join(" · ")} per kWh` : "";
+    if (mode !== "elec" && Number.isFinite(gas)) txt += `${txt ? " · " : ""}gas <b>${euro(h, gas, 2)}</b>/m³`;
+    return txt ? `<span class="pnow">Prijs nu: ${txt}</span>` : "";
+  }
+
+  /* dotted line of the average price paid per month, in its own strip under the bars (one scale per plot) */
+  _priceStrip(data, mode) {
+    const h = this._hass;
+    const { cur } = data;
+    const n = cur.length;
+    const vals = cur.map((p) => this._paidPrice(p, mode));
+    const ok = vals.filter(Number.isFinite);
+    if (ok.length < 2) return null;
+    const color = mode === "gas" ? "var(--eh-gas)" : "var(--eh-buy)";
+    const dec = mode === "gas" ? 1 : 2;
+    const f = 10 ** dec;
+    let lo = Math.floor(Math.min(...ok) * f) / f;
+    let hi = Math.ceil(Math.max(...ok) * f) / f;
+    if (hi - lo < 1 / f) { lo -= 1 / f; hi += 1 / f; }
+    const x = (i) => ((i + 0.5) / n) * 100;
+    const y = (v) => (1 - (v - lo) / (hi - lo)) * 100;
+    const runs = [];
+    let run = [];
+    vals.forEach((v, i) => {
+      if (Number.isFinite(v)) run.push(`${x(i).toFixed(2)},${y(v).toFixed(2)}`);
+      else if (run.length) { runs.push(run); run = []; }
+    });
+    if (run.length) runs.push(run);
+    const lines = runs.filter((r) => r.length > 1)
+      .map((r) => `<polyline points="${r.join(" ")}" vector-effect="non-scaling-stroke"/>`).join("");
+    let estimated = false;
+    const dots = vals.map((v, i) => {
+      if (!Number.isFinite(v)) return "";
+      const est = cur[i].t < LIVE_PRICES_SINCE;
+      estimated ||= est;
+      return `<i class="pdot ${est ? "est" : ""}" style="left:${x(i)}%;top:${y(v)}%"></i>`;
+    }).join("");
+    const label = mode === "gas" ? "Betaalde gasprijs per m³" : "Betaalde stroomprijs per kWh";
+    return {
+      color, label,
+      html: `<div class="pyax"><span class="hi">${euro(h, hi, dec)}</span><span class="lo">${euro(h, lo, dec)}</span></div>
+        <div class="pstrip" style="--pc:${color}" role="img" aria-label="${esc(label)}">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${lines}</svg>${dots}</div>`,
+      note: `${label}: maandgemiddelde.${estimated
+        ? " Open bolletjes: tot 27 november 2026 rekende het dashboard met tarieven die met de hand waren ingegeven (ongeveer 18 % te laag)."
+        : ""}`,
+    };
   }
 
   _select(i) {
