@@ -5,7 +5,7 @@ decluttering_templates:
     card:
       card:
         show_header_toggle: false
-        title: '[[name]] automations'
+        title: 'Automatiseringen: [[name]]'
         type: entities
       filter:
         include:
@@ -19,7 +19,7 @@ views:
   path: default_view
   sections:
   - cards:
-    - heading: People & Actions
+    - heading: Mensen & acties
       type: heading
     - cards:
       - cards:
@@ -44,7 +44,7 @@ views:
             name: Tanja
           hours_to_show: 24
           type: map
-        title: Map
+        title: Kaart
         type: custom:collapsable-cards
       type: vertical-stack
     - cards:
@@ -62,7 +62,7 @@ views:
     - cards:
       - color: auto
         icon: mdi:weather-sunset-up
-        name: Wake up
+        name: Opstaan
         styles:
           card:
           - font-size: 12px
@@ -79,8 +79,8 @@ views:
       - color: auto
         entity: input_select.sleep_mode
         icon: mdi:weather-night
-        name: '[[[ if (entity.state != "off") return "Sleep mode on"; else return  "Go
-          to sleep" ]]]'
+        name: '[[[ if (entity.state != "off") return "Slaapstand aan"; else return  "Gaan
+          slapen" ]]]'
         styles:
           card:
           - font-size: 12px
@@ -93,7 +93,7 @@ views:
         type: custom:button-card
       - color: auto
         icon: mdi:home-map-marker
-        name: Arrive Home
+        name: Thuiskomen
         styles:
           card:
           - font-size: 12px
@@ -106,7 +106,7 @@ views:
         type: custom:button-card
       - color: auto
         icon: mdi:home-export-outline
-        name: Leave Home
+        name: Vertrekken
         styles:
           card:
           - font-size: 12px
@@ -120,20 +120,20 @@ views:
       mode: horizontal
       type: custom:stack-in-card
   - cards:
-    - heading: Lights & Schedule
+    - heading: Verlichting & planning
       type: heading
     - entities:
       - entities:
         - entity: switch.shelly_kerstboom
           icon: mdi:string-lights
-          name: Christmas tree
+          name: Kerstboom
         - light.living_room_playing_corner_lights
         - light.living_room_dining_table_lights
         - light.living_room_middle_lights
         - switch.hue_plug
         - entity: script.cozy_lights_living_room
           icon_height: 20px
-          name: Cozy lights
+          name: Gezellig licht
           show_icon: false
           show_name: true
           tap_action:
@@ -141,7 +141,7 @@ views:
             service: script.cozy_lights_living_room
         - entity: script.white_lights_living_room
           icon_height: 20px
-          name: White lights
+          name: Wit licht
           show_icon: false
           show_name: true
           tap_action:
@@ -150,20 +150,20 @@ views:
         head:
           entity: light.living_room_lights
           hide_when_off: false
-          name: Living
+          name: Woonkamer
         type: custom:fold-entity-row
       - entity: light.upper_hall_lights
-        name: Hall
+        name: Hal
       - entity: light.bathroom_lights
         hide_when_off: false
-        name: Bathroom
+        name: Badkamer
       - entities:
         - light.bedroom_ceiling_lights
         - light.bedroom_bedside_tom
         head:
           entity: light.bedroom_lights
           hide_when_off: false
-          name: Bedroom
+          name: Slaapkamer
         name: Bed
         type: custom:fold-entity-row
       - entities:
@@ -171,7 +171,7 @@ views:
         head:
           entity: light.guest_bedroom_lights
           hide_when_off: false
-          name: Guest Bedroom
+          name: Logeerkamer
         name: Bed
         type: custom:fold-entity-row
       - entities:
@@ -180,7 +180,7 @@ views:
           head:
             entity: light.automatic_lights
             hide_when_off: false
-            name: Outside lights
+            name: Buitenverlichting
           type: custom:fold-entity-row
         - light.kitchen_lights
         - light.toilet
@@ -190,18 +190,18 @@ views:
               \ 'manual_control') or []) +\n    (state_attr('switch.adaptive_lighting_half_and_full',\
               \ 'manual_control') or []) +\n    (state_attr('switch.adaptive_lighting_half_and_dim',\
               \ 'manual_control') or [])\n) %} {% if manual_control %}\n  {{ manual_control\
-              \ | join(\", \") }}.\n{% else %}\n  Nothing is manually controlled.\n\
-              {% endif %}\n"
+              \ | join(\", \") }}.\n{% else %}\n  Niets wordt manueel bediend.\n{%\
+              \ endif %}\n"
             type: custom:template-entity-row
           - entity: script.reset_adaptive_lighting
           head:
-            label: Adaptive lighting
+            label: Adaptieve verlichting
             type: section
           type: custom:fold-entity-row
         head:
           entity: light.automatic_lights
           hide_when_off: false
-          name: Automatic
+          name: Automatisch
         type: custom:fold-entity-row
       show_header_toggle: false
       type: entities
@@ -215,7 +215,7 @@ views:
         fill_container: false
         hold_action:
           action: none
-        name: Sleep mode
+        name: Slaapstand
         secondary_info: none
         tap_action:
           action: none
@@ -227,7 +227,7 @@ views:
         hold_action:
           action: none
         layout: vertical
-        name: Alarm clock
+        name: Wekker
         tap_action:
           action: more-info
         type: custom:mushroom-entity-card
@@ -242,8 +242,8 @@ views:
       icon: mdi:trash-can-outline
       icon_color: ''
       layout: vertical
-      primary: '{% if is_state(entity, "Geen") %}No trash collection tomorrow! 🎉{%
-        else %}Take out the following trash: {{states(entity)}}{%endif%}'
+      primary: '{% if is_state(entity, "Geen") %}Morgen geen afvalophaling! 🎉{% else
+        %}Zet dit afval buiten: {{states(entity)}}{%endif%}'
       secondary: ''
       tap_action:
         action: none
@@ -264,7 +264,7 @@ views:
         - entity_id: sensor.limburg_net_papier
       type: custom:auto-entities
   - cards:
-    - heading: Climate & Energy
+    - heading: Klimaat & energie
       type: heading
     - cards:
       - collapsible_controls: false
@@ -328,7 +328,7 @@ views:
             value: 2000
           entities:
           - entity: sensor.p1_meter_active_power
-            name: Power
+            name: Stroom
           font_size: 75
           hours_to_show: 24
           line_width: 4
@@ -372,7 +372,7 @@ views:
             value: 5
           entities:
           - entity: sensor.daily_power_cost
-            name: Power €
+            name: Stroom €
           font_size: 75
           hours_to_show: 24
           line_width: 4
@@ -409,18 +409,18 @@ views:
       mode: vertical
       type: custom:stack-in-card
   - cards:
-    - heading: Vacuum & Utilities
+    - heading: Stofzuiger & toestellen
       type: heading
     - cards:
       - entities:
         - entity: vacuum.robot_vacuum
-          name: Vacuum cleaner
+          name: Stofzuiger
           primary:
             entity: binary_sensor.vacuum_day
-            name: Vacuum day
+            name: Stofzuigdag
           secondary:
             attribute: battery_level
-            name: Battery
+            name: Batterij
             unit: '%'
           type: custom:multiple-entity-row
         - entity: input_boolean.cleaned_today
@@ -447,7 +447,7 @@ views:
               id: '1'
               label:
                 offset_y: 35
-                text: Hall
+                text: Hal
                 x: 17750
                 y: 31500
               outline:
@@ -466,7 +466,7 @@ views:
               id: '16'
               label:
                 offset_y: 35
-                text: Storage
+                text: Berging
                 x: 23975
                 y: 35000
               outline:
@@ -485,7 +485,7 @@ views:
               id: '17'
               label:
                 offset_y: 35
-                text: Living room
+                text: Woonkamer
                 x: 21500
                 y: 28025
               outline:
@@ -510,7 +510,7 @@ views:
               id: '18'
               label:
                 offset_y: 35
-                text: Kitchen
+                text: Keuken
                 x: 24025
                 y: 32525
               outline:
@@ -543,7 +543,7 @@ views:
         style: "ha-card {\n  background: transparent;\n  padding-left: 8px;\n  border-radius:\
           \ 0;\n}\nbutton.card-content:focus {\n  background: transparent !important;\n\
           }\n"
-        title: Vacuum map
+        title: Kaart stofzuiger
         type: custom:collapsable-cards
       - cards:
         - entity: vacuum.robot_vacuum
@@ -554,7 +554,7 @@ views:
         style: "ha-card {\n  background: transparent;\n  padding-left: 8px;\n  border-radius:\
           \ 0;\n}\nbutton.card-content:focus {\n  background: transparent !important;\n\
           }\n"
-        title: Vacuum maintenance
+        title: Onderhoud stofzuiger
         type: custom:collapsable-cards
       mode: vertical
       type: custom:stack-in-card
@@ -563,132 +563,139 @@ views:
         - icon: mdi:currency-eur
           name: '{% set kwh = states("sensor.washing_machine_today_s_consumption")
             | float(default=0) %} {% set cost_today = states(''sensor.electricity_price_peak'')|float(default=0)
-            * kwh %} Today used {{ kwh }} kWh and cost €{{ cost_today | round(2) }}.
+            * kwh %} Vandaag {{ kwh | round(2) | replace(''.'', '','') }} kWh verbruikt,
+            kost € {{ ''%.2f'' | format(cost_today) | replace(''.'', '','') }}.
 
             '
           type: custom:template-entity-row
         head:
           entity: binary_sensor.washing_machine
-          name: Washing machine
+          name: Wasmachine
           secondary: "{% set on_for = as_timestamp(now()) - as_timestamp(states(\"\
             input_datetime.washing_machine_on\")) %} {% set off_for = as_timestamp(now())\
             \ - as_timestamp(states(\"input_datetime.washing_machine_off\")) %} {%\
-            \ if states(\"binary_sensor.washing_machine\") == \"on\" %}\n  Has been\
-            \ on for {{ (on_for / 60)|round(0) }} minutes.\n{% else %}\n  Has been\
-            \ off for {{ (off_for / 3600)|round(1, default=0) }} hours.\n{% endif\
-            \ %}\n"
+            \ if states(\"binary_sensor.washing_machine\") == \"on\" %}\n  Staat al\
+            \ {{ (on_for / 60)|round(0)|int }} minuten aan.\n{% else %}\n  Staat al\
+            \ {{ (off_for / 3600)|round(1, default=0)|replace('.', ',') }} uur uit.\n\
+            {% endif %}\n"
           state: "{% if is_state(\"binary_sensor.washing_machine\", \"on\") %}\n \
-            \ {{ states(\"sensor.washing_machine_energy\")|float(3) }} KWh\n{% else\
-            \ %}\n  Off\n{% endif %}\n"
+            \ {{ states(\"sensor.washing_machine_energy\")|float(3) }} kWh\n{% else\
+            \ %}\n  Uit\n{% endif %}\n"
           type: custom:template-entity-row
         type: custom:fold-entity-row
       - entities:
         - icon: mdi:currency-eur
           name: '{% set kwh = states("sensor.espresso_machine_today_s_consumption")
             | float(default=0) %} {% set cost_today = states(''sensor.electricity_price_peak'')|float(default=0)
-            * kwh %} Today used {{ kwh }} kWh and cost €{{ cost_today | round(2) }}.
+            * kwh %} Vandaag {{ kwh | round(2) | replace(''.'', '','') }} kWh verbruikt,
+            kost € {{ ''%.2f'' | format(cost_today) | replace(''.'', '','') }}.
 
             '
           type: custom:template-entity-row
         head:
           entity: binary_sensor.espresso_machine
-          name: Espresso machine
+          name: Espressomachine
           secondary: "{% set on_for = as_timestamp(now()) - as_timestamp(states(\"\
             input_datetime.espresso_machine_on\")) %} {% set off_for = as_timestamp(now())\
             \ - as_timestamp(states(\"input_datetime.espresso_machine_off\")) %} {%\
-            \ if states(\"binary_sensor.espresso_machine\") == \"on\" %}\n  Has been\
-            \ on for {{ (on_for / 60)|round(0) }} minutes.\n{% else %}\n  Has been\
-            \ off for {{ (off_for / 3600)|round(1, default=0) }} hours.\n{% endif\
-            \ %}\n"
+            \ if states(\"binary_sensor.espresso_machine\") == \"on\" %}\n  Staat\
+            \ al {{ (on_for / 60)|round(0)|int }} minuten aan.\n{% else %}\n  Staat\
+            \ al {{ (off_for / 3600)|round(1, default=0)|replace('.', ',') }} uur\
+            \ uit.\n{% endif %}\n"
           state: "{% if is_state(\"binary_sensor.espresso_machine\", \"on\") %}\n\
             \  {{ states(\"sensor.espresso_machine_power\") }} Watt\n{% else %}\n\
-            \  Off\n{% endif %}\n"
+            \  Uit\n{% endif %}\n"
           type: custom:template-entity-row
         type: custom:fold-entity-row
       - entities:
         - icon: mdi:trending-up
-          name: 'Today''s usage statistics '
+          name: Verbruik vandaag
           type: custom:template-entity-row
-        - name: '{{ states("sensor.daily_power")|float(default=0)|round(2) }} kWh
-            power → €{{ states("sensor.daily_power_cost")|float(default=0)|round(2)
-            }}. '
+        - name: '{{ states("sensor.daily_power")|float(default=0)|round(2)|replace(''.'',
+            '','') }} kWh stroom → € {{ states("sensor.daily_power_cost")|float(default=0)|round(2)|replace(''.'',
+            '','') }}. '
           type: custom:template-entity-row
-        - name: '{{ states("sensor.daily_gas")|float(default=0)|round(2) }} m³ gas
-            → €{{ states("sensor.daily_gas_cost")|float(default=0)|round(2) }}. '
+        - name: '{{ states("sensor.daily_gas")|float(default=0)|round(2)|replace(''.'',
+            '','') }} m³ gas → € {{ states("sensor.daily_gas_cost")|float(default=0)|round(2)|replace(''.'',
+            '','') }}. '
           type: custom:template-entity-row
-        - name: '€{{ states("sensor.daily_energy_fixed_cost")|float(default=0)|round(2)
-            }} (fixed) + €{{ (states("sensor.daily_gas_cost")|float(default=0) + states("sensor.daily_power_cost")|float(default=0))|round(2)}}
-            = €{{ (states("sensor.daily_gas_cost")|float(default=0) + states("sensor.daily_power_cost")|float(default=0)
-            + states("sensor.daily_energy_fixed_cost")|float(default=0))|round(2)
-            }}. '
-          type: custom:template-entity-row
-        - type: divider
-        - icon: mdi:trending-up
-          name: '{{ as_timestamp(now()) | timestamp_custom("%B") }}''s usage statistics '
-          type: custom:template-entity-row
-        - name: '{{ states("sensor.monthly_power")|float(default=0)|round(2) }} kWh
-            power → €{{ states("sensor.monthly_power_cost")|float(default=0)|round(2)
-            }}. '
-          type: custom:template-entity-row
-        - name: '{{ states("sensor.monthly_gas")|float(default=0)|round(2) }} m³ gas
-            → €{{ states("sensor.monthly_gas_cost")|float(default=0)|round(2) }}. '
-          type: custom:template-entity-row
-        - name: '€{{ states("sensor.monthly_energy_fixed_cost")|float(default=0)|round(2)
-            }} (fixed) + €{{ (states("sensor.monthly_gas_cost")|float(default=0) +
-            states("sensor.monthly_power_cost")|float(default=0))|round(2)}} = €{{
-            (states("sensor.monthly_gas_cost")|float(default=0) + states("sensor.monthly_power_cost")|float(default=0)
-            + states("sensor.monthly_energy_fixed_cost")|float(default=0))|round(2)
-            }}. '
+        - name: '€ {{ states("sensor.daily_energy_fixed_cost")|float(default=0)|round(2)|replace(''.'',
+            '','') }} (vast) + € {{ (states("sensor.daily_gas_cost")|float(default=0)
+            + states("sensor.daily_power_cost")|float(default=0))|round(2)|replace(''.'',
+            '','')}} = € {{ (states("sensor.daily_gas_cost")|float(default=0) + states("sensor.daily_power_cost")|float(default=0)
+            + states("sensor.daily_energy_fixed_cost")|float(default=0))|round(2)|replace(''.'',
+            '','') }}. '
           type: custom:template-entity-row
         - type: divider
         - icon: mdi:trending-up
-          name: 'Last month''s usage statistics '
+          name: Verbruik {{ ['januari', 'februari', 'maart', 'april', 'mei', 'juni',
+            'juli', 'augustus', 'september', 'oktober', 'november', 'december'][now().month
+            - 1] }}
           type: custom:template-entity-row
-        - name: '{{ states("sensor.monthly_power_last_period")|float(default=0)|round(2)
-            }} kWh power → €{{ states("sensor.monthly_power_cost_last_period")|float(default=0)|round(2)
-            }}. '
+        - name: '{{ states("sensor.monthly_power")|float(default=0)|round(2)|replace(''.'',
+            '','') }} kWh stroom → € {{ states("sensor.monthly_power_cost")|float(default=0)|round(2)|replace(''.'',
+            '','') }}. '
           type: custom:template-entity-row
-        - name: '{{ state_attr("sensor.monthly_gas", "last_period")|float(default=0)|round(2)
-            }} m³ gas → €{{ states("sensor.monthly_gas_cost_last_period")|float(default=0)|round(2)
-            }}. '
+        - name: '{{ states("sensor.monthly_gas")|float(default=0)|round(2)|replace(''.'',
+            '','') }} m³ gas → € {{ states("sensor.monthly_gas_cost")|float(default=0)|round(2)|replace(''.'',
+            '','') }}. '
           type: custom:template-entity-row
-        - name: '€{{ states("sensor.monthly_energy_fixed_cost_last_period")|float(default=0)|round(2)
-            }} (fixed) + €{{ (states("sensor.monthly_gas_cost_last_period")|float(default=0)
-            + states("sensor.monthly_power_cost_last_period")|float(default=0))|round(2)}}
-            = €{{ (states("sensor.monthly_gas_cost_last_period")|float(default=0)
-            + states("sensor.monthly_power_cost_last_period")|float(default=0) + states("sensor.monthly_energy_fixed_cost_last_period")|float(default=0))|round(2)
-            }}. '
+        - name: '€ {{ states("sensor.monthly_energy_fixed_cost")|float(default=0)|round(2)|replace(''.'',
+            '','') }} (vast) + € {{ (states("sensor.monthly_gas_cost")|float(default=0)
+            + states("sensor.monthly_power_cost")|float(default=0))|round(2)|replace(''.'',
+            '','')}} = € {{ (states("sensor.monthly_gas_cost")|float(default=0) +
+            states("sensor.monthly_power_cost")|float(default=0) + states("sensor.monthly_energy_fixed_cost")|float(default=0))|round(2)|replace(''.'',
+            '','') }}. '
+          type: custom:template-entity-row
+        - type: divider
+        - icon: mdi:trending-up
+          name: Verbruik vorige maand
+          type: custom:template-entity-row
+        - name: '{{ states("sensor.monthly_power_last_period")|float(default=0)|round(2)|replace(''.'',
+            '','') }} kWh stroom → € {{ states("sensor.monthly_power_cost_last_period")|float(default=0)|round(2)|replace(''.'',
+            '','') }}. '
+          type: custom:template-entity-row
+        - name: '{{ state_attr("sensor.monthly_gas", "last_period")|float(default=0)|round(2)|replace(''.'',
+            '','') }} m³ gas → € {{ states("sensor.monthly_gas_cost_last_period")|float(default=0)|round(2)|replace(''.'',
+            '','') }}. '
+          type: custom:template-entity-row
+        - name: '€ {{ states("sensor.monthly_energy_fixed_cost_last_period")|float(default=0)|round(2)|replace(''.'',
+            '','') }} (vast) + € {{ (states("sensor.monthly_gas_cost_last_period")|float(default=0)
+            + states("sensor.monthly_power_cost_last_period")|float(default=0))|round(2)|replace(''.'',
+            '','')}} = € {{ (states("sensor.monthly_gas_cost_last_period")|float(default=0)
+            + states("sensor.monthly_power_cost_last_period")|float(default=0) + states("sensor.monthly_energy_fixed_cost_last_period")|float(default=0))|round(2)|replace(''.'',
+            '','') }}. '
           type: custom:template-entity-row
         head:
           entity: sensor.daily_gas
-          name: Energy usage
-          secondary: 'Today {{ states("sensor.daily_power")|float(default=0)|round(2)
-            }} kWh and {{ states("sensor.daily_gas")|float(default=0)|round(2) }}
-            m³ gas. '
-          state: '€{{ (states("sensor.daily_gas_cost")|float(default=0) + states("sensor.daily_power_cost")|float(default=0)
-            + states("sensor.daily_energy_fixed_cost")|float(default=0))|round(2)
-            }} '
+          name: Energieverbruik
+          secondary: 'Vandaag {{ states("sensor.daily_power")|float(default=0)|round(2)|replace(''.'',
+            '','') }} kWh en {{ states("sensor.daily_gas")|float(default=0)|round(2)|replace(''.'',
+            '','') }} m³ gas. '
+          state: '€ {{ (states("sensor.daily_gas_cost")|float(default=0) + states("sensor.daily_power_cost")|float(default=0)
+            + states("sensor.daily_energy_fixed_cost")|float(default=0))|round(2)|replace(''.'',
+            '','') }} '
           type: custom:template-entity-row
         type: custom:fold-entity-row
       show_header_toggle: false
-      title: Utilities
+      title: Huishoudtoestellen
       type: entities
-  title: Home
+  title: Thuis
   type: sections
 - icon: mdi:home-assistant
   max_columns: 4
   path: system
   sections:
   - cards:
-    - heading: System
+    - heading: Systeem
       type: heading
     - entities:
       - entity: sensor.current_version
         icon: mdi:home-assistant
-        name: Hassio Installed Version
+        name: Geïnstalleerde versie
       - entity: sensor.home_assistant_versions
         icon: mdi:home-assistant
-        name: Hassio Current Version
+        name: Nieuwste versie
       - type: divider
       - entity: sensor.last_boot
         icon: mdi:calendar
@@ -714,7 +721,7 @@ views:
       - entity: sensor.memory_use_percent
         max: 100
         min: 0
-        name: Memory
+        name: Geheugen
         severity:
           green: 0
           red: 85
@@ -723,7 +730,7 @@ views:
       - entity: sensor.disk_use_percent
         max: 100
         min: 0
-        name: Disk
+        name: Schijf
         severity:
           green: 0
           red: 85
@@ -731,7 +738,7 @@ views:
         type: gauge
       type: horizontal-stack
   - cards:
-    - heading: Network
+    - heading: Netwerk
       type: heading
     - cards:
       - cards:
@@ -805,12 +812,12 @@ views:
       mode: vertical
       type: custom:stack-in-card
   - cards:
-    - heading: Actions
+    - heading: Acties
       type: heading
     - cards:
       - entity: zone.home
         icon: mdi:refresh
-        name: Reload Themes
+        name: Thema's herladen
         show_state: false
         styles:
           card:
@@ -821,7 +828,7 @@ views:
         type: custom:button-card
       - entity: zone.home
         icon: mdi:restart
-        name: Restart Home Assistant
+        name: Home Assistant herstarten
         show_state: false
         styles:
           card:
@@ -829,12 +836,12 @@ views:
         tap_action:
           action: call-service
           confirmation:
-            text: Are you sure you want to restart Home Assistant?
+            text: Weet je zeker dat je Home Assistant wilt herstarten?
           service: homeassistant.restart
         type: custom:button-card
       - entity: zone.home
         icon: mdi:server
-        name: Reboot Server
+        name: Server herstarten
         show_state: false
         styles:
           card:
@@ -842,18 +849,18 @@ views:
         tap_action:
           action: call-service
           confirmation:
-            text: Are you sure you want to reboot the server?
+            text: Weet je zeker dat je de server wilt herstarten?
           service: hassio.host_reboot
         type: custom:button-card
       mode: vertical
       type: custom:stack-in-card
-  title: System Information
+  title: Systeeminformatie
   type: sections
 - badges: []
   cards:
   - card:
       show_header_toggle: false
-      title: Uncategorized automations
+      title: Automatiseringen zonder categorie
       type: entities
     filter:
       exclude:
@@ -896,27 +903,27 @@ views:
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Alarm clock
+    - name: Wekker
     - slug: alarm_clock
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Plant
+    - name: Planten
     - slug: plant_
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Climate
+    - name: Klimaat
     - slug: climate
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Leaving
+    - name: Vertrekken
     - slug: leaving
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Light
+    - name: Verlichting
     - slug: light
   - template: automation_template
     type: custom:decluttering-card
@@ -926,37 +933,37 @@ views:
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Night mode
+    - name: Nachtmodus
     - slug: night_mode_
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Security
+    - name: Beveiliging
     - slug: security
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: System
+    - name: Systeem
     - slug: system_
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Utilities
+    - name: Huishoudtoestellen
     - slug: utilities_
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Vacation mode
+    - name: Vakantiemodus
     - slug: vacation_mode
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Vacuum
+    - name: Stofzuiger
     - slug: vacuum
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Work
+    - name: Werk
     - slug: work
   - template: automation_template
     type: custom:decluttering-card
@@ -966,57 +973,57 @@ views:
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Adaptive Lighting
+    - name: Adaptieve verlichting
     - slug: adaptive_lighting_
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Curtains
+    - name: Gordijnen
     - slug: curtains_
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Doorbell
+    - name: Deurbel
     - slug: doorbell_
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Security
+    - name: Beveiliging
     - slug: security_
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Music
+    - name: Muziek
     - slug: music_
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Arriving
+    - name: Thuiskomen
     - slug: arriving
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Control Switches
+    - name: Bedieningsschakelaars
     - slug: control_switches_
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Energy
+    - name: Energie
     - slug: energy
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Medication
+    - name: Medicatie
     - slug: medication
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Candy
+    - name: Snoep
     - slug: candy
   - template: automation_template
     type: custom:decluttering-card
     variables:
-    - name: Electric vehicle
+    - name: Elektrische auto
     - slug: electric_vehicle
   - template: automation_template
     type: custom:decluttering-card
@@ -1028,5 +1035,5 @@ views:
     max_cols: 7
   path: automations
   theme: Metro Blue
-  title: Automations
+  title: Automatiseringen
   type: custom:masonry-layout
