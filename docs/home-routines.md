@@ -34,7 +34,7 @@ Zigbee2MQTT, then hold the sensor's button about 5 s until the LED blinks. The o
 
 Since 2026-11-30 Zigbee2MQTT availability is enabled for these three devices only (`availability: true` per device;
 global availability stays off). A dead sensor now goes `unavailable` instead of replaying its 2025 values, and the
-floor plan card lists it under "Replace batteries" as Offline.
+floor plan card lists it under "Batterijen vervangen" as Offline.
 
 ## Energy: weekly house report
 

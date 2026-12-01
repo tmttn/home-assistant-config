@@ -2,20 +2,21 @@
 
 `dashboard-floorplan` ("Grondplan" in the sidebar) is one `custom:floorplan-panel-card`
 (`www/floorplan-panel/floorplan-panel.js`, loaded through `www/panel-loader/panel-loader.js`), in the
-same style as the house, car and energy panels.
+same style as the house, car and energy panels. Its text is Dutch with nl-BE number and date formats; floor
+names, room labels and the compass come from the plan resource (below) and are Dutch there too.
 
 ## What the card shows
 
 | Part | Behaviour |
 | --- | --- |
-| Floor tabs | Basement, ground floor, first floor; each tab has a thumbnail with its lit rooms, "N lit" and the average temperature |
-| Home mode | Lights and climate in one view (until 1.5.0 these were two modes; `mode: lights`/`climate` and `?mode=lights`/`climate` still map to it). Rooms are tinted from cold blue (14°) to warm coral (25°); rooms with their light group or a light zone on glow amber on top. Each room shows its name, status icons and temperature, plus "heating to X" or "thermostat offline" when relevant |
+| Floor tabs | Basement, ground floor, first floor; each tab has a thumbnail with its lit rooms, "N verlicht" and the average temperature |
+| Home mode | Lights and climate in one view (until 1.5.0 these were two modes; `mode: lights`/`climate` and `?mode=lights`/`climate` still map to it). Rooms are tinted from cold blue (14°) to warm coral (25°); rooms with their light group or a light zone on glow amber on top. Each room shows its name, status icons and temperature, plus "verwarmt naar X" or "thermostaat offline" when relevant |
 | Status icons | A centred row right under the room name: open door (pulsing), low battery, lights on, activity, heating, playing media, running devices (vacuum, espresso, washing machine). As many as fit the room's width |
 | Doors | Front, living room and storage door contacts are drawn on their opening: green when closed, red when open, dashed when unavailable or offline. Each floor's overview lists its doors with their state |
-| Batteries | Every battery sensor is placed in the room matching its area (no list to maintain). At or below `battery_threshold` (20 %) the room gets an amber badge and the overview lists it under "Replace batteries"; area `outside` shows on the ground floor. `BATTERY_EXCLUDE` skips the car |
-| Offline sensors | A battery counts as "Offline" (to replace) when its sensor is `unavailable` (Zigbee2MQTT with availability on) or its device's `*_info` sensor reports `commStatus: error` (Ring via ring-mqtt, since 1.7.0: the Ring cloud keeps serving a dead sensor's last level and door state). Such a door is drawn dashed, listed as "Offline · N d ago" and raises no open-door alert |
+| Batteries | Every battery sensor is placed in the room matching its area (no list to maintain). At or below `battery_threshold` (20 %) the room gets an amber badge and the overview lists it under "Batterijen vervangen"; area `outside` shows on the ground floor. `BATTERY_EXCLUDE` skips the car |
+| Offline sensors | A battery counts as "Offline" (to replace) when its sensor is `unavailable` (Zigbee2MQTT with availability on) or its device's `*_info` sensor reports `commStatus: error` (Ring via ring-mqtt, since 1.7.0: the Ring cloud keeps serving a dead sensor's last level and door state). Such a door is drawn dashed, listed as "Offline · N dagen geleden" and raises no open-door alert |
 | Outside | Terrace, porch and garden lamps sit around the house and toggle on tap |
-| Side panel | Floor overview (rooms with a light toggle, "All off", open doors, outside lamps) or, after tapping a room, its heating (−/+ target), light group, zones, scenes, activity, doors, media and devices |
+| Side panel | Floor overview (rooms with a light toggle, "Alles uit", open doors, outside lamps) or, after tapping a room, its heating (−/+ target), light group, zones, scenes, activity, doors, media and devices |
 
 Long-press a room for the more-info of its light group (or thermostat).
 
@@ -23,7 +24,7 @@ Long-press a room for the more-info of its light group (or thermostat).
 
 The geometry is **not** in this repo, because the repo is public. It is an inline dashboard resource (a small
 module that sets `window.floorplanPlans.home` and fires `floorplan-plan`), stored in `.storage/lovelace_resources`
-and therefore only served to signed-in users and included in HA backups. The card shows "Floor plan data not found"
+and therefore only served to signed-in users and included in HA backups. The card shows "Grondplan … niet gevonden"
 when that resource is missing. A source copy is kept next to the digitised building plan, outside the repo.
 
 The plan uses the building plan's own coordinates (cm, origin at the back-left outer corner, y growing towards the
@@ -70,5 +71,5 @@ and battery, alerts (water tank empty), suction, mop/water tank, the last run an
   run so the path stays inside the rooms. A floor without `vacmap` falls back to drawing the robot on its dock room.
 
 A link can open the card in a given mode and floor: `/dashboard-floorplan/plan?mode=vacuum&floor=gv`. The mobile
-panel's "Clean a room" button uses this. A separate `dashboard-vacuum` ("Stofzuiger", the card locked to
+panel's "Kamer stofzuigen" button uses this. A separate `dashboard-vacuum` ("Stofzuiger", the card locked to
 `modes: [vacuum]`) existed until 2026-11-30 and was removed as redundant.

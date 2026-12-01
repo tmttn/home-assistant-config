@@ -144,15 +144,15 @@ its wheel, cable and charge-port calibration on that substring. To rebuild it, t
 channel as shading).
 
 Next to it (three columns) is `custom:car-panel-card` (`www/car-panel/car-panel.js`, no dependencies, same look as
-the house-panel cards on Overview):
+the house-panel cards on Overview). Its text is Dutch with nl-BE number and date formats, like every panel card:
 
 - **Battery**: big % and range, a bar with marks at the minimum, the morning target (with its time) and
   the charge limit; the fill takes the session colour (sun / grid / boost) and moves while charging.
-- **Session**: Idle / Solar / Grid / Boost, a headline and one sentence on *why*, built from the same rules
+- **Session**: Rust / Zon / Net / Boost, a headline and one sentence on *why*, built from the same rules
   as the automations (below minimum, deadline start, poor forecast, waiting for 500 W surplus, boost paused
-  on the peak, ...), plus amps, kW, "full at" and energy added.
-- **Controls**: Smart charging, Charge full now (boost), the car's charge switch (only when plugged in at
-  home) and Preheat. Tap toggles, long-press opens more-info.
+  on the peak, ...), plus amps, kW, "vol om" (full at) and energy added.
+- **Controls**: Slim laden (smart charging), Nu vol laden (boost), the car's charge switch (only when plugged in at
+  home) and Voorverwarmen (preheat). Tap toggles, long-press opens more-info.
 - **Power**: solar, grid import/export and car, import against the month peak with the cap (peak − 300 W),
   charge current against the peak-safe amps and the charger max, and the 2-min surplus with the start/stop
   thresholds.

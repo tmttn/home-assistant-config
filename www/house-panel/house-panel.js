@@ -5,6 +5,8 @@
  *   custom:house-actions-card  home actions, sleep mode, heating schemes, mode toggles
  *   custom:house-status-card   quiet label/value rows (security, energy, devices, schedule)
  *
+ * Text is Dutch with nl-BE number and date formats, whatever language HA itself uses.
+ *
  * No dependencies. Colours follow the active HA theme; one accent ("lamplight")
  * marks lights that are on.
  *
@@ -14,7 +16,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 
 const STYLE = `
   :host {
@@ -81,13 +83,80 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
 const isOn = (st) => !!st && ["on", "open", "unlocked", "heat", "home"].includes(st.state);
 const bad = (st) => !st || ["unavailable", "unknown"].includes(st.state);
 
+/* ---------- Dutch ---------- */
+
+/* the cards speak Dutch with Belgian number and date formats, whatever language Home Assistant itself uses */
+const LOCALE = "nl-BE";
+function lang() { return LOCALE; }
+
+const cap = (s) => String(s ?? "").replace(/^./, (c) => c.toUpperCase());
+
+/* Home Assistant's state words in Dutch; HA's own formatter would answer in its UI language (en) */
+const STATES = {
+  on: "aan", off: "uit", home: "thuis", not_home: "weg",
+  open: "open", closed: "dicht", opening: "gaat open", closing: "gaat dicht", stopped: "gestopt",
+  locked: "op slot", unlocked: "niet op slot", locking: "gaat op slot", unlocking: "gaat van slot", jammed: "geblokkeerd",
+  playing: "speelt", paused: "gepauzeerd", idle: "inactief", standby: "stand-by", buffering: "laadt",
+  cleaning: "stofzuigt", docked: "in het dock", returning: "keert terug", error: "fout",
+  heat: "verwarmen", cool: "koelen", heat_cool: "auto", auto: "auto",
+};
+const ALARM_STATES = {
+  disarmed: "uitgeschakeld", armed_home: "aan (thuis)", armed_away: "aan (weg)", armed_night: "aan (nacht)",
+  armed_vacation: "aan (vakantie)", arming: "schakelt in", pending: "wacht op code", triggered: "alarm!",
+};
+/* binary sensors by device class: [on, off] */
+const BINARY = {
+  door: ["open", "dicht"], window: ["open", "dicht"], opening: ["open", "dicht"], garage_door: ["open", "dicht"],
+  motion: ["beweging", "geen beweging"], occupancy: ["bezet", "vrij"], presence: ["thuis", "weg"],
+  problem: ["probleem", "ok"], battery: ["laag", "normaal"], plug: ["ingeplugd", "uitgetrokken"],
+  running: ["draait", "staat stil"], connectivity: ["verbonden", "niet verbonden"], moisture: ["nat", "droog"],
+  lock: ["niet op slot", "op slot"],
+};
+/* the Roborock's own status text (xiaomi_miio `status` attribute) */
+const VAC_STATUS = {
+  Starting: "start", "Charger disconnected": "laadstation los", Idle: "inactief", "Remote control active": "afstandsbediening",
+  Cleaning: "stofzuigt", "Returning home": "keert terug", "Manual mode": "manueel", Charging: "laadt",
+  "Charging problem": "laadprobleem", Paused: "gepauzeerd", "Spot cleaning": "plek poetsen", Error: "fout",
+  "Shutting down": "schakelt uit", Updating: "update", Docking: "naar het dock", "Going to target": "naar doel",
+  "Zoned cleaning": "zone poetsen", "Segment cleaning": "kamer poetsen", "Charging complete": "opgeladen",
+  "Device offline": "offline",
+};
+
 function fmtNumber(hass, value, decimals) {
   const n = Number(value);
   if (!Number.isFinite(n)) return "—";
-  const lang = hass?.locale?.language || hass?.language || "en";
-  return new Intl.NumberFormat(lang, {
+  return new Intl.NumberFormat(lang(hass), {
     minimumFractionDigits: decimals ?? 0, maximumFractionDigits: decimals ?? 0,
   }).format(n);
+}
+
+/* an entity state in Dutch: numbers in nl-BE with their unit, known words translated, else HA's own text */
+function stateText(hass, st) {
+  if (!st) return "—";
+  const s = st.state;
+  if (s === "unavailable") return "Niet beschikbaar";
+  if (s === "unknown") return "Onbekend";
+  const domain = st.entity_id.split(".")[0];
+  const a = st.attributes;
+  if (domain === "binary_sensor") {
+    const pair = BINARY[a.device_class];
+    return cap(pair ? pair[s === "on" ? 0 : 1] : STATES[s] || s);
+  }
+  if (domain === "alarm_control_panel" && ALARM_STATES[s]) return cap(ALARM_STATES[s]);
+  if (a.device_class === "timestamp") {
+    const t = new Date(s);
+    if (Number.isFinite(t.getTime())) {
+      return new Intl.DateTimeFormat(lang(hass), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(t);
+    }
+  }
+  if (s !== "" && Number.isFinite(Number(s)) && !["input_select", "select"].includes(domain)) {
+    const prec = hass.entities?.[st.entity_id]?.display_precision;
+    const decimals = Number.isInteger(prec) ? prec : Math.min((s.split(".")[1] || "").length, 2);
+    const unit = a.unit_of_measurement || "";
+    return `${fmtNumber(hass, s, decimals)}${unit ? (unit === "%" ? "" : " ") + unit : ""}`;
+  }
+  if (STATES[s]) return cap(STATES[s]);
+  return hass.formatEntityState ? hass.formatEntityState(st) : s;
 }
 
 function fmtState(hass, entityId, opts = {}) {
@@ -99,10 +168,9 @@ function fmtState(hass, entityId, opts = {}) {
     const unit = opts.unit ?? (opts.attribute ? "" : st.attributes.unit_of_measurement || "");
     return `${fmtNumber(hass, raw, opts.decimals)}${unit ? (unit === "%" ? "" : " ") + unit : ""}`;
   }
-  if (!opts.attribute && hass.formatEntityState) return hass.formatEntityState(st);
-  if (opts.attribute && hass.formatEntityAttributeValue) {
-    return hass.formatEntityAttributeValue(st, opts.attribute);
-  }
+  if (!opts.attribute) return stateText(hass, st);
+  if (opts.attribute === "status" && VAC_STATUS[raw]) return cap(VAC_STATUS[raw]);
+  if (hass.formatEntityAttributeValue) return hass.formatEntityAttributeValue(st, opts.attribute);
   return String(raw);
 }
 
@@ -110,8 +178,7 @@ function relTime(hass, iso) {
   const then = new Date(iso).getTime();
   if (!Number.isFinite(then)) return "";
   const secs = Math.round((then - Date.now()) / 1000);
-  const lang = hass?.locale?.language || "en";
-  const rtf = new Intl.RelativeTimeFormat(lang, { numeric: "auto" });
+  const rtf = new Intl.RelativeTimeFormat(lang(hass), { numeric: "auto" });
   const abs = Math.abs(secs);
   if (abs < 60) return rtf.format(secs, "second");
   if (abs < 3600) return rtf.format(Math.round(secs / 60), "minute");
@@ -123,10 +190,9 @@ function dayLabel(date, hass) {
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const d = new Date(date); d.setHours(0, 0, 0, 0);
   const diff = Math.round((d - today) / 86400000);
-  if (diff === 0) return "Today";
-  if (diff === 1) return "Tomorrow";
-  const lang = hass?.locale?.language || "en";
-  return new Intl.DateTimeFormat(lang, { weekday: "short", day: "numeric", month: "short" }).format(date);
+  if (diff === 0) return "Vandaag";
+  if (diff === 1) return "Morgen";
+  return new Intl.DateTimeFormat(lang(hass), { weekday: "short", day: "numeric", month: "short" }).format(date);
 }
 
 /* Base: watched-entity diffing, actions, long-press. */
@@ -297,7 +363,7 @@ class HouseRoomsCard extends HousePanelBase {
 
     // only exceptions get words: an open door, a configured note
     const notes = [];
-    if (doors.length) notes.push(`<span class="note alert">${doors.length > 1 ? "Doors" : "Door"} open</span>`);
+    if (doors.length) notes.push(`<span class="note alert">${doors.length > 1 ? "Deuren" : "Deur"} open</span>`);
     (r.notes || []).forEach((n) => { if (isOn(h.states[n.entity])) notes.push(`<span class="note">${esc(n.text)}</span>`); });
 
     // the name toggles the room: its light group, or all its light zones
@@ -306,10 +372,10 @@ class HouseRoomsCard extends HousePanelBase {
     let head;
     if (r.lights) {
       head = `<button class="head" data-act="toggle" data-entity="${esc(r.lights)}" data-hold="${esc(r.lights)}"
-        aria-pressed="${lit}" aria-label="${esc(r.name)} lights">${inner}</button>`;
+        aria-pressed="${lit}" aria-label="Verlichting ${esc(r.name)}">${inner}</button>`;
     } else if (lightZones.length) {
       head = `<button class="head" data-act="all" data-entities="${esc(lightZones.map((z) => z.entity).join(","))}"
-        aria-pressed="${lit}" aria-label="${esc(r.name)} lights">${inner}</button>`;
+        aria-pressed="${lit}" aria-label="Verlichting ${esc(r.name)}">${inner}</button>`;
     } else {
       head = `<div class="head">${inner}</div>`;
     }
@@ -323,8 +389,8 @@ class HouseRoomsCard extends HousePanelBase {
       const heating = cl.state === "heat" && Number.isFinite(goal) && goal - cur >= 0.3;
       const goalTxt = Number.isFinite(goal) ? fmtNumber(h, goal, goal % 1 ? 1 : 0) : "";
       temp = `<button class="temp num ${heating ? "heat" : ""}" data-act="more-info" data-entity="${esc(r.climate)}"
-          title="${heating ? `Heating to ${goalTxt}°` : esc(r.name)}"
-          aria-label="${esc(r.name)} ${heating ? `heating to ${goalTxt}°` : "thermostat"}">${
+          title="${heating ? `Verwarmt naar ${goalTxt}°` : esc(r.name)}"
+          aria-label="${heating ? `${esc(r.name)} verwarmt naar ${goalTxt}°` : `Thermostaat ${esc(r.name)}`}">${
             Number.isFinite(cur) ? fmtNumber(h, cur, 1) : "—"}°</button>`;
     } else if (r.temperature) {
       const st = h.states[r.temperature.entity];
@@ -342,7 +408,7 @@ class HouseRoomsCard extends HousePanelBase {
     });
     const scenes = (r.scenes || []).map((s) => `<button class="zone scene" data-act="run"
         data-service="script.turn_on" data-data='${esc(JSON.stringify({ entity_id: s.script }))}'
-        title="${esc(s.name)} scene">${esc(s.name)}</button>`);
+        title="Sfeer ${esc(s.name)}">${esc(s.name)}</button>`);
     const row = words.length || scenes.length
       ? `<div class="zones">${words.join("")}${words.length && scenes.length ? '<span class="gap"></span>' : ""}${scenes.join("")}</div>`
       : "";
@@ -434,7 +500,7 @@ class HouseActionsCard extends HousePanelBase {
     }
 
     if ((c.toggles || []).length) {
-      parts.push(`<div class="stack"><span class="label">${esc(c.toggles_name || "Modes")}</span><div class="pills">${c.toggles.map((t) => {
+      parts.push(`<div class="stack"><span class="label">${esc(c.toggles_name || "Modi")}</span><div class="pills">${c.toggles.map((t) => {
         const on = isOn(h.states[t.entity]);
         return `<button class="pill ${on ? "on" : ""}" data-act="toggle" data-entity="${esc(t.entity)}"
           data-hold="${esc(t.entity)}" aria-pressed="${on}"><ha-icon icon="${esc(t.icon)}"></ha-icon>${esc(t.name)}</button>`;
@@ -446,9 +512,9 @@ class HouseActionsCard extends HousePanelBase {
       const names = (m.switches || []).flatMap((id) => h.states[id]?.attributes.manual_control || []);
       if (names.length) {
         const pretty = names.map((id) => h.states[id]?.attributes.friendly_name || id);
-        parts.push(`<div class="row"><span class="notice"><span>Manual:</span><b>${esc(pretty.join(", "))}</b></span>
+        parts.push(`<div class="row"><span class="notice"><span>Manueel:</span><b>${esc(pretty.join(", "))}</b></span>
           <button class="link" data-act="run" data-service="script.turn_on"
-            data-data='${esc(JSON.stringify({ entity_id: m.reset }))}'>Reset</button></div>`);
+            data-data='${esc(JSON.stringify({ entity_id: m.reset }))}'>Herstel</button></div>`);
       }
     }
 
@@ -519,7 +585,7 @@ class HouseStatusCard extends HousePanelBase {
     switch (r.type || "entity") {
       case "doors": {
         const open = (r.entities || []).filter(([id]) => isOn(h.states[id])).map(([, n]) => n);
-        value = open.length ? `${esc(open.join(", "))} open` : "All closed";
+        value = open.length ? `${esc(open.join(", "))} open` : "Alles dicht";
         cls = open.length ? "alert" : "good";
         break;
       }
@@ -528,7 +594,7 @@ class HouseStatusCard extends HousePanelBase {
         if (!Number.isFinite(w)) { value = "—"; break; }
         const kw = Math.abs(w) >= 1000;
         const amount = kw ? `${fmtNumber(h, Math.abs(w) / 1000, 1)} kW` : `${fmtNumber(h, Math.abs(w), 0)} W`;
-        value = w < 0 ? `exporting <span class="num">${amount}</span>` : `importing <span class="num">${amount}</span>`;
+        value = w < 0 ? `teruglevering <span class="num">${amount}</span>` : `afname <span class="num">${amount}</span>`;
         break;
       }
       case "sum": {
@@ -547,7 +613,7 @@ class HouseStatusCard extends HousePanelBase {
           value += ` <small>· ${esc(fmtState(h, r.secondary, { decimals: r.secondary_decimals }))}${esc(r.secondary_suffix || "")}</small>`;
         }
         if (r.since && st) value += ` <small>· ${esc(relTime(h, st.last_changed))}</small>`;
-        if (r.when_on && isOn(st)) value += ` <small>· ${esc(fmtState(h, r.when_on))} left</small>`;
+        if (r.when_on && isOn(st)) value += ` <small>· nog ${esc(fmtState(h, r.when_on))}</small>`;
         if (r.alert_when_on && isOn(st)) cls = "alert";
       }
     }
@@ -564,11 +630,11 @@ class HouseStatusCard extends HousePanelBase {
     if (r.alarm) {
       const st = h.states[r.alarm];
       const next = st?.attributes.next_event;
-      if (st?.state === "on") items.push({ sort: 0, k: "Now", v: r.alarm_name || "Alarm" });
+      if (st?.state === "on") items.push({ sort: 0, k: "Nu", v: r.alarm_name || "Wekker" });
       else if (next) {
         const t = new Date(next);
-        const time = new Intl.DateTimeFormat(h?.locale?.language || "en", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(t);
-        items.push({ sort: t.getTime(), k: `${dayLabel(t, h)} ${time}`, v: r.alarm_name || "Alarm" });
+        const time = new Intl.DateTimeFormat(lang(h), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(t);
+        items.push({ sort: t.getTime(), k: `${dayLabel(t, h)} ${time}`, v: r.alarm_name || "Wekker" });
       }
     }
     const byDay = new Map();
@@ -621,8 +687,8 @@ const define = (tag, cls, name, description) => {
   }
 };
 
-define("house-rooms-card", HouseRoomsCard, "House rooms", "Rooms with temperature and light zones");
-define("house-actions-card", HouseActionsCard, "House actions", "Home actions, sleep mode, heating, modes");
-define("house-status-card", HouseStatusCard, "House status", "Quiet label/value rows");
+define("house-rooms-card", HouseRoomsCard, "Huis: kamers", "Kamers met temperatuur en lichtzones");
+define("house-actions-card", HouseActionsCard, "Huis: bediening", "Huisacties, slaapstand, verwarming, modi");
+define("house-status-card", HouseStatusCard, "Huis: status", "Rustige rijen met label en waarde");
 
 console.info(`%c house-panel ${VERSION} `, "background:#f0b453;color:#1c1c1c;border-radius:3px");

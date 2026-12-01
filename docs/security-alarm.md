@@ -26,8 +26,8 @@ the automations below work alongside it.
 - Arming lives in its own automation, not in `script.leaving`. That script
   also runs from the back door button and the "turn off everything" push,
   where someone may still be home.
-- It uses `input_select.sleep_mode`, the helper the dashboard's "Go to sleep" /
-  "Wake up" buttons set. (An unused `input_boolean.sleep_mode` leftover was
+- It uses `input_select.sleep_mode`, the helper the dashboard's "Gaan slapen" /
+  "Opstaan" buttons set. (An unused `input_boolean.sleep_mode` leftover was
   deleted.) `half` means someone is still up, so only `total` arms.
 
 Guest mode (`input_boolean.guest_mode`) blocks both: guests may come and go, or walk
@@ -83,9 +83,9 @@ automation too. Arming needs no code.
 `switch.sleep_mode` (template switch helper, aliases "Slaapmodus" and
 "Nachtmodus") is exposed to Google Assistant and Assist. It is on whenever
 `input_select.sleep_mode` is not `off`. Turning it off sets the select to `off`,
-like the dashboard's "Wake up" button, so "Hey Google, zet slaapmodus uit" also
+like the dashboard's "Opstaan" button, so "Hey Google, zet slaapmodus uit" also
 disarms a night-armed alarm. Turning it on runs `script.going_to_sleep`, like
-"Go to sleep": everything turns off and the alarm arms home. Google can take a
+"Gaan slapen": everything turns off and the alarm arms home. Google can take a
 question such as "staat slaapmodus aan?" as a command, so ask "zet slaapmodus
 aan/uit" rather than asking for the state.
 
