@@ -36,7 +36,7 @@ const DEFAULTS = {
   forecast_tomorrow: "sensor.energy_production_tomorrow",
   grid: "sensor.p1_meter_active_power", // + import, − export
   demand: "sensor.p1_meter_active_average_demand", // running 15-minute average (capacity tariff)
-  peak: "sensor.p1_meter_peak_demand_current_month",
+  peak: "sensor.capacity_peak_this_month", // P1 month peak with the 2.5 kW minimum, ignores last month's value at the month start
   car: "sensor.bizzylectric_charger_power", // kW
   gas_today: "sensor.daily_gas",
   cost_power_month: "sensor.monthly_power_cost",
