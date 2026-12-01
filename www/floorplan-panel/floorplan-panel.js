@@ -43,7 +43,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.6.0";
+const VERSION = "1.6.1";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -1462,7 +1462,8 @@ class FloorplanPanelCard extends HTMLElement {
     // status rows
     const rows = [];
     if (s.occ) {
-      const v = s.occupied ? "Now" : (s.occ.state === "off" ? `Last ${ago(s.occ.last_changed)}` : "Unknown");
+      const when = s.occ.state === "off" ? ago(s.occ.last_changed) : "";
+      const v = s.occupied ? "Now" : when ? when[0].toUpperCase() + when.slice(1) : "Unknown";
       rows.push(`<button class="r ${s.occupied ? "move" : ""}" data-act="more-info" data-entity="${esc(sp.occupancy)}">
         <ha-icon icon="mdi:motion-sensor"></ha-icon><span class="k">Activity</span><span class="v">${esc(v)}</span></button>`);
     }
