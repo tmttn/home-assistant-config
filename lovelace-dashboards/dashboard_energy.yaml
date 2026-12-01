@@ -16,5 +16,5 @@ views:
       type: custom:energy-history-card
     column_span: 4
     type: grid
-  title: Energy
+  title: Energie
   type: sections
