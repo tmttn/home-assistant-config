@@ -33,6 +33,10 @@
  * Area "outside" goes to the Outside section. A battery sensor that is `unavailable` counts as a battery to replace
  * ("Offline"): a battery device that drops off the network has usually run flat. For Zigbee2MQTT devices this needs
  * availability enabled for the device, otherwise MQTT keeps replaying the last retained level.
+ * Ring alarm sensors (ring-mqtt) never go `unavailable`: the Ring cloud keeps serving the last battery level and
+ * door state of a dead sensor. Their device's `*_info` sensor carries `commStatus`; when that is "error" the
+ * device's battery counts as "Offline" and its door shows as unknown instead of closed (any device with an entity
+ * that has a `commStatus` attribute gets this).
  *
  * No dependencies. Colours follow the active HA theme; lamplight amber marks lit rooms (same accent as the house
  * panel).
@@ -43,7 +47,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.6.0";
+const VERSION = "1.7.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -631,6 +635,7 @@ class FloorplanPanelCard extends HTMLElement {
     this._battMax = Number.isFinite(num(c.battery_threshold)) ? num(c.battery_threshold) : BATTERY_THRESHOLD;
     this._battExclude = new Set([...BATTERY_EXCLUDE, ...(c.battery_exclude || [])]);
     this._battIdx = null;
+    this._commMap = null;
     if (!this._floor) this._floor = c.floor || "gv";
     this._urlState();
     this._ids = null;
@@ -644,7 +649,7 @@ class FloorplanPanelCard extends HTMLElement {
     for (const [e, p] of Object.entries(this._pending)) {
       if (num(hass.states[e]?.attributes?.temperature) === p.v || Date.now() > p.until) delete this._pending[e];
     }
-    if (prev && (prev.entities !== hass.entities || prev.devices !== hass.devices)) { this._battIdx = null; this._ids = null; }
+    if (prev && (prev.entities !== hass.entities || prev.devices !== hass.devices)) { this._battIdx = null; this._commMap = null; this._ids = null; }
     if (!prev || !this._ids || this._watched().some((id) => prev.states[id] !== hass.states[id]) || this._mapChanged(prev, hass)) this._render();
   }
 
@@ -730,8 +735,32 @@ class FloorplanPanelCard extends HTMLElement {
         ...(v.attached || []).map((a) => a.entity)].forEach(add);
     }
     Object.values(this._batteries()).flat().forEach((b) => add(b.entity));
+    // the comm-status sensor of every watched device, so a sensor going dead (or coming back) re-renders
+    const comm = this._commIdx();
+    [...ids].forEach((e) => add(comm[this._hass?.entities?.[e]?.device_id]));
     this._ids = [...ids];
     return this._ids;
+  }
+
+  /* device id -> its entity with a `commStatus` attribute (ring-mqtt `*_info` sensors) */
+  _commIdx() {
+    if (this._commMap) return this._commMap;
+    const h = this._hass;
+    const idx = {};
+    if (!h?.entities) return idx;
+    for (const [eid, ent] of Object.entries(h.entities)) {
+      if (ent.device_id && h.states[eid]?.attributes?.commStatus !== undefined) idx[ent.device_id] = eid;
+    }
+    this._commMap = idx;
+    return idx;
+  }
+
+  /* the device of `eid` lost contact with its hub: { since } (last contact), else null */
+  _commLost(eid) {
+    const h = this._hass;
+    const info = h.states[this._commIdx()[h.entities?.[eid]?.device_id]];
+    if (info?.attributes?.commStatus !== "error") return null;
+    return { since: info.attributes.lastCommTime || info.last_changed };
   }
 
   /* battery sensors grouped by space id (or OUTSIDE), from the entity/device registries */
@@ -759,7 +788,8 @@ class FloorplanPanelCard extends HTMLElement {
 
   _battState(b) {
     const st = this._hass.states[b.entity];
-    if (st?.state === "unavailable") return { ...b, st, low: true, offline: true, pct: NaN, known: false };
+    const lost = this._commLost(b.entity);
+    if (st?.state === "unavailable" || lost) return { ...b, st, low: true, offline: true, since: lost?.since || st?.last_changed, pct: NaN, known: false };
     if (!st || OFFISH.has(st.state) && st.state !== "off") return { ...b, st, low: false, pct: NaN, known: false };
     if (b.entity.startsWith("binary_sensor.")) return { ...b, st, low: st.state === "on", pct: NaN, known: true };
     const pct = num(st.state);
@@ -785,7 +815,7 @@ class FloorplanPanelCard extends HTMLElement {
     const target = heatOn ? (pend ? pend.v : num(cl.attributes.temperature)) : NaN;
     const heating = heatOn && Number.isFinite(temp) && Number.isFinite(target) && temp < target - 0.25;
     const occ = S(sp.occupancy);
-    const doors = (sp.doors || []).map((k) => this._door(k)).filter(Boolean).map((d) => ({ ...d, st: S(d.entity) }));
+    const doors = (sp.doors || []).map((k) => this._door(k)).filter(Boolean).map((d) => ({ ...d, st: S(d.entity), lost: this._commLost(d.entity) }));
     const media = (sp.media || []).map((m) => ({ ...m, st: S(m.entity) })).map((m) => ({ ...m, on: !!m.st && !OFFISH.has(m.st.state) }));
     const devices = (sp.devices || []).map((d) => {
       const st = S(d.entity);
@@ -795,7 +825,7 @@ class FloorplanPanelCard extends HTMLElement {
       id, sp, cl, clOffline, temp, target, heatOn, heating, occ,
       groupOn, zonesOn, lit: groupOn || zonesOn.length > 0,
       occupied: occ?.state === "on",
-      doors, doorsOpen: doors.filter((d) => d.st?.state === "on"),
+      doors, doorsOpen: doors.filter((d) => !d.lost && d.st?.state === "on"),
       media, devices,
       batteries: this._battList(id).sort((a, b) => (a.pct || 0) - (b.pct || 0)),
       battLow: this._battList(id).filter((b) => b.low),
@@ -1008,7 +1038,7 @@ class FloorplanPanelCard extends HTMLElement {
       if (!o.door) return openingSvg(o, "");
       const d = this._door(o.door);
       const st = d && h.states[d.entity];
-      const cls = !st || !["on", "off"].includes(st.state) ? " unknown" : st.state === "on" ? " open" : "";
+      const cls = !st || !["on", "off"].includes(st.state) || this._commLost(d.entity) ? " unknown" : st.state === "on" ? " open" : "";
       return openingSvg(o, `sensed${cls}`);
     }).join("");
 
@@ -1371,15 +1401,15 @@ class FloorplanPanelCard extends HTMLElement {
   }
 
   _doorRow(d) {
-    const open = d.st?.state === "on";
-    const known = d.st && ["on", "off"].includes(d.st.state);
-    const v = known ? `${open ? "Open" : "Closed"} · ${ago(d.st.last_changed)}` : "Unavailable";
+    const known = !d.lost && d.st && ["on", "off"].includes(d.st.state);
+    const open = known && d.st.state === "on";
+    const v = d.lost ? `Offline · ${ago(d.lost.since)}` : known ? `${open ? "Open" : "Closed"} · ${ago(d.st.last_changed)}` : "Unavailable";
     return `<button class="r ${open ? "alert" : known ? "ok" : ""}" data-act="more-info" data-entity="${esc(d.entity)}" data-key="door-${esc(d.entity)}">
       <ha-icon icon="${open ? "mdi:door-open" : "mdi:door-closed"}"></ha-icon><span class="k">${esc(d.name)}</span><span class="v">${esc(v)}</span></button>`;
   }
 
   _battRow(b, where) {
-    const pct = b.offline ? `Offline · ${ago(b.st.last_changed)}` : Number.isFinite(b.pct) ? `${fmt(this._hass, b.pct, 0)}%` : b.known ? (b.low ? "Low" : "OK") : "Unavailable";
+    const pct = b.offline ? `Offline · ${ago(b.since)}` : Number.isFinite(b.pct) ? `${fmt(this._hass, b.pct, 0)}%` : b.known ? (b.low ? "Low" : "OK") : "Unavailable";
     const lvl = Number.isFinite(b.pct) ? Math.min(Math.floor(b.pct / 10) * 10, 90) : null;
     const icon = b.offline ? "mdi:battery-off-outline" : b.low ? "mdi:battery-alert-variant-outline" : lvl === null ? "mdi:battery-unknown" : lvl >= 90 ? "mdi:battery" : `mdi:battery-${Math.max(lvl, 10)}`;
     return `<button class="r ${b.low ? "warn" : ""}" data-act="more-info" data-entity="${esc(b.entity)}" data-key="batt-${esc(b.entity)}">
