@@ -50,12 +50,15 @@ views:
     - cards:
       - entity: input_boolean.vacation_mode
         layout: horizontal
+        name: Vakantie
         type: custom:mushroom-entity-card
       - entity: input_boolean.guest_mode
         layout: horizontal
+        name: Gasten
         type: custom:mushroom-entity-card
       - entity: input_boolean.automatic_temperature
         layout: horizontal
+        name: Automatische temperatuur
         type: custom:mushroom-entity-card
       mode: vertical
       type: custom:stack-in-card
@@ -127,10 +130,14 @@ views:
         - entity: switch.shelly_kerstboom
           icon: mdi:string-lights
           name: Kerstboom
-        - light.living_room_playing_corner_lights
-        - light.living_room_dining_table_lights
-        - light.living_room_middle_lights
-        - switch.hue_plug
+        - entity: light.living_room_playing_corner_lights
+          name: Speelhoek
+        - entity: light.living_room_dining_table_lights
+          name: Eettafel
+        - entity: light.living_room_middle_lights
+          name: Midden
+        - entity: switch.hue_plug
+          name: Leeslamp
         - entity: script.cozy_lights_living_room
           icon_height: 20px
           name: Gezellig licht
@@ -158,8 +165,10 @@ views:
         hide_when_off: false
         name: Badkamer
       - entities:
-        - light.bedroom_ceiling_lights
-        - light.bedroom_bedside_tom
+        - entity: light.bedroom_ceiling_lights
+          name: Plafond
+        - entity: light.bedroom_bedside_tom
+          name: Bedlamp Tom
         head:
           entity: light.bedroom_lights
           hide_when_off: false
@@ -167,7 +176,8 @@ views:
         name: Bed
         type: custom:fold-entity-row
       - entities:
-        - light.guest_bedroom_bedside
+        - entity: light.guest_bedroom_bedside
+          name: Bedlamp
         head:
           entity: light.guest_bedroom_lights
           hide_when_off: false
@@ -176,14 +186,17 @@ views:
         type: custom:fold-entity-row
       - entities:
         - entities:
-          - light.terrace_lights
+          - entity: light.terrace_lights
+            name: Terras
           head:
             entity: light.automatic_lights
             hide_when_off: false
             name: Buitenverlichting
           type: custom:fold-entity-row
-        - light.kitchen_lights
-        - light.toilet
+        - entity: light.kitchen_lights
+          name: Keuken
+        - entity: light.toilet
+          name: Toilet
         - entities:
           - icon: mdi:human-edit
             name: "{% set manual_control = (\n    (state_attr('switch.adaptive_lighting_default',\
@@ -194,6 +207,7 @@ views:
               \ endif %}\n"
             type: custom:template-entity-row
           - entity: script.reset_adaptive_lighting
+            name: Adaptieve verlichting herstellen
           head:
             label: Adaptieve verlichting
             type: section
@@ -207,6 +221,7 @@ views:
       type: entities
     - entities:
       - entity: schedule.alarm_clock_schedule
+        name: Wekkerschema
       type: entities
     - cards:
       - double_tap_action:
@@ -271,48 +286,56 @@ views:
         entity: climate.living_room
         icon: mdi:sofa
         layout: horizontal
+        name: Woonkamer
         show_temperature_control: true
         type: custom:mushroom-climate-card
       - collapsible_controls: false
         entity: climate.bathroom
         icon: mdi:shower
         layout: horizontal
+        name: Badkamer
         show_temperature_control: true
         type: custom:mushroom-climate-card
       - collapsible_controls: false
         entity: climate.bedroom
         icon: mdi:bed
         layout: horizontal
+        name: Slaapkamer
         show_temperature_control: true
         type: custom:mushroom-climate-card
       - collapsible_controls: false
         entity: climate.guest_bedroom
         icon: mdi:bed-outline
         layout: horizontal
+        name: Logeerkamer
         show_temperature_control: true
         type: custom:mushroom-climate-card
       - collapsible_controls: false
         entity: climate.kitchen
         icon: mdi:stove
         layout: horizontal
+        name: Keuken
         show_temperature_control: true
         type: custom:mushroom-climate-card
       - collapsible_controls: false
         entity: climate.storage
         icon: mdi:archive
         layout: horizontal
+        name: Berging
         show_temperature_control: true
         type: custom:mushroom-climate-card
       - collapsible_controls: false
         entity: climate.bedroom_marthe
         icon: mdi:baby-face-outline
         layout: horizontal
+        name: Kamer Marthe
         show_temperature_control: true
         type: custom:mushroom-climate-card
       - collapsible_controls: false
         entity: climate.hall
         icon: mdi:stairs
         layout: horizontal
+        name: Hal
         show_temperature_control: true
         type: custom:mushroom-climate-card
       mode: vertical
@@ -424,7 +447,9 @@ views:
             unit: '%'
           type: custom:multiple-entity-row
         - entity: input_boolean.cleaned_today
+          name: Vandaag gestofzuigd
         - entity: binary_sensor.vacuum_day
+          name: Stofzuigdag
         show_header_toggle: false
         style: ".card-content {\n  padding-top: 16px;\n}\nha-card {\n  border-radius:\
           \ var(--ha-card-border-radius, 12px) var(--ha-card-border-radius, 12px)\
@@ -699,13 +724,17 @@ views:
       - type: divider
       - entity: sensor.last_boot
         icon: mdi:calendar
+        name: Laatste opstart
       - entity: sensor.uptime
         icon: mdi:home-assistant
+        name: Online sinds
       - entity: sensor.mariadb_size
         icon: mdi:database
+        name: Grootte databank
       - type: divider
       - entity: sensor.myip
         icon: mdi:ip-network
+        name: Extern IP-adres
       show_header_toggle: false
       type: entities
     - cards:

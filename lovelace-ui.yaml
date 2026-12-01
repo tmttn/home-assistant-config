@@ -1,13 +1,4 @@
 ---
-#-
-#  _                _                            _
-# | | _____   _____| | __ _  ___ ___       _   _(_)
-# | |/ _ \ \ / / _ \ |/ _` |/ __/ _ \_____| | | | |
-# | | (_) \ V /  __/ | (_| | (_|  __/_____| |_| | |
-# |_|\___/ \_/ \___|_|\__,_|\___\___|      \__,_|_|
-#
-#
-#- from github.com/tmttn/home-assistant-config
 background: var(--background-image)
 decluttering_templates:
   automation_template:
@@ -420,13 +411,17 @@ views:
       - type: divider
       - entity: sensor.last_boot
         icon: mdi:calendar
+        name: Laatste opstart
       - entity: sensor.uptime
         icon: mdi:home-assistant
+        name: Online sinds
       - entity: sensor.mariadb_size
         icon: mdi:database
+        name: Grootte databank
       - type: divider
       - entity: sensor.myip
         icon: mdi:ip-network
+        name: Extern IP-adres
       show_header_toggle: false
       type: entities
     - cards:
