@@ -2,11 +2,11 @@
 views:
 - header:
     card:
-      content: '# Degree Days
+      content: '# Graaddagen
 
-        How hard the heating has to work against the weather, and which rooms fail
-        to reach their thermostat setpoint. Live numbers for today are at the top;
-        the charts at the bottom cover the last 30 complete days.'
+        Hoe hard de verwarming tegen het weer in moet werken, en welke kamers hun
+        thermostaatinstelling niet halen. Bovenaan staan de live cijfers van vandaag;
+        de grafieken onderaan tonen de laatste 30 volledige dagen.'
       text_only: true
       type: markdown
     layout: start
@@ -15,55 +15,58 @@ views:
   path: degree-days
   sections:
   - cards:
-    - heading: What to do now
+    - heading: Wat nu te doen
       heading_style: title
       icon: mdi:clipboard-check-outline
       type: heading
     - content: "{%- set est = [18 - states('sensor.outside_temperature_avg') | float(18),\
-        \ 0] | max -%}\n{%- set cold = est >= 10 -%}\n{%- set rooms = [\n ('Living\
-        \ room','living_room','climate.living_room',none,'sensor.occupancy_living_room_daily','sensor.degree_day_living_room_adjusted'),\n\
-        \ ('Kitchen','kitchen','climate.kitchen',none,'sensor.occupancy_kitchen_daily','sensor.degree_day_kitchen_adjusted'),\n\
-        \ ('Guest bedroom','guest_bedroom','climate.guest_bedroom','sensor.temperature_guest_bedroom','sensor.occupancy_guest_bedroom_daily','sensor.degree_day_guest_bedroom_adjusted'),\n\
-        \ ('Bathroom','bathroom','climate.bathroom','sensor.temperature_bathroom','sensor.occupancy_bathroom_daily','sensor.degree_day_bathroom_adjusted'),\n\
-        \ ('Storage','storage','climate.storage',none,'sensor.occupancy_storage_daily','sensor.degree_day_storage_adjusted'),\n\
-        \ ('Hall','hall','climate.hall',none,'sensor.occupancy_hall_daily','sensor.degree_day_hall_adjusted'),\n\
-        \ ('Bedroom','bedroom','climate.bedroom','sensor.temperature_bedroom',none,none),\n\
-        \ (\"Marthe's room\",'marthe_bedroom','climate.bedroom_marthe','sensor.temperature_bedroom_marthe',none,none)]\
+        \ 0] | max -%}\n{%- set cold = est >= 10 -%}\n{%- set rooms = [\n ('Woonkamer','living_room','climate.living_room',none,'sensor.occupancy_living_room_daily','sensor.degree_day_living_room_adjusted'),\n\
+        \ ('Keuken','kitchen','climate.kitchen',none,'sensor.occupancy_kitchen_daily','sensor.degree_day_kitchen_adjusted'),\n\
+        \ ('Logeerkamer','guest_bedroom','climate.guest_bedroom','sensor.temperature_guest_bedroom','sensor.occupancy_guest_bedroom_daily','sensor.degree_day_guest_bedroom_adjusted'),\n\
+        \ ('Badkamer','bathroom','climate.bathroom','sensor.temperature_bathroom','sensor.occupancy_bathroom_daily','sensor.degree_day_bathroom_adjusted'),\n\
+        \ ('Berging','storage','climate.storage',none,'sensor.occupancy_storage_daily','sensor.degree_day_storage_adjusted'),\n\
+        \ ('Hal','hall','climate.hall',none,'sensor.occupancy_hall_daily','sensor.degree_day_hall_adjusted'),\n\
+        \ ('Slaapkamer','bedroom','climate.bedroom','sensor.temperature_bedroom',none,none),\n\
+        \ ('Kamer Marthe','marthe_bedroom','climate.bedroom_marthe','sensor.temperature_bedroom_marthe',none,none)]\
         \ -%}\n{%- set ns = namespace(red=[], amber=[], info=[]) -%}\n{%- for name,\
         \ key, clim, tsens, occ, adj in rooms -%}\n{%- set dd = states('sensor.degree_day_'\
         \ ~ key) | float(0) -%}\n{%- set sp = state_attr(clim, 'temperature') | float(0)\
         \ -%}\n{%- set cur = (states(tsens) if tsens else state_attr(clim, 'current_temperature'))\
         \ | float(-99) -%}\n{%- set off = is_state(clim, 'off') or sp <= 7 -%}\n{%-\
         \ set y = (state_attr(adj, 'raw_dd') | float(0)) if adj else 0 -%}\n{%- set\
-        \ h = (states(occ) | float(0)) if occ else 0 -%}\n{%- set fix = 'Start heating\
-        \ earlier or raise the flow temperature.' if cold else 'On a mild day that\
-        \ points to a local cause: check that the radiator gets hot, the valve is\
-        \ not stuck and the TRV battery is fine.' -%}\n{%- if states(clim) in ['unavailable',\
-        \ 'unknown'] or cur == -99 -%}\n{%- set ns.amber = ns.amber + ['<b>' ~ name\
-        \ ~ '</b>: no temperature data. Check the thermostat or sensor battery.']\
-        \ -%}\n{%- elif dd >= 0.7 and y >= 0.7 -%}\n{%- set ns.red = ns.red + ['<b>'\
-        \ ~ name ~ '</b> fell behind two days running (' ~ ('%.1f' | format(y)) ~\
-        \ ' °C yesterday, ' ~ ('%.1f' | format(dd)) ~ ' °C today). That is structural,\
-        \ not a one-off. ' ~ fix] -%}\n{%- elif dd >= 0.7 -%}\n{%- set ns.red = ns.red\
-        \ + ['<b>' ~ name ~ '</b> is falling behind today (' ~ ('%.1f' | format(dd))\
-        \ ~ ' °C under setpoint on average). ' ~ fix ~ ' One day alone can be airing\
-        \ or a schedule change; act if it repeats.'] -%}\n{%- elif not off and cur\
-        \ < sp - 1 -%}\n{%- set ns.amber = ns.amber + ['<b>' ~ name ~ '</b> is ' ~\
-        \ ('%.1f' | format(sp - cur)) ~ ' °C under its setpoint right now (' ~ ('%.1f'\
-        \ | format(cur)) ~ ' of ' ~ ('%.1f' | format(sp)) ~ ' °C). Normal for up to\
-        \ an hour after a setpoint change or airing; if it lasts longer, check that\
-        \ the radiator gets warm.'] -%}\n{%- elif off and h >= 2 and cur < 16 -%}\n\
-        {%- set ns.info = ns.info + ['<b>' ~ name ~ '</b> was in use ' ~ ('%.1f' |\
-        \ format(h)) ~ ' h today at ' ~ ('%.1f' | format(cur)) ~ ' °C with the heating\
-        \ off. If that is not on purpose, add it to the heating schedule.'] -%}\n\
-        {%- endif -%}\n{%- endfor -%}\n{%- if (ns.red + ns.amber + ns.info) | length\
-        \ == 0 -%}\n<ha-alert alert-type=\"success\" title=\"Nothing to do\">All rooms\
-        \ stay within their thermostat's normal swing. Look again when a room tile\
-        \ turns amber or red, or on cold days (10+ degree days).</ha-alert>\n{%- else\
-        \ -%}\n{%- for t in ns.red %}<ha-alert alert-type=\"error\">{{ t }}</ha-alert>{%\
-        \ endfor -%}\n{%- for t in ns.amber %}<ha-alert alert-type=\"warning\">{{\
-        \ t }}</ha-alert>{% endfor -%}\n{%- for t in ns.info %}<ha-alert alert-type=\"\
-        info\">{{ t }}</ha-alert>{% endfor -%}\n{%- endif %}"
+        \ h = (states(occ) | float(0)) if occ else 0 -%}\n{%- set fix = 'Start de\
+        \ verwarming vroeger of verhoog de aanvoertemperatuur.' if cold else 'Op een\
+        \ zachte dag wijst dat op een lokale oorzaak: kijk of de radiator warm wordt,\
+        \ de kraan niet vastzit en de batterij van de thermostaatkraan in orde is.'\
+        \ -%}\n{%- if states(clim) in ['unavailable', 'unknown'] or cur == -99 -%}\n\
+        {%- set ns.amber = ns.amber + ['<b>' ~ name ~ '</b>: geen temperatuurgegevens.\
+        \ Kijk de thermostaat of de batterij van de sensor na.'] -%}\n{%- elif dd\
+        \ >= 0.7 and y >= 0.7 -%}\n{%- set ns.red = ns.red + ['<b>' ~ name ~ '</b>\
+        \ bleef twee dagen op rij achter (' ~ ('%.1f' | format(y) | replace('.', ','))\
+        \ ~ ' °C gisteren, ' ~ ('%.1f' | format(dd) | replace('.', ',')) ~ ' °C vandaag).\
+        \ Dat is structureel, geen toeval. ' ~ fix] -%}\n{%- elif dd >= 0.7 -%}\n\
+        {%- set ns.red = ns.red + ['<b>' ~ name ~ '</b> blijft vandaag achter (' ~\
+        \ ('%.1f' | format(dd) | replace('.', ',')) ~ ' °C gemiddeld onder de instelling).\
+        \ ' ~ fix ~ ' Eén dag alleen kan verluchten of een gewijzigd schema zijn;\
+        \ grijp in als het terugkomt.'] -%}\n{%- elif not off and cur < sp - 1 -%}\n\
+        {%- set ns.amber = ns.amber + ['<b>' ~ name ~ '</b> zit nu ' ~ ('%.1f' | format(sp\
+        \ - cur) | replace('.', ',')) ~ ' °C onder de instelling (' ~ ('%.1f' | format(cur)\
+        \ | replace('.', ',')) ~ ' van ' ~ ('%.1f' | format(sp) | replace('.', ','))\
+        \ ~ ' °C). Normaal tot een uur na een gewijzigde instelling of na verluchten;\
+        \ duurt het langer, kijk dan of de radiator warm wordt.'] -%}\n{%- elif off\
+        \ and h >= 2 and cur < 16 -%}\n{%- set ns.info = ns.info + ['<b>' ~ name ~\
+        \ '</b> was vandaag ' ~ ('%.1f' | format(h) | replace('.', ',')) ~ ' u in\
+        \ gebruik bij ' ~ ('%.1f' | format(cur) | replace('.', ',')) ~ ' °C, met de\
+        \ verwarming uit. Is dat niet de bedoeling, zet de kamer dan in het verwarmingsschema.']\
+        \ -%}\n{%- endif -%}\n{%- endfor -%}\n{%- if (ns.red + ns.amber + ns.info)\
+        \ | length == 0 -%}\n<ha-alert alert-type=\"success\" title=\"Niets te doen\"\
+        >Alle kamers blijven binnen de normale schommeling van hun thermostaat. Kijk\
+        \ opnieuw als een kamertegel oranje of rood wordt, of op koude dagen (10+\
+        \ graaddagen).</ha-alert>\n{%- else -%}\n{%- for t in ns.red %}<ha-alert alert-type=\"\
+        error\">{{ t }}</ha-alert>{% endfor -%}\n{%- for t in ns.amber %}<ha-alert\
+        \ alert-type=\"warning\">{{ t }}</ha-alert>{% endfor -%}\n{%- for t in ns.info\
+        \ %}<ha-alert alert-type=\"info\">{{ t }}</ha-alert>{% endfor -%}\n{%- endif\
+        \ %}"
       grid_options:
         columns: full
       text_only: true
@@ -71,7 +74,7 @@ views:
     column_span: 3
     type: grid
   - cards:
-    - heading: Today at a glance
+    - heading: Vandaag in een oogopslag
       heading_style: title
       icon: mdi:calendar-today
       type: heading
@@ -82,12 +85,12 @@ views:
 
         {%- set y = states(''sensor.degree_day_daily'') | float(0) -%}
 
-        {%- set label = ''No heating needed'' if est == 0 else ''Mild'' if est < 5
-        else ''Cool'' if est < 10 else ''Cold'' if est < 15 else ''Very cold'' -%}
+        {%- set label = ''Geen verwarming nodig'' if est == 0 else ''Zacht'' if est
+        < 5 else ''Fris'' if est < 10 else ''Koud'' if est < 15 else ''Zeer koud''
+        -%}
 
-        {%- set rooms = [(''Living room'',''living_room''),(''Kitchen'',''kitchen''),(''Guest
-        bedroom'',''guest_bedroom''),(''Bathroom'',''bathroom''),(''Storage'',''storage''),(''Hall'',''hall''),(''Bedroom'',''bedroom''),("Marthe''s
-        room",''marthe_bedroom'')] -%}
+        {%- set rooms = [(''Woonkamer'',''living_room''),(''Keuken'',''kitchen''),(''Logeerkamer'',''guest_bedroom''),(''Badkamer'',''bathroom''),(''Berging'',''storage''),(''Hal'',''hall''),(''Slaapkamer'',''bedroom''),(''Kamer
+        Marthe'',''marthe_bedroom'')] -%}
 
         {%- set ns = namespace(n=0, worst='''', wv=0) -%}
 
@@ -102,21 +105,22 @@ views:
 
         {%- endfor -%}
 
-        **{{ label }} day.** Outdoors averaged **{{ avg | round(1) }} °C** over the
-        last 24 hours, so today is heading for about **{{ est | round(1) }} degree
-        days**, {{ ''colder than'' if est > y + 0.5 else ''milder than'' if est <
-        y - 0.5 else ''about the same as'' }} yesterday ({{ y | round(1) }}).
+        **Vandaag: {{ label | lower }}.** Buiten was het de laatste 24 uur gemiddeld
+        **{{ avg | round(1) | replace(''.'', '','') }} °C**, dus vandaag gaat naar
+        ongeveer **{{ est | round(1) | replace(''.'', '','') }} graaddagen**, {{ ''kouder
+        dan'' if est > y + 0.5 else ''zachter dan'' if est < y - 0.5 else ''ongeveer
+        even koud als'' }} gisteren ({{ y | round(1) | replace(''.'', '','') }}).
 
         {% if ns.n == 0 -%}
 
-        Every room has stayed within its thermostat''s normal swing so far today.
+        Elke kamer bleef vandaag tot nu binnen de normale schommeling van haar thermostaat.
 
         {%- else -%}
 
-        **{{ ns.n }} of 8 rooms** have run noticeably below their setpoint since midnight.
-        **{{ ns.worst }}** is furthest behind, averaging **{{ ''%.2f'' | format(ns.wv)
-        }} °C** under target{{ '': worth a look.'' if ns.wv >= 0.7 else '', which
-        is minor.'' }}
+        **{{ ns.n }} van 8 kamers** zaten sinds middernacht merkbaar onder hun instelling.
+        **{{ ns.worst }}** blijft het verst achter, gemiddeld **{{ ''%.2f'' | format(ns.wv)
+        | replace(''.'', '','') }} °C** onder het doel{{ '': de moeite om na te kijken.''
+        if ns.wv >= 0.7 else '', wat weinig is.'' }}
 
         {%- endif %}'
       grid_options:
@@ -128,11 +132,11 @@ views:
         icon_color: blue
         multiline_secondary: true
         primary: '{{ states(''sensor.outside_temperature_avg'') | float(0) | round(1)
-          }} °C outside'
-        secondary: 'Average over the last 24 h
+          | replace(''.'', '','') }} °C buiten'
+        secondary: 'Gemiddelde van de laatste 24 u
 
-          Right now {{ states(''sensor.outside_temperature'') | float(0) | round(1)
-          }} °C'
+          Nu {{ states(''sensor.outside_temperature'') | float(0) | round(1) | replace(''.'',
+          '','') }} °C'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -141,13 +145,14 @@ views:
         icon_color: orange
         multiline_secondary: true
         primary: '{% set est = [18 - states(''sensor.outside_temperature_avg'') |
-          float(18), 0] | max %}≈ {{ est | round(1) }} DD today'
+          float(18), 0] | max %}≈ {{ est | round(1) | replace(''.'', '','') }} GD
+          vandaag'
         secondary: '{% set est = [18 - states(''sensor.outside_temperature_avg'')
-          | float(18), 0] | max %}{{ ''No heating needed'' if est == 0 else ''Mild''
-          if est < 5 else ''Cool'' if est < 10 else ''Cold'' if est < 15 else ''Very
-          cold'' }} · running estimate
+          | float(18), 0] | max %}{{ ''Geen verwarming nodig'' if est == 0 else ''Zacht''
+          if est < 5 else ''Fris'' if est < 10 else ''Koud'' if est < 15 else ''Zeer
+          koud'' }} · lopende schatting
 
-          18 °C − 24 h outdoor average'
+          18 °C − buitengemiddelde over 24 u'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -155,11 +160,11 @@ views:
         icon: mdi:calendar-check
         icon_color: blue-grey
         multiline_secondary: true
-        primary: '{{ states(''sensor.degree_day_daily'') | float(0) | round(1) }}
-          DD yesterday'
-        secondary: 'Final daily value
+        primary: '{{ states(''sensor.degree_day_daily'') | float(0) | round(1) | replace(''.'',
+          '','') }} GD gisteren'
+        secondary: 'Definitieve dagwaarde
 
-          Logged every night at 23:59'
+          Elke nacht om 23:59 vastgelegd'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -174,17 +179,16 @@ views:
         multiline_secondary: true
         primary: '{%- set ns = namespace(n=0) -%}{%- for key in [''living_room'',''kitchen'',''guest_bedroom'',''bathroom'',''storage'',''hall'',''bedroom'',''marthe_bedroom'']
           -%}{%- if states(''sensor.degree_day_'' ~ key) | float(0) >= 0.3 %}{% set
-          ns.n = ns.n + 1 %}{% endif -%}{%- endfor -%}{{ ns.n ~ '' of 8 rooms below
-          setpoint'' if ns.n > 0 else ''All rooms on target'' }}'
-        secondary: '{%- set rooms = [(''Living room'',''living_room''),(''Kitchen'',''kitchen''),(''Guest
-          bedroom'',''guest_bedroom''),(''Bathroom'',''bathroom''),(''Storage'',''storage''),(''Hall'',''hall''),(''Bedroom'',''bedroom''),("Marthe''s
-          room",''marthe_bedroom'')] -%}{%- set ns = namespace(worst='''', wv=0) -%}{%-
-          for name, key in rooms -%}{%- set dd = states(''sensor.degree_day_'' ~ key)
-          | float(0) -%}{%- if dd > ns.wv %}{% set ns.wv = dd %}{% set ns.worst =
-          name %}{% endif -%}{%- endfor -%}Since midnight, by ≥ 0.3 °C
+          ns.n = ns.n + 1 %}{% endif -%}{%- endfor -%}{{ ns.n ~ '' van 8 kamers onder
+          instelling'' if ns.n > 0 else ''Alle kamers op doel'' }}'
+        secondary: '{%- set rooms = [(''Woonkamer'',''living_room''),(''Keuken'',''kitchen''),(''Logeerkamer'',''guest_bedroom''),(''Badkamer'',''bathroom''),(''Berging'',''storage''),(''Hal'',''hall''),(''Slaapkamer'',''bedroom''),(''Kamer
+          Marthe'',''marthe_bedroom'')] -%}{%- set ns = namespace(worst='''', wv=0)
+          -%}{%- for name, key in rooms -%}{%- set dd = states(''sensor.degree_day_''
+          ~ key) | float(0) -%}{%- if dd > ns.wv %}{% set ns.wv = dd %}{% set ns.worst
+          = name %}{% endif -%}{%- endfor -%}Sinds middernacht, met ≥ 0,3 °C
 
-          {{ ''Worst: '' ~ ns.worst ~ '', '' ~ (''%.2f'' | format(ns.wv)) ~ '' °C''
-          if ns.wv >= 0.3 else ''No shortfall anywhere'' }}'
+          {{ ''Ergst: '' ~ ns.worst ~ '', '' ~ (''%.2f'' | format(ns.wv) | replace(''.'',
+          '','')) ~ '' °C'' if ns.wv >= 0.3 else ''Nergens een tekort'' }}'
         tap_action:
           action: none
         type: custom:mushroom-template-card
@@ -196,16 +200,17 @@ views:
     column_span: 3
     type: grid
   - cards:
-    - heading: Rooms today
+    - heading: Kamers vandaag
       heading_style: title
       icon: mdi:floor-plan
       type: heading
-    - content: 'How far each room has stayed **below its own thermostat setpoint**,
-        averaged since midnight (checked every 15 minutes). Tap a room for its history.
+    - content: 'Hoe ver elke kamer **onder haar eigen thermostaatinstelling** bleef,
+        gemiddeld sinds middernacht (elke 15 minuten gemeten). Tik een kamer aan voor
+        haar geschiedenis.
 
-        **Green** on target (under 0.3 °C, normal thermostat swing) · **Amber** slightly
-        under (0.3–0.7 °C) · **Red** falling behind (0.7 °C or more) · **Grey** heating
-        off'
+        **Groen** op doel (minder dan 0,3 °C, normale schommeling van de thermostaat)
+        · **Oranje** iets onder (0,3–0,7 °C) · **Rood** blijft achter (0,7 °C of meer)
+        · **Grijs** verwarming uit'
       grid_options:
         columns: full
       text_only: true
@@ -225,21 +230,22 @@ views:
           ''off'') or sp <= 7) else ''green'' }}'
         layout: vertical
         multiline_secondary: true
-        primary: Living room
+        primary: Woonkamer
         secondary: '{%- set dd = states(''sensor.degree_day_living_room'') | float(0)
           -%}{%- set sp = state_attr(''climate.living_room'', ''temperature'') | float(0)
           -%}{%- set cur = state_attr(''climate.living_room'', ''current_temperature'')
           | float(0) -%}{%- set off = is_state(''climate.living_room'', ''off'') or
           sp <= 7 -%}{%- set h = states(''sensor.occupancy_living_room_daily'') |
-          float(0) -%}{{ ''Falling behind'' if dd >= 0.7 else ''Slightly under'' if
-          dd >= 0.3 else ''Heating off'' if off else ''On target'' }} · {{ ''%.2f''
-          | format(dd) }} °C below
+          float(0) -%}{{ ''Blijft achter'' if dd >= 0.7 else ''Iets onder'' if dd
+          >= 0.3 else ''Verwarming uit'' if off else ''Op doel'' }} · {{ ''%.2f''
+          | format(dd) | replace(''.'', '','') }} °C onder
 
-          Now {{ ''%.1f'' | format(cur) }} °C · {{ ''heating off'' if off else ''set
-          '' ~ (''%.1f'' | format(sp)) ~ '' °C'' }}
+          Nu {{ ''%.1f'' | format(cur) | replace(''.'', '','') }} °C · {{ ''verwarming
+          uit'' if off else ''ingesteld '' ~ (''%.1f'' | format(sp) | replace(''.'',
+          '','')) ~ '' °C'' }}
 
-          In use today: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else (''%.1f''
-          | format(h)) ~ '' h'' }}'
+          Vandaag in gebruik: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else
+          (''%.1f'' | format(h) | replace(''.'', '','')) ~ '' u'' }}'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -257,21 +263,22 @@ views:
           ''off'') or sp <= 7) else ''green'' }}'
         layout: vertical
         multiline_secondary: true
-        primary: Kitchen
+        primary: Keuken
         secondary: '{%- set dd = states(''sensor.degree_day_kitchen'') | float(0)
           -%}{%- set sp = state_attr(''climate.kitchen'', ''temperature'') | float(0)
           -%}{%- set cur = state_attr(''climate.kitchen'', ''current_temperature'')
           | float(0) -%}{%- set off = is_state(''climate.kitchen'', ''off'') or sp
           <= 7 -%}{%- set h = states(''sensor.occupancy_kitchen_daily'') | float(0)
-          -%}{{ ''Falling behind'' if dd >= 0.7 else ''Slightly under'' if dd >= 0.3
-          else ''Heating off'' if off else ''On target'' }} · {{ ''%.2f'' | format(dd)
-          }} °C below
+          -%}{{ ''Blijft achter'' if dd >= 0.7 else ''Iets onder'' if dd >= 0.3 else
+          ''Verwarming uit'' if off else ''Op doel'' }} · {{ ''%.2f'' | format(dd)
+          | replace(''.'', '','') }} °C onder
 
-          Now {{ ''%.1f'' | format(cur) }} °C · {{ ''heating off'' if off else ''set
-          '' ~ (''%.1f'' | format(sp)) ~ '' °C'' }}
+          Nu {{ ''%.1f'' | format(cur) | replace(''.'', '','') }} °C · {{ ''verwarming
+          uit'' if off else ''ingesteld '' ~ (''%.1f'' | format(sp) | replace(''.'',
+          '','')) ~ '' °C'' }}
 
-          In use today: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else (''%.1f''
-          | format(h)) ~ '' h'' }}'
+          Vandaag in gebruik: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else
+          (''%.1f'' | format(h) | replace(''.'', '','')) ~ '' u'' }}'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -289,21 +296,22 @@ views:
           ''off'') or sp <= 7) else ''green'' }}'
         layout: vertical
         multiline_secondary: true
-        primary: Guest bedroom
+        primary: Logeerkamer
         secondary: '{%- set dd = states(''sensor.degree_day_guest_bedroom'') | float(0)
           -%}{%- set sp = state_attr(''climate.guest_bedroom'', ''temperature'') |
           float(0) -%}{%- set cur = states(''sensor.temperature_guest_bedroom'') |
           float(0) -%}{%- set off = is_state(''climate.guest_bedroom'', ''off'') or
           sp <= 7 -%}{%- set h = states(''sensor.occupancy_guest_bedroom_daily'')
-          | float(0) -%}{{ ''Falling behind'' if dd >= 0.7 else ''Slightly under''
-          if dd >= 0.3 else ''Heating off'' if off else ''On target'' }} · {{ ''%.2f''
-          | format(dd) }} °C below
+          | float(0) -%}{{ ''Blijft achter'' if dd >= 0.7 else ''Iets onder'' if dd
+          >= 0.3 else ''Verwarming uit'' if off else ''Op doel'' }} · {{ ''%.2f''
+          | format(dd) | replace(''.'', '','') }} °C onder
 
-          Now {{ ''%.1f'' | format(cur) }} °C · {{ ''heating off'' if off else ''set
-          '' ~ (''%.1f'' | format(sp)) ~ '' °C'' }}
+          Nu {{ ''%.1f'' | format(cur) | replace(''.'', '','') }} °C · {{ ''verwarming
+          uit'' if off else ''ingesteld '' ~ (''%.1f'' | format(sp) | replace(''.'',
+          '','')) ~ '' °C'' }}
 
-          In use today: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else (''%.1f''
-          | format(h)) ~ '' h'' }}'
+          Vandaag in gebruik: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else
+          (''%.1f'' | format(h) | replace(''.'', '','')) ~ '' u'' }}'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -321,20 +329,22 @@ views:
           ''off'') or sp <= 7) else ''green'' }}'
         layout: vertical
         multiline_secondary: true
-        primary: Bathroom
+        primary: Badkamer
         secondary: '{%- set dd = states(''sensor.degree_day_bathroom'') | float(0)
           -%}{%- set sp = state_attr(''climate.bathroom'', ''temperature'') | float(0)
           -%}{%- set cur = states(''sensor.temperature_bathroom'') | float(0) -%}{%-
           set off = is_state(''climate.bathroom'', ''off'') or sp <= 7 -%}{%- set
-          h = states(''sensor.occupancy_bathroom_daily'') | float(0) -%}{{ ''Falling
-          behind'' if dd >= 0.7 else ''Slightly under'' if dd >= 0.3 else ''Heating
-          off'' if off else ''On target'' }} · {{ ''%.2f'' | format(dd) }} °C below
+          h = states(''sensor.occupancy_bathroom_daily'') | float(0) -%}{{ ''Blijft
+          achter'' if dd >= 0.7 else ''Iets onder'' if dd >= 0.3 else ''Verwarming
+          uit'' if off else ''Op doel'' }} · {{ ''%.2f'' | format(dd) | replace(''.'',
+          '','') }} °C onder
 
-          Now {{ ''%.1f'' | format(cur) }} °C · {{ ''heating off'' if off else ''set
-          '' ~ (''%.1f'' | format(sp)) ~ '' °C'' }}
+          Nu {{ ''%.1f'' | format(cur) | replace(''.'', '','') }} °C · {{ ''verwarming
+          uit'' if off else ''ingesteld '' ~ (''%.1f'' | format(sp) | replace(''.'',
+          '','')) ~ '' °C'' }}
 
-          In use today: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else (''%.1f''
-          | format(h)) ~ '' h'' }}'
+          Vandaag in gebruik: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else
+          (''%.1f'' | format(h) | replace(''.'', '','')) ~ '' u'' }}'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -352,21 +362,22 @@ views:
           ''off'') or sp <= 7) else ''green'' }}'
         layout: vertical
         multiline_secondary: true
-        primary: Storage
+        primary: Berging
         secondary: '{%- set dd = states(''sensor.degree_day_storage'') | float(0)
           -%}{%- set sp = state_attr(''climate.storage'', ''temperature'') | float(0)
           -%}{%- set cur = state_attr(''climate.storage'', ''current_temperature'')
           | float(0) -%}{%- set off = is_state(''climate.storage'', ''off'') or sp
           <= 7 -%}{%- set h = states(''sensor.occupancy_storage_daily'') | float(0)
-          -%}{{ ''Falling behind'' if dd >= 0.7 else ''Slightly under'' if dd >= 0.3
-          else ''Heating off'' if off else ''On target'' }} · {{ ''%.2f'' | format(dd)
-          }} °C below
+          -%}{{ ''Blijft achter'' if dd >= 0.7 else ''Iets onder'' if dd >= 0.3 else
+          ''Verwarming uit'' if off else ''Op doel'' }} · {{ ''%.2f'' | format(dd)
+          | replace(''.'', '','') }} °C onder
 
-          Now {{ ''%.1f'' | format(cur) }} °C · {{ ''heating off'' if off else ''set
-          '' ~ (''%.1f'' | format(sp)) ~ '' °C'' }}
+          Nu {{ ''%.1f'' | format(cur) | replace(''.'', '','') }} °C · {{ ''verwarming
+          uit'' if off else ''ingesteld '' ~ (''%.1f'' | format(sp) | replace(''.'',
+          '','')) ~ '' °C'' }}
 
-          In use today: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else (''%.1f''
-          | format(h)) ~ '' h'' }}'
+          Vandaag in gebruik: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else
+          (''%.1f'' | format(h) | replace(''.'', '','')) ~ '' u'' }}'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -384,20 +395,22 @@ views:
           ''off'') or sp <= 7) else ''green'' }}'
         layout: vertical
         multiline_secondary: true
-        primary: Hall
+        primary: Hal
         secondary: '{%- set dd = states(''sensor.degree_day_hall'') | float(0) -%}{%-
           set sp = state_attr(''climate.hall'', ''temperature'') | float(0) -%}{%-
           set cur = state_attr(''climate.hall'', ''current_temperature'') | float(0)
           -%}{%- set off = is_state(''climate.hall'', ''off'') or sp <= 7 -%}{%- set
-          h = states(''sensor.occupancy_hall_daily'') | float(0) -%}{{ ''Falling behind''
-          if dd >= 0.7 else ''Slightly under'' if dd >= 0.3 else ''Heating off'' if
-          off else ''On target'' }} · {{ ''%.2f'' | format(dd) }} °C below
+          h = states(''sensor.occupancy_hall_daily'') | float(0) -%}{{ ''Blijft achter''
+          if dd >= 0.7 else ''Iets onder'' if dd >= 0.3 else ''Verwarming uit'' if
+          off else ''Op doel'' }} · {{ ''%.2f'' | format(dd) | replace(''.'', '','')
+          }} °C onder
 
-          Now {{ ''%.1f'' | format(cur) }} °C · {{ ''heating off'' if off else ''set
-          '' ~ (''%.1f'' | format(sp)) ~ '' °C'' }}
+          Nu {{ ''%.1f'' | format(cur) | replace(''.'', '','') }} °C · {{ ''verwarming
+          uit'' if off else ''ingesteld '' ~ (''%.1f'' | format(sp) | replace(''.'',
+          '','')) ~ '' °C'' }}
 
-          In use today: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else (''%.1f''
-          | format(h)) ~ '' h'' }}'
+          Vandaag in gebruik: {{ ((h * 60) | round(0) | int) ~ '' min'' if h < 1 else
+          (''%.1f'' | format(h) | replace(''.'', '','')) ~ '' u'' }}'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -415,18 +428,20 @@ views:
           ''off'') or sp <= 7) else ''green'' }}'
         layout: vertical
         multiline_secondary: true
-        primary: Bedroom
+        primary: Slaapkamer
         secondary: '{%- set dd = states(''sensor.degree_day_bedroom'') | float(0)
           -%}{%- set sp = state_attr(''climate.bedroom'', ''temperature'') | float(0)
           -%}{%- set cur = states(''sensor.temperature_bedroom'') | float(0) -%}{%-
-          set off = is_state(''climate.bedroom'', ''off'') or sp <= 7 -%}{{ ''Falling
-          behind'' if dd >= 0.7 else ''Slightly under'' if dd >= 0.3 else ''Heating
-          off'' if off else ''On target'' }} · {{ ''%.2f'' | format(dd) }} °C below
+          set off = is_state(''climate.bedroom'', ''off'') or sp <= 7 -%}{{ ''Blijft
+          achter'' if dd >= 0.7 else ''Iets onder'' if dd >= 0.3 else ''Verwarming
+          uit'' if off else ''Op doel'' }} · {{ ''%.2f'' | format(dd) | replace(''.'',
+          '','') }} °C onder
 
-          Now {{ ''%.1f'' | format(cur) }} °C · {{ ''heating off'' if off else ''set
-          '' ~ (''%.1f'' | format(sp)) ~ '' °C'' }}
+          Nu {{ ''%.1f'' | format(cur) | replace(''.'', '','') }} °C · {{ ''verwarming
+          uit'' if off else ''ingesteld '' ~ (''%.1f'' | format(sp) | replace(''.'',
+          '','')) ~ '' °C'' }}
 
-          No occupancy sensor'
+          Geen aanwezigheidssensor'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -445,19 +460,20 @@ views:
           }}'
         layout: vertical
         multiline_secondary: true
-        primary: Marthe's room
+        primary: Kamer Marthe
         secondary: '{%- set dd = states(''sensor.degree_day_marthe_bedroom'') | float(0)
           -%}{%- set sp = state_attr(''climate.bedroom_marthe'', ''temperature'')
           | float(0) -%}{%- set cur = states(''sensor.temperature_bedroom_marthe'')
           | float(0) -%}{%- set off = is_state(''climate.bedroom_marthe'', ''off'')
-          or sp <= 7 -%}{{ ''Falling behind'' if dd >= 0.7 else ''Slightly under''
-          if dd >= 0.3 else ''Heating off'' if off else ''On target'' }} · {{ ''%.2f''
-          | format(dd) }} °C below
+          or sp <= 7 -%}{{ ''Blijft achter'' if dd >= 0.7 else ''Iets onder'' if dd
+          >= 0.3 else ''Verwarming uit'' if off else ''Op doel'' }} · {{ ''%.2f''
+          | format(dd) | replace(''.'', '','') }} °C onder
 
-          Now {{ ''%.1f'' | format(cur) }} °C · {{ ''heating off'' if off else ''set
-          '' ~ (''%.1f'' | format(sp)) ~ '' °C'' }}
+          Nu {{ ''%.1f'' | format(cur) | replace(''.'', '','') }} °C · {{ ''verwarming
+          uit'' if off else ''ingesteld '' ~ (''%.1f'' | format(sp) | replace(''.'',
+          '','')) ~ '' °C'' }}
 
-          No occupancy sensor'
+          Geen aanwezigheidssensor'
         tap_action:
           action: more-info
         type: custom:mushroom-template-card
@@ -469,63 +485,66 @@ views:
     column_span: 2
     type: grid
   - cards:
-    - heading: How to read this page
+    - heading: Zo lees je deze pagina
       heading_style: title
       icon: mdi:help-circle-outline
       type: heading
-    - content: '**House degree days (DD)** describe the weather: 18 °C minus the day''s
-        average outdoor temperature, never below 0. Zero means no heating needed,
-        around 10 is an ordinary cold day, 15 or more is a cold snap.
+    - content: '**Graaddagen van het huis (GD)** beschrijven het weer: 18 °C min de
+        gemiddelde buitentemperatuur van de dag, nooit onder 0. Nul betekent geen
+        verwarming nodig, rond 10 is een gewone koude dag, 15 of meer is een koudegolf.
 
 
-        **Room shortfall (°C)** describes the heating: how far a room stayed *below
-        its own setpoint*, averaged over the day. Heating off (5 °C frost setpoint)
-        reads 0.
+        **Kamertekort (°C)** beschrijft de verwarming: hoe ver een kamer *onder haar
+        eigen instelling* bleef, gemiddeld over de dag. Verwarming uit (vorstbeveiliging
+        op 5 °C) geeft 0.
 
 
-        **Why under 0.3 °C is fine:** a thermostat turns the radiator on just below
-        the setpoint and off just above it, so a room swings about 1 °C around its
-        target. Averaged over a day, that swing alone leaves 0.1–0.3 °C of shortfall.
+        **Waarom minder dan 0,3 °C goed is:** een thermostaat zet de radiator aan
+        net onder de instelling en uit net erboven, dus een kamer schommelt zo''n
+        1 °C rond haar doel. Over een dag gemiddeld geeft die schommeling alleen al
+        0,1–0,3 °C tekort.
 
 
-        **When to act:** a day average of 0.7 °C or more (especially two days running),
-        or a room that stays more than 1 °C under its setpoint for over an hour. *What
-        to do now* at the top lists these for you.'
+        **Wanneer ingrijpen:** een daggemiddelde van 0,7 °C of meer (zeker twee dagen
+        op rij), of een kamer die langer dan een uur meer dan 1 °C onder haar instelling
+        blijft. *Wat nu te doen* bovenaan zet die voor je op een rij.'
       grid_options:
         columns: full
       type: markdown
     column_span: 1
     type: grid
   - cards:
-    - heading: Last 30 complete days
+    - heading: Laatste 30 volledige dagen
       heading_style: title
       icon: mdi:chart-bar
       type: heading
-    - content: '**Read the top two charts side by side:** left is how cold each day
-        was, right is how well the rooms kept up. Room bars that **grow on cold days**
-        mean the heating can''t keep up in the cold: start it earlier or raise the
-        flow temperature. Room bars on **mild days** point at a local problem such
-        as a stuck valve, a flat TRV battery or a schedule gap. A room that falls
-        short but is **barely used** (bottom charts) is usually fine.
+    - content: '**Lees de twee bovenste grafieken naast elkaar:** links hoe koud elke
+        dag was, rechts hoe goed de kamers bijbleven. Kamerbalken die **groeien op
+        koude dagen** betekenen dat de verwarming de kou niet bijhoudt: start ze vroeger
+        of verhoog de aanvoertemperatuur. Kamerbalken op **zachte dagen** wijzen op
+        een lokaal probleem, zoals een vastzittende kraan, een lege batterij in de
+        thermostaatkraan of een gat in het schema. Een kamer die tekortschiet maar
+        **amper gebruikt** wordt (onderste grafieken) is meestal geen probleem.
 
-        Today is left out until it is complete; see the tiles above. House DD and
-        weighted shortfall are logged once a day at 23:59. Hover a bar for exact values;
-        click a room in a legend to hide it.'
+        Vandaag telt pas mee als de dag voorbij is; zie de tegels hierboven. Graaddagen
+        van het huis en het gewogen tekort worden één keer per dag om 23:59 vastgelegd.
+        Ga met de muis over een balk voor de exacte waarden; klik een kamer in een
+        legende aan om ze te verbergen.'
       grid_options:
         columns: full
       text_only: true
       type: markdown
     - cards:
-      - content: '**House degree days** · how cold each day was
+      - content: '**Graaddagen huis** · hoe koud elke dag was
 
-          Taller bar = more heat needed. Grey because it describes the weather, not
-          a room.'
+          Hogere balk = meer warmte nodig. Grijs omdat dit het weer beschrijft, geen
+          kamer.'
         text_only: true
         type: markdown
-      - content: '**Room shortfall** · °C below setpoint, day average
+      - content: '**Kamertekort** · °C onder de instelling, daggemiddelde
 
-          One segment per room, stacked. A tall bar means several rooms fell short
-          that day.'
+          Eén segment per kamer, gestapeld. Een hoge balk betekent dat die dag meerdere
+          kamers tekortschoten.'
         text_only: true
         type: markdown
       - apex_config:
@@ -545,6 +564,7 @@ views:
         graph_span: 30d
         header:
           show: false
+        locale: nl
         series:
         - color: '#7f93a8'
           entity: sensor.degree_day_daily
@@ -552,7 +572,7 @@ views:
           group_by:
             duration: 1d
             func: last
-          name: House degree days
+          name: Graaddagen huis
           type: column
           yaxis_id: dd
         span:
@@ -563,7 +583,7 @@ views:
         - apex_config:
             tickAmount: 4
             title:
-              text: degree days
+              text: graaddagen
           decimals: 0
           id: dd
           min: 0
@@ -598,50 +618,51 @@ views:
             min: 0
             tickAmount: 4
             title:
-              text: °C below setpoint (sum of rooms)
+              text: °C onder instelling (som van kamers)
         graph_span: 30d
         header:
           show: false
+        locale: nl
         series:
         - color: '#3987e5'
           entity: sensor.degree_day_living_room
-          name: Living room
+          name: Woonkamer
         - color: '#d95926'
           entity: sensor.degree_day_kitchen
-          name: Kitchen
+          name: Keuken
         - color: '#199e70'
           entity: sensor.degree_day_guest_bedroom
-          name: Guest bedroom
+          name: Logeerkamer
         - color: '#c98500'
           entity: sensor.degree_day_bathroom
-          name: Bathroom
+          name: Badkamer
         - color: '#d55181'
           entity: sensor.degree_day_storage
-          name: Storage
+          name: Berging
         - color: '#008300'
           entity: sensor.degree_day_hall
-          name: Hall
+          name: Hal
         - color: '#9085e9'
           entity: sensor.degree_day_bedroom
-          name: Bedroom
+          name: Slaapkamer
         - color: '#e66767'
           entity: sensor.degree_day_marthe_bedroom
-          name: Marthe's room
+          name: Kamer Marthe
         span:
           end: day
           offset: -1d
         stacked: true
         type: custom:apexcharts-card
-      - content: '**Occupancy-weighted shortfall** · shortfall × share of day occupied
+      - content: '**Tekort gewogen naar gebruik** · tekort × deel van de dag in gebruik
 
-          The shortfall people actually felt. Bedroom and Marthe''s room have no occupancy
-          sensor.'
+          Het tekort dat mensen echt voelden. Slaapkamer en Kamer Marthe hebben geen
+          aanwezigheidssensor.'
         text_only: true
         type: markdown
-      - content: '**Room occupancy** · hours with activity per day
+      - content: '**Kamergebruik** · uren met activiteit per dag
 
-          Explains the weighting: a room nobody uses scores near zero even when it
-          is cold.'
+          Verklaart de weging: een kamer die niemand gebruikt scoort bijna nul, ook
+          als ze koud is.'
         text_only: true
         type: markdown
       - all_series_config:
@@ -675,29 +696,30 @@ views:
             min: 0
             tickAmount: 4
             title:
-              text: weighted °C (sum of rooms)
+              text: gewogen °C (som van kamers)
         graph_span: 30d
         header:
           show: false
+        locale: nl
         series:
         - color: '#3987e5'
           entity: sensor.degree_day_living_room_adjusted
-          name: Living room
+          name: Woonkamer
         - color: '#d95926'
           entity: sensor.degree_day_kitchen_adjusted
-          name: Kitchen
+          name: Keuken
         - color: '#199e70'
           entity: sensor.degree_day_guest_bedroom_adjusted
-          name: Guest bedroom
+          name: Logeerkamer
         - color: '#c98500'
           entity: sensor.degree_day_bathroom_adjusted
-          name: Bathroom
+          name: Badkamer
         - color: '#d55181'
           entity: sensor.degree_day_storage_adjusted
-          name: Storage
+          name: Berging
         - color: '#008300'
           entity: sensor.degree_day_hall_adjusted
-          name: Hall
+          name: Hal
         span:
           end: day
           offset: -1d
@@ -729,25 +751,26 @@ views:
         graph_span: 30d
         header:
           show: false
+        locale: nl
         series:
         - color: '#3987e5'
           entity: sensor.occupancy_living_room_daily
-          name: Living room
+          name: Woonkamer
         - color: '#d95926'
           entity: sensor.occupancy_kitchen_daily
-          name: Kitchen
+          name: Keuken
         - color: '#199e70'
           entity: sensor.occupancy_guest_bedroom_daily
-          name: Guest bedroom
+          name: Logeerkamer
         - color: '#c98500'
           entity: sensor.occupancy_bathroom_daily
-          name: Bathroom
+          name: Badkamer
         - color: '#d55181'
           entity: sensor.occupancy_storage_daily
-          name: Storage
+          name: Berging
         - color: '#008300'
           entity: sensor.occupancy_hall_daily
-          name: Hall
+          name: Hal
         span:
           end: day
           offset: -1d
@@ -756,7 +779,7 @@ views:
         - apex_config:
             tickAmount: 4
             title:
-              text: hours
+              text: uren
           decimals: 0
           id: hours
           min: 0
@@ -768,5 +791,5 @@ views:
     column_span: 3
     type: grid
   theme: Mushroom
-  title: Degree Days
+  title: Graaddagen
   type: sections
