@@ -15,5 +15,5 @@ views:
       type: custom:floorplan-panel-card
     column_span: 4
     type: grid
-  title: Floor plan
+  title: Grondplan
   type: sections

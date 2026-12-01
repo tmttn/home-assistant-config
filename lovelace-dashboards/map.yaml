@@ -17,5 +17,5 @@ views:
     theme_mode: auto
     type: map
   icon: mdi:map
-  title: Map
+  title: Kaart
   type: panel

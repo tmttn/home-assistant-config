@@ -37,13 +37,13 @@ views:
     column_span: 3
     type: grid
   - cards:
-    - heading: Last 24 hours
+    - heading: Laatste 24 uur
       icon: mdi:chart-timeline-variant
       type: heading
     - entities:
       - color: '#5fb88a'
         entity: sensor.bizzylectric_battery_level
-        name: Battery
+        name: Batterij
       grid_options:
         columns: full
       hours_to_show: 24
@@ -51,19 +51,19 @@ views:
     - entities:
       - color: '#6ea8e0'
         entity: sensor.bizzylectric_charger_power
-        name: Car
+        name: Auto
       - color: '#f0b453'
         entity: sensor.sb3_0_1av_41_570_grid_power
-        name: Solar
+        name: Zon
       grid_options:
         columns: full
       hours_to_show: 24
       type: history-graph
     - entities:
       - entity: input_select.ev_charging_session
-        name: Session
+        name: Sessie
       - entity: binary_sensor.bizzylectric_charge_cable
-        name: Cable
+        name: Kabel
       grid_options:
         columns: full
       hours_to_show: 24
@@ -71,7 +71,7 @@ views:
     column_span: 2
     type: grid
   - cards:
-    - heading: Charged per day
+    - heading: Geladen per dag
       icon: mdi:battery-charging-outline
       type: heading
     - chart_type: bar
@@ -79,7 +79,7 @@ views:
       entities:
       - color: '#6ea8e0'
         entity: sensor.bizzylectric_energy_added
-        name: Energy added
+        name: Geladen energie
       grid_options:
         columns: full
       hide_legend: true
@@ -101,19 +101,19 @@ views:
       - type: target-temperature
       grid_options:
         columns: 12
-      name: Climate
+      name: Klimaat
       type: tile
     - entity: switch.bizzylectric_defrost
       grid_options:
         columns: 6
-      name: Defrost
+      name: Ontdooien
       type: tile
     - entity: switch.bizzylectric_sentry_mode
       grid_options:
         columns: 6
-      name: Sentry
+      name: Schildwacht
       type: tile
     column_span: 2
     type: grid
-  title: Car
+  title: Auto
   type: sections

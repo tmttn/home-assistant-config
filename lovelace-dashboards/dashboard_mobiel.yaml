@@ -12,5 +12,5 @@ views:
   - type: custom:mobile-panel-card
   icon: mdi:home-variant-outline
   path: home
-  title: Home
+  title: Thuis
   type: panel
