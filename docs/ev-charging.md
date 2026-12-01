@@ -70,7 +70,8 @@ logging in again; the old automation configs are in the ha-mcp `edits` backups o
 | `sensor.ev_solar_surplus_2_min_average` | Statistics helper: 2-min time-weighted average (`average_linear`) of `sensor.ev_solar_surplus`. The P1 meter shows ~1 kW spikes for 5 s every 20–40 s (an appliance cycling), which reset any `for:` timer on the raw value; the solar start/stop rules use this average. |
 | `input_number.ev_solar_start_surplus` | A solar session starts once `sensor.ev_solar_surplus` stays above this for 5 min (default 500 W). |
 | `input_number.ev_solar_stop_surplus` | A solar session stops once `sensor.ev_solar_surplus` stays below this for 10 min (default 200 W). |
-| `sensor.ev_peak_safe_charging_amps` | Template helper: highest amps that keep grid import under this month's peak demand (min 2.5 kW) minus 300 W, capped at the charger's max. House load = grid minus `sensor.bizzylectric_charger_current` × 230 W while charging. |
+| `sensor.capacity_peak_this_month` | Template helper (since 2026-12-01): this month's capacity-tariff peak in W, i.e. `sensor.p1_meter_peak_demand_current_month` with the 2.5 kW minimum. During a month's first 15 min, and while the P1 value has not changed since the month started, only the minimum counts (the meter still shows last month's peak then). Single source for every cap below and the peak pushes; see [Capacity tariff](#capacity-tariff). |
+| `sensor.ev_peak_safe_charging_amps` | Template helper: highest amps that keep grid import under `sensor.capacity_peak_this_month` minus 300 W, capped at the charger's max. House load = grid minus `sensor.bizzylectric_charger_current` × 230 W while charging. |
 
 ## Automations
 
@@ -173,7 +174,12 @@ cache on the file's ETag, so a deployed edit shows up on the next reload without
 
 Flemish grid costs include a capacity tariff on the highest 15-minute average import of each month
 (`sensor.p1_meter_peak_demand_current_month`, minimum 2.5 kW). Grid and boost charging stay
-300 W under that peak, so charging the car never raises it. When even 5 A does not fit (early in the month, when
+300 W under that peak, so charging the car never raises it. Every cap and peak warning reads the peak
+through `sensor.capacity_peak_this_month` (template helper, since 2026-12-01): the P1 peak with the
+2.5 kW minimum, ignoring the value during a month's first 15 minutes and while it has not changed since
+the month started. The P1 meter keeps reporting last month's peak until the first quarter-hour is done:
+on 2026-12-01 it showed November's 6725 W until 00:14:32, so a grid session kept charging at 13 A
+and set December's peak at 3.3 kW in the very first quarter-hour. When even 5 A does not fit (early in the month, when
 the peak is still near the 2.5 kW minimum, plus a big load such as the oven), boost and grid sessions pause instead of setting a new peak.
 At the start of a month the cap drops to 2.2 kW, so with ~300–600 W night load the car charges at
 ~7–8 A instead of 13 A; `binary_sensor.ev_morning_target_charge_needed` already plans with those amps.

@@ -21,8 +21,12 @@
 #
 
 # Last month's capacity peak. The P1 monthly peak only rises within a month,
-# so a drop means it reset: keep the value from before the drop.
-# Seeded with October 2026's invoiced peak (7.68 kW) until the first reset.
+# so a drop means it reset: keep the value from before the drop. That is the
+# running max, or the trigger's from_state when the running max is missing:
+# the sensor was added on 2026-11-19, after November's peak was set, so the
+# running max was never filled and the December reset fell back to the
+# 7.68 kW seed (October's invoiced peak). November (6.72 kW) was set by hand
+# with pyscript.set_state.
 - triggers:
     - trigger: state
       entity_id: sensor.p1_meter_peak_demand_current_month
@@ -31,9 +35,11 @@
       unique_id: power_peak_demand_last_period
       unit_of_measurement: kW
       state: >
-        {% set prev = this.attributes.get("running_max") %}
+        {% set running = this.attributes.get("running_max") | float(0) %}
+        {% set before = trigger.from_state.state | float(0) if trigger.from_state else 0 %}
+        {% set prev = [running, before] | max %}
         {% set now_w = trigger.to_state.state | float(none) %}
-        {% if now_w is not none and prev is not none and now_w < prev %}
+        {% if now_w is not none and prev > 0 and now_w < prev %}
           {{ (prev / 1000) | round(2) }}
         {% else %}
           {{ this.state | float(7.68) }}
