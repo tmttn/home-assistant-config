@@ -11,7 +11,7 @@ Inventory of every push Home Assistant sends, as of 2026-12-01. Two kinds:
 ## Targets
 
 | Who | Plain (`notify.send_message` target) | Rich (action) |
-|---|---|---|
+| --- | --- | --- |
 | Both phones | `notify.phones` (UI notify group helper: `notify.bizzyphone` + `notify.tanja_iphone`) | `notify.all_iphones` (YAML group in `includes/notify.yaml`) |
 | Tom's iPhone | `notify.bizzyphone` | `notify.mobile_app_bizzyphone` |
 | Tanja's iPhone | `notify.tanja_iphone` (device "T-phone") | `notify.mobile_app_t_phone` |
@@ -26,7 +26,7 @@ two more YAML groups: `notify.all` (same members as `all_iphones`, merged into i
 ## Plain pushes
 
 | Automation / source | Target |
-|---|---|
+| --- | --- |
 | Adaptive lighting: notify manual_control | `notify.bizzyphone` |
 | Adaptive lighting: reset manual_control after 1 hour | `notify.bizzyphone` |
 | Car: preheat the Tesla before departure (car did not leave) | `notify.tanja_iphone` |
@@ -56,7 +56,7 @@ with the same tag; "buttons" are actionable notification actions; "interruption 
 attachment. Automations listed under both tables send a plain push on one branch and a rich one on another.
 
 | Automation | Action | Needs |
-|---|---|---|
+| --- | --- | --- |
 | Alarm clock: warn when the iPhone alarm sync did not run | `notify.mobile_app_bizzyphone` | interruption level, tag |
 | Car: ask Tanja to preheat the Tesla tomorrow | `notify.mobile_app_t_phone` | buttons, tag |
 | Climate: lower the heating when everyone has left | `notify.all_iphones` | buttons, tag |
