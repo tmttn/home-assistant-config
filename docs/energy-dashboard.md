@@ -20,7 +20,7 @@ own Energy panel (sidebar "Energy") still has the free date range and the native
 | House use now | inverter AC output + P1 power (import positive, export negative); includes the car |
 | Story line | export → what the grid pays against the buy price, and a hint to run big loads; solar → share the sun covers; grid → cost per hour; 15-minute demand above 90 % of the month peak → peak warning |
 | Flow | nested `custom:power-flow-card-plus` (sun, grid, house, car, gas today); built-in SVG until it loads |
-| Capacity peak | `p1_meter_active_average_demand` against `p1_meter_peak_demand_current_month`; billed peak (12-month mean) and capacity cost from the supplier entry; explains how the capacity tariff works |
+| Capacity peak | `p1_meter_active_average_demand` against `capacity_peak_this_month` (the P1 month peak with the 2.5 kW minimum, which ignores last month's peak during a month's first quarter-hour; see [ev-charging.md](ev-charging.md)); billed peak (12-month mean) and capacity cost from the supplier entry; explains how the capacity tariff works |
 | This month's bill | monthly power, gas and fixed cost; a month-end pace (from about day 4) compared with last month; this year and the supplier's year-end forecast for electricity, gas and water |
 | Using power now | measured plugs and the car, sorted, plus "everything else" (house use minus the measured devices) |
 
