@@ -8,6 +8,8 @@
  *     Energy    live use / solar / grid, a 12-hour chart, today and this month, prices
  *     Car       battery, range, charging, location and the quick controls
  *
+ * Text is Dutch with nl-BE number and date formats, whatever language HA itself uses.
+ *
  * Meant for a `panel: true` view on a dashboard whose header kiosk-mode hides on phones: the card
  * draws its own header (with a button that opens the HA sidebar) and a fixed bottom tab bar.
  * The open tab follows the URL hash (#rooms, #energy, …) so tabs can be deep-linked.
@@ -21,7 +23,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.0.1";
+const VERSION = "1.1.0";
 
 const E = {
   weather: "weather.home",
@@ -79,114 +81,114 @@ const E = {
 };
 
 const BINS = [
-  ["Paper", "sensor.limburg_net_papier"],
+  ["Papier", "sensor.limburg_net_papier"],
   ["GFT", "sensor.limburg_net_gft"],
   ["PMD", "sensor.limburg_net_pmd"],
-  ["Rest", "sensor.limburg_net_restafval"],
+  ["Restafval", "sensor.limburg_net_restafval"],
 ];
 
 const DOORS = [
-  ["binary_sensor.openclose_front_door", "Front door"],
-  ["binary_sensor.openclose_back_door", "Back door"],
-  ["binary_sensor.openclose_living_room_door", "Living room door"],
-  ["binary_sensor.openclose_storage_door", "Storage door"],
+  ["binary_sensor.openclose_front_door", "Voordeur"],
+  ["binary_sensor.openclose_back_door", "Achterdeur"],
+  ["binary_sensor.openclose_living_room_door", "Woonkamerdeur"],
+  ["binary_sensor.openclose_storage_door", "Bergingsdeur"],
 ];
 
 const MOTION = [
-  ["binary_sensor.front_door_motion", "Front door"],
-  ["binary_sensor.front_garden_motion_2", "Front garden"],
-  ["binary_sensor.porch_motion_2", "Porch"],
-  ["binary_sensor.motion_sensor_living_room", "Living room"],
+  ["binary_sensor.front_door_motion", "Voordeur"],
+  ["binary_sensor.front_garden_motion_2", "Voortuin"],
+  ["binary_sensor.porch_motion_2", "Portiek"],
+  ["binary_sensor.motion_sensor_living_room", "Woonkamer"],
   ["binary_sensor.motion_sensor_toilet", "Toilet"],
 ];
 
 const CAMERAS = [
-  { name: "Door", snapshot: "camera.front_door_snapshot", live: "camera.front_door_live_view" },
-  { name: "Garden", snapshot: "camera.front_garden_snapshot", live: "camera.front_garden_live_view" },
-  { name: "Porch", snapshot: "camera.porch_snapshot", live: "camera.porch_live_view" },
+  { name: "Deur", snapshot: "camera.front_door_snapshot", live: "camera.front_door_live_view" },
+  { name: "Tuin", snapshot: "camera.front_garden_snapshot", live: "camera.front_garden_live_view" },
+  { name: "Portiek", snapshot: "camera.porch_snapshot", live: "camera.porch_live_view" },
 ];
 
 const BATTERIES = [
-  ["sensor.keypad_back_door_battery_level", "Keypad"],
-  ["sensor.front_door_battery_level_2", "Door camera"],
-  ["sensor.front_garden_battery", "Garden camera"],
-  ["sensor.porch_battery", "Porch camera"],
+  ["sensor.keypad_back_door_battery_level", "Toetsenpaneel"],
+  ["sensor.front_door_battery_level_2", "Deurcamera"],
+  ["sensor.front_garden_battery", "Tuincamera"],
+  ["sensor.porch_battery", "Portiekcamera"],
 ];
 
 const ACTIONS = [
-  { name: "Wake up", icon: "mdi:weather-sunset-up", color: "#f0b453",
+  { name: "Opstaan", icon: "mdi:weather-sunset-up", color: "#f0b453",
     service: "input_select.select_option", data: { entity_id: "input_select.sleep_mode", option: "off" } },
-  { name: "Sleep", icon: "mdi:weather-night", color: "#8f94f2",
+  { name: "Slapen", icon: "mdi:weather-night", color: "#8f94f2",
     service: "script.turn_on", data: { entity_id: "script.going_to_sleep" } },
-  { name: "Arrive", icon: "mdi:home-import-outline", color: "#5fb97c",
+  { name: "Thuiskomen", icon: "mdi:home-import-outline", color: "#5fb97c",
     service: "script.turn_on", data: { entity_id: "script.arriving" } },
-  { name: "Leave", icon: "mdi:home-export-outline", color: "#e8975a",
+  { name: "Vertrekken", icon: "mdi:home-export-outline", color: "#e8975a",
     service: "script.turn_on", data: { entity_id: "script.leaving" } },
 ];
 
 const HEATING = [
-  ["Low", "script.set_low_temperature"],
-  ["Mid", "script.set_moderate_temperature"],
-  ["High", "script.set_high_temperature"],
+  ["Laag", "script.set_low_temperature"],
+  ["Midden", "script.set_moderate_temperature"],
+  ["Hoog", "script.set_high_temperature"],
 ];
 
 /* the same rooms as the Overview's house-rooms-card */
 const FLOORS = [
-  { name: "Ground floor", rooms: [
-    { name: "Living room", icon: "mdi:sofa-outline", climate: "climate.living_room", lights: "light.living_room_lights",
+  { name: "Gelijkvloers", rooms: [
+    { name: "Woonkamer", icon: "mdi:sofa-outline", climate: "climate.living_room", lights: "light.living_room_lights",
       door: "binary_sensor.openclose_living_room_door",
       zones: [
-        { entity: "light.living_room_dining_table_lights", name: "Dining", icon: "mdi:silverware-fork-knife" },
-        { entity: "light.living_room_middle_lights", name: "Middle", icon: "mdi:ceiling-light-outline" },
-        { entity: "light.living_room_playing_corner_lights", name: "Corner", icon: "mdi:lamp-outline" },
-        { entity: "switch.hue_plug", name: "Reading", icon: "mdi:floor-lamp-outline" },
-        { entity: "switch.shelly_kerstboom", name: "Tree", icon: "mdi:pine-tree" },
+        { entity: "light.living_room_dining_table_lights", name: "Eettafel", icon: "mdi:silverware-fork-knife" },
+        { entity: "light.living_room_middle_lights", name: "Midden", icon: "mdi:ceiling-light-outline" },
+        { entity: "light.living_room_playing_corner_lights", name: "Speelhoek", icon: "mdi:lamp-outline" },
+        { entity: "switch.hue_plug", name: "Leeslamp", icon: "mdi:floor-lamp-outline" },
+        { entity: "switch.shelly_kerstboom", name: "Kerstboom", icon: "mdi:pine-tree" },
       ],
       scenes: [
-        { name: "Cozy", icon: "mdi:candle", script: "script.cozy_lights_living_room" },
-        { name: "White", icon: "mdi:white-balance-sunny", script: "script.white_lights_living_room" },
+        { name: "Gezellig", icon: "mdi:candle", script: "script.cozy_lights_living_room" },
+        { name: "Wit", icon: "mdi:white-balance-sunny", script: "script.white_lights_living_room" },
       ] },
-    { name: "Kitchen", icon: "mdi:countertop-outline", climate: "climate.kitchen", lights: "light.kitchen_lights",
+    { name: "Keuken", icon: "mdi:countertop-outline", climate: "climate.kitchen", lights: "light.kitchen_lights",
       door: "binary_sensor.openclose_back_door",
       zones: [{ entity: "switch.espresso_machine", name: "Espresso", icon: "mdi:coffee-maker-outline", kind: "device" }] },
-    { name: "Hall", icon: "mdi:stairs", climate: "climate.hall", lights: "light.upper_hall_lights",
+    { name: "Hal", icon: "mdi:stairs", climate: "climate.hall", lights: "light.upper_hall_lights",
       door: "binary_sensor.openclose_front_door" },
-    { name: "Storage", icon: "mdi:archive-outline", climate: "climate.storage", door: "binary_sensor.openclose_storage_door" },
+    { name: "Berging", icon: "mdi:archive-outline", climate: "climate.storage", door: "binary_sensor.openclose_storage_door" },
     { name: "Toilet", icon: "mdi:toilet", lights: "light.toilet" },
-    { name: "Outside", icon: "mdi:tree-outline", temperature: { entity: "weather.home", attribute: "temperature" },
+    { name: "Buiten", icon: "mdi:tree-outline", temperature: { entity: "weather.home", attribute: "temperature" },
       zones: [
-        { entity: "light.outside_lights", name: "Terrace", icon: "mdi:outdoor-lamp" },
-        { entity: "light.porch_light", name: "Porch", icon: "mdi:coach-lamp" },
-        { entity: "light.front_garden_light", name: "Garden", icon: "mdi:post-lamp" },
+        { entity: "light.outside_lights", name: "Terras", icon: "mdi:outdoor-lamp" },
+        { entity: "light.porch_light", name: "Portiek", icon: "mdi:coach-lamp" },
+        { entity: "light.front_garden_light", name: "Tuin", icon: "mdi:post-lamp" },
       ] },
   ] },
-  { name: "First floor", rooms: [
-    { name: "Bedroom", icon: "mdi:bed-outline", climate: "climate.bedroom", lights: "light.bedroom_lights",
+  { name: "Verdieping", rooms: [
+    { name: "Slaapkamer", icon: "mdi:bed-outline", climate: "climate.bedroom", lights: "light.bedroom_lights",
       zones: [
-        { entity: "light.bedroom_ceiling_lights", name: "Ceiling", icon: "mdi:ceiling-light-outline" },
-        { entity: "light.bedroom_bedside_tom", name: "Bedside", icon: "mdi:lamp-outline" },
+        { entity: "light.bedroom_ceiling_lights", name: "Plafond", icon: "mdi:ceiling-light-outline" },
+        { entity: "light.bedroom_bedside_tom", name: "Bedlamp", icon: "mdi:lamp-outline" },
       ] },
-    { name: "Bathroom", icon: "mdi:shower-head", climate: "climate.bathroom", lights: "light.bathroom_lights",
-      zones: [{ entity: "switch.shelly_bathroom", name: "Radiator boost", icon: "mdi:radiator", kind: "device" }],
-      scenes: [{ name: "Light therapy", icon: "mdi:palette-outline", script: "script.color_loop_bathroom" }] },
-    { name: "Guest room", icon: "mdi:bed-single-outline", climate: "climate.guest_bedroom", lights: "light.guest_bedroom_lights",
-      zones: [{ entity: "light.guest_bedroom_bed_reading", name: "Bedside", icon: "mdi:lamp-outline" }] },
+    { name: "Badkamer", icon: "mdi:shower-head", climate: "climate.bathroom", lights: "light.bathroom_lights",
+      zones: [{ entity: "switch.shelly_bathroom", name: "Radiatorboost", icon: "mdi:radiator", kind: "device" }],
+      scenes: [{ name: "Lichttherapie", icon: "mdi:palette-outline", script: "script.color_loop_bathroom" }] },
+    { name: "Logeerkamer", icon: "mdi:bed-single-outline", climate: "climate.guest_bedroom", lights: "light.guest_bedroom_lights",
+      zones: [{ entity: "light.guest_bedroom_bed_reading", name: "Bedlamp", icon: "mdi:lamp-outline" }] },
     { name: "Marthe", icon: "mdi:teddy-bear", climate: "climate.bedroom_marthe", lights: "light.marthe_bedroom" },
   ] },
 ];
 
 const TABS = [
-  { id: "home", name: "Home", icon: "mdi:home-variant-outline" },
-  { id: "rooms", name: "Rooms", icon: "mdi:floor-plan" },
-  { id: "security", name: "Security", icon: "mdi:shield-home-outline" },
-  { id: "energy", name: "Energy", icon: "mdi:lightning-bolt-outline" },
-  { id: "car", name: "Car", icon: "mdi:car-electric-outline" },
+  { id: "home", name: "Thuis", icon: "mdi:home-variant-outline" },
+  { id: "rooms", name: "Kamers", icon: "mdi:floor-plan" },
+  { id: "security", name: "Beveiliging", icon: "mdi:shield-home-outline" },
+  { id: "energy", name: "Energie", icon: "mdi:lightning-bolt-outline" },
+  { id: "car", name: "Auto", icon: "mdi:car-electric-outline" },
 ];
 
 const WEATHER = {
-  "clear-night": "Clear", cloudy: "Cloudy", exceptional: "Exceptional", fog: "Fog", hail: "Hail",
-  lightning: "Thunder", "lightning-rainy": "Thunderstorm", partlycloudy: "Partly cloudy", pouring: "Pouring",
-  rainy: "Rain", snowy: "Snow", "snowy-rainy": "Sleet", sunny: "Sunny", windy: "Windy", "windy-variant": "Windy",
+  "clear-night": "Helder", cloudy: "Bewolkt", exceptional: "Uitzonderlijk", fog: "Mist", hail: "Hagel",
+  lightning: "Onweer", "lightning-rainy": "Onweersbui", partlycloudy: "Half bewolkt", pouring: "Stortregen",
+  rainy: "Regen", snowy: "Sneeuw", "snowy-rainy": "Natte sneeuw", sunny: "Zonnig", windy: "Winderig", "windy-variant": "Winderig",
 };
 
 const WEATHER_ICON = {
@@ -198,13 +200,13 @@ const WEATHER_ICON = {
 };
 
 const ALARM = {
-  disarmed: { name: "Disarmed", icon: "mdi:shield-off-outline", tone: "muted" },
-  armed_home: { name: "Armed home", icon: "mdi:shield-home", tone: "good" },
-  armed_away: { name: "Armed away", icon: "mdi:shield-lock", tone: "good" },
-  armed_night: { name: "Armed night", icon: "mdi:shield-moon", tone: "good" },
-  arming: { name: "Arming…", icon: "mdi:shield-sync-outline", tone: "warn" },
-  pending: { name: "Pending…", icon: "mdi:shield-alert-outline", tone: "warn" },
-  triggered: { name: "Triggered!", icon: "mdi:shield-alert", tone: "alert" },
+  disarmed: { name: "Uitgeschakeld", icon: "mdi:shield-off-outline", tone: "muted" },
+  armed_home: { name: "Aan (thuis)", icon: "mdi:shield-home", tone: "good" },
+  armed_away: { name: "Aan (weg)", icon: "mdi:shield-lock", tone: "good" },
+  armed_night: { name: "Aan (nacht)", icon: "mdi:shield-moon", tone: "good" },
+  arming: { name: "Schakelt in…", icon: "mdi:shield-sync-outline", tone: "warn" },
+  pending: { name: "Wacht op code…", icon: "mdi:shield-alert-outline", tone: "warn" },
+  triggered: { name: "Alarm!", icon: "mdi:shield-alert", tone: "alert" },
 };
 
 /* ---------- style ---------- */
@@ -479,7 +481,9 @@ const num = (hass, id) => {
   const n = st ? Number(st.state) : NaN;
   return Number.isFinite(n) ? n : null;
 };
-const lang = (hass) => hass?.locale?.language || hass?.language || "en";
+/* the cards speak Dutch with Belgian number and date formats, whatever language Home Assistant itself uses */
+const LOCALE = "nl-BE";
+const lang = () => LOCALE;
 
 function fmt(hass, value, decimals = 0) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return "—";
@@ -519,6 +523,25 @@ function binDate(st) {
 }
 
 const pretty = (s) => String(s || "").replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+
+/* state words in Dutch; HA's own formatter would answer in its UI language (en) */
+const COVER = { open: "open", closed: "dicht", opening: "gaat open", closing: "gaat dicht", stopped: "gestopt" };
+const VACUUM = { cleaning: "stofzuigt", docked: "in het dock", returning: "keert terug", paused: "gepauzeerd", idle: "inactief", error: "fout" };
+/* the Roborock's own status text (xiaomi_miio `status` attribute) */
+const VAC_STATUS = {
+  Starting: "start", "Charger disconnected": "laadstation los", Idle: "inactief", "Remote control active": "afstandsbediening",
+  Cleaning: "stofzuigt", "Returning home": "keert terug", "Manual mode": "manueel", Charging: "laadt",
+  "Charging problem": "laadprobleem", Paused: "gepauzeerd", "Spot cleaning": "plek poetsen", Error: "fout",
+  "Shutting down": "schakelt uit", Updating: "update", Docking: "naar het dock", "Going to target": "naar doel",
+  "Zoned cleaning": "zone poetsen", "Segment cleaning": "kamer poetsen", "Charging complete": "opgeladen",
+  "Device offline": "offline",
+};
+const CHARGING = { starting: "start", charging: "laadt", stopped: "gestopt", complete: "opgeladen", disconnected: "niet ingeplugd", no_power: "geen stroom" };
+const SESSION = { idle: "rust", solar: "zon", grid: "net", boost: "boost" };
+/* a state through one of the maps above, else the raw state made readable */
+const word = (map, s) => (map[s] ? pretty(map[s]) : pretty(s));
+/* a person or tracker: home/away in Dutch, a zone by its own name */
+const where = (s) => (s === "home" ? "Thuis" : s === "not_home" ? "Weg" : pretty(s));
 
 /* ---------- card ---------- */
 
@@ -772,21 +795,21 @@ class MobilePanelCard extends HTMLElement {
     const e = this._e;
     const out = [];
     const alarm = h.states[e.alarm]?.state;
-    if (alarm === "triggered") out.push({ tone: "var(--mp-alert)", icon: "mdi:shield-alert", text: "Alarm triggered", tab: "security", sec: true });
+    if (alarm === "triggered") out.push({ tone: "var(--mp-alert)", icon: "mdi:shield-alert", text: "Alarm gaat af", tab: "security", sec: true });
     const open = DOORS.filter(([id]) => isOn(h.states[id])).map(([id, n]) => ({ n, since: h.states[id].last_changed }));
     if (open.length) {
       out.push({ tone: "var(--mp-alert)", icon: "mdi:door-open", sec: true, tab: "security",
-        text: open.length === 1 ? `${open[0].n} open` : `${open.length} doors open`,
-        sub: open.length === 1 ? `Opened ${relTime(h, open[0].since)}` : open.map((o) => o.n).join(", ") });
+        text: open.length === 1 ? `${open[0].n} open` : `${open.length} deuren open`,
+        sub: open.length === 1 ? `Geopend ${relTime(h, open[0].since)}` : open.map((o) => o.n).join(", ") });
     }
     if (isOn(h.states[e.vacuum_water])) {
-      out.push({ tone: "var(--mp-warn)", icon: "mdi:water-off-outline", text: "Vacuum water tank empty", entity: e.vacuum });
+      out.push({ tone: "var(--mp-warn)", icon: "mdi:water-off-outline", text: "Waterreservoir stofzuiger leeg", entity: e.vacuum });
     }
     const w = h.states[e.washer];
     if (isOn(w)) {
       const left = num(h, e.washer_left);
-      out.push({ tone: "var(--primary-color)", icon: "mdi:washing-machine", text: "Washer running",
-        sub: left !== null ? `${fmt(h, left)} min left` : `started ${relTime(h, w.last_changed)}`, entity: e.washer });
+      out.push({ tone: "var(--primary-color)", icon: "mdi:washing-machine", text: "Wasmachine draait",
+        sub: left !== null ? `nog ${fmt(h, left)} min` : `gestart ${relTime(h, w.last_changed)}`, entity: e.washer });
     }
     const bins = new Map();
     for (const [name, id] of BINS) {
@@ -800,12 +823,12 @@ class MobilePanelCard extends HTMLElement {
     }
     for (const [diff, names] of [...bins.entries()].sort((a, b) => a[0] - b[0])) {
       out.push({ tone: "var(--mp-good)", icon: "mdi:trash-can-outline",
-        text: `${names.join(", ")} ${diff === 0 ? "today" : "tomorrow"}`, sub: diff === 1 ? "Put the bin out tonight" : "" });
+        text: `${names.join(", ")} ${diff === 0 ? "vandaag" : "morgen"}`, sub: diff === 1 ? "Vanavond buitenzetten" : "" });
     }
     const batt = num(h, e.car_battery);
     const plugged = !["disconnected", "unknown", "unavailable"].includes(h.states[e.car_charging]?.state || "disconnected");
     if (batt !== null && batt < 20 && !plugged) {
-      out.push({ tone: "var(--mp-warn)", icon: "mdi:battery-low", text: `Car at ${fmt(h, batt)}%`, sub: "Not plugged in", tab: "car" });
+      out.push({ tone: "var(--mp-warn)", icon: "mdi:battery-low", text: `Auto op ${fmt(h, batt)}%`, sub: "Niet ingeplugd", tab: "car" });
     }
     return out;
   }
@@ -821,7 +844,7 @@ class MobilePanelCard extends HTMLElement {
     const st = this._hass.states[c.snapshot];
     const pic = st?.attributes.entity_picture;
     const src = pic ? (this._hass.hassUrl ? this._hass.hassUrl(pic) : pic) : "";
-    return `<button class="cam" data-act="more-info" data-entity="${esc(c.live || c.snapshot)}" aria-label="${esc(c.name)} camera">
+    return `<button class="cam" data-act="more-info" data-entity="${esc(c.live || c.snapshot)}" aria-label="Camera ${esc(c.name)}">
       ${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : ""}<span><i></i>${esc(c.name)}</span></button>`;
   }
 
@@ -837,16 +860,16 @@ class MobilePanelCard extends HTMLElement {
     const h = this._hass;
     const e = this._e;
     const hour = new Date().getHours();
-    const greet = hour < 6 ? "Good night" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+    const greet = hour < 6 ? "Goedenacht" : hour < 12 ? "Goedemorgen" : hour < 18 ? "Goedemiddag" : "Goedenavond";
     const date = new Intl.DateTimeFormat(lang(h), { weekday: "short", day: "numeric", month: "short" }).format(new Date());
     const wx = h.states[e.weather];
     const outside = num(h, e.outside) ?? (wx ? Number(wx.attributes.temperature) : null);
     const inside = Number(h.states[e.inside]?.attributes.current_temperature);
-    const wxBtn = `<button class="iconbtn" data-act="more-info" data-entity="${esc(e.weather)}" aria-label="Weather"
+    const wxBtn = `<button class="iconbtn" data-act="more-info" data-entity="${esc(e.weather)}" aria-label="Weer"
       style="width:auto;padding:0 12px;border-radius:20px;gap:6px;display:flex;color:var(--mp-text)">
       <ha-icon icon="${WEATHER_ICON[wx?.state] || "mdi:weather-cloudy"}"></ha-icon>
       <span class="num" style="font-size:15px">${fmt(h, outside, 0)}°</span></button>`;
-    const sub = `${esc(date)} · ${esc(WEATHER[wx?.state] || pretty(wx?.state))}${Number.isFinite(inside) ? ` · ${fmt(h, inside, 1)}° inside` : ""}`;
+    const sub = `${esc(date)} · ${esc(WEATHER[wx?.state] || pretty(wx?.state))}${Number.isFinite(inside) ? ` · ${fmt(h, inside, 1)}° binnen` : ""}`;
 
     // people
     const people = e.people.map((id) => {
@@ -854,14 +877,14 @@ class MobilePanelCard extends HTMLElement {
       if (!st) return "";
       const home = st.state === "home";
       const pic = st.attributes.entity_picture;
-      const where = home ? "Home" : st.state === "not_home" ? "Away" : pretty(st.state);
+      const place = where(st.state);
       const name = (st.attributes.friendly_name || id).split(" ")[0];
       return `<button class="person ${home ? "home" : "away"}" data-act="more-info" data-entity="${esc(id)}">
         ${pic ? `<img src="${esc(h.hassUrl ? h.hassUrl(pic) : pic)}" alt="">` : `<span class="ph"><ha-icon icon="mdi:account"></ha-icon></span>`}
-        <span>${esc(name)} <span class="st">· ${esc(where)}</span></span></button>`;
+        <span>${esc(name)} <span class="st">· ${esc(place)}</span></span></button>`;
     });
     if (isOn(h.states[e.guest])) people.push(`<button class="person home" data-act="toggle" data-entity="${esc(e.guest)}" data-hold="${esc(e.guest)}">
-      <span class="ph"><ha-icon icon="mdi:account-multiple"></ha-icon></span><span>Guests <span class="st">· on</span></span></button>`);
+      <span class="ph"><ha-icon icon="mdi:account-multiple"></ha-icon></span><span>Gasten <span class="st">· aan</span></span></button>`);
 
     const alerts = this._alerts();
 
@@ -883,25 +906,25 @@ class MobilePanelCard extends HTMLElement {
 
     const tiles = `<div class="tiles">
       <button class="card tile" style="--accent:var(--mp-home)" data-act="tab" data-tab="energy">
-        <span class="h"><ha-icon icon="mdi:home-lightning-bolt-outline"></ha-icon>Using now</span>
+        <span class="h"><ha-icon icon="mdi:home-lightning-bolt-outline"></ha-icon>Verbruik nu</span>
         <span class="big num">${uw.v}<small>${uw.u}</small></span>
-        <span class="foot">€${fmt(h, cost, 2)} today${grid !== null && grid < 0 ? ` · selling ${gw.v} ${gw.u}` : ""}</span>
+        <span class="foot">€ ${fmt(h, cost, 2)}${grid !== null && grid < 0 ? ` · ${gw.v} ${gw.u} terug` : " vandaag"}</span>
       </button>
       <button class="card tile" style="--accent:var(--mp-sun)" data-act="tab" data-tab="energy">
-        <span class="h"><ha-icon icon="mdi:solar-power-variant-outline"></ha-icon>Solar</span>
+        <span class="h"><ha-icon icon="mdi:solar-power-variant-outline"></ha-icon>Zon</span>
         <span class="big num">${sw.v}<small>${sw.u}</small></span>
-        <span class="foot">${fmt(h, (num(h, e.solar_today) ?? 0) / 1000, 1)} kWh today</span>
+        <span class="foot">${fmt(h, (num(h, e.solar_today) ?? 0) / 1000, 1)} kWh vandaag</span>
       </button>
       <button class="card tile" style="--accent:var(--mp-car)" data-act="tab" data-tab="car">
-        <span class="h"><ha-icon icon="${chg === "charging" ? "mdi:battery-charging" : "mdi:car-electric-outline"}"></ha-icon>Car</span>
+        <span class="h"><ha-icon icon="${chg === "charging" ? "mdi:battery-charging" : "mdi:car-electric-outline"}"></ha-icon>Auto</span>
         <span class="big num">${fmt(h, batt, 0)}<small>%</small></span>
         <div class="bar"><i style="width:${Math.max(0, Math.min(100, batt ?? 0))}%"></i></div>
-        <span class="foot">${chg === "charging" ? `Charging ${fmt(h, carPow, 1)} kW` : `${fmt(h, range, 0)} km`}</span>
+        <span class="foot">${chg === "charging" ? `Laadt ${fmt(h, carPow, 1)} kW` : `${fmt(h, range, 0)} km`}</span>
       </button>
       <button class="card tile" style="--accent:var(--mp-${al.tone === "muted" ? "grid" : al.tone})" data-act="tab" data-tab="security">
         <span class="h"><ha-icon icon="${al.icon}"></ha-icon>Alarm</span>
         <span class="big" style="font-size:20px;font-weight:400">${esc(al.name)}</span>
-        <span class="foot">${DOORS.some(([id]) => isOn(h.states[id])) ? "A door is open" : "All doors closed"}</span>
+        <span class="foot">${DOORS.some(([id]) => isOn(h.states[id])) ? "Er staat een deur open" : "Alle deuren dicht"}</span>
       </button></div>`;
 
     // home actions
@@ -909,10 +932,10 @@ class MobilePanelCard extends HTMLElement {
       data-data='${esc(JSON.stringify(a.data))}' style="--c:${a.color}">
       <span class="ic"><ha-icon icon="${a.icon}"></ha-icon></span>${esc(a.name)}</button>`).join("");
     const sleep = h.states[e.sleep]?.state;
-    const sleepSeg = [["off", "Awake"], ["half", "Half"], ["total", "Asleep"]].map(([o, n]) =>
+    const sleepSeg = [["off", "Wakker"], ["half", "Half"], ["total", "Slaapt"]].map(([o, n]) =>
       `<button class="${sleep === o ? "sel" : ""}" data-act="select" data-entity="${esc(e.sleep)}" data-option="${o}">${n}</button>`).join("");
-    const modes = [[e.vacation, "Vacation", "mdi:palm-tree"], [e.guest, "Guests", "mdi:account-multiple-outline"],
-      [e.auto_temp, "Auto temp", "mdi:thermostat-auto"]].map(([id, n, ic]) => {
+    const modes = [[e.vacation, "Vakantie", "mdi:palm-tree"], [e.guest, "Gasten", "mdi:account-multiple-outline"],
+      [e.auto_temp, "Auto-temp", "mdi:thermostat-auto"]].map(([id, n, ic]) => {
       const on = isOn(h.states[id]);
       return `<button class="pill ${on ? "on" : ""}" data-act="toggle" data-entity="${esc(id)}" data-hold="${esc(id)}" aria-pressed="${on}">
         <ha-icon icon="${ic}"></ha-icon>${n}</button>`;
@@ -922,36 +945,36 @@ class MobilePanelCard extends HTMLElement {
     const manualIds = ["switch.adaptive_lighting_default", "switch.adaptive_lighting_half_and_full", "switch.adaptive_lighting_half_and_dim"]
       .flatMap((id) => h.states[id]?.attributes.manual_control || []);
     const manual = manualIds.length
-      ? `<div class="manual"><span>Manual:</span><b>${esc([...new Set(manualIds)].map((id) => h.states[id]?.attributes.friendly_name || id).join(", "))}</b>
-        <button data-act="run" data-service="script.turn_on" data-data='${esc(JSON.stringify({ entity_id: "script.reset_adaptive_lighting" }))}'>Reset</button></div>`
+      ? `<div class="manual"><span>Manueel:</span><b>${esc([...new Set(manualIds)].map((id) => h.states[id]?.attributes.friendly_name || id).join(", "))}</b>
+        <button data-act="run" data-service="script.turn_on" data-data='${esc(JSON.stringify({ entity_id: "script.reset_adaptive_lighting" }))}'>Herstel</button></div>`
       : "";
     const offArmed = this._armed === "everything-off";
     const actionsCard = `<div class="card stack">
       <div class="actions">${acts}</div>
-      <div class="lbl">Sleep mode</div><div class="seg">${sleepSeg}</div>
-      <div class="lbl">Modes</div><div class="pills">${modes}</div>
-      <div class="lbl">Heating</div><div class="pills">${heat}</div>
+      <div class="lbl">Slaapstand</div><div class="seg">${sleepSeg}</div>
+      <div class="lbl">Modi</div><div class="pills">${modes}</div>
+      <div class="lbl">Verwarming</div><div class="pills">${heat}</div>
       ${manual}
       <button class="wide ${offArmed ? "armed" : ""}" data-act="run" ${this._confirmAttrs("everything-off")} data-service="script.turn_on"
         data-data='${esc(JSON.stringify({ entity_id: "script.turn_off_everything_non_automatic" }))}'>
-        <ha-icon icon="mdi:power"></ha-icon>${offArmed ? "Tap again to switch everything off" : "Everything off"}</button>
+        <ha-icon icon="mdi:power"></ha-icon>${offArmed ? "Tik opnieuw om alles uit te zetten" : "Alles uit"}</button>
     </div>`;
 
     const lit = this._lit();
     const litCard = `<div class="card">${lit.length
       ? `<div class="pills">${lit.map((l) => `<button class="pill on" data-act="toggle" data-entity="${esc(l.entity)}" data-hold="${esc(l.entity)}">
           <ha-icon icon="${esc(l.icon || "mdi:lightbulb-outline")}"></ha-icon>${esc(l.name)}</button>`).join("")}</div>`
-      : '<div class="empty">All lights are off.</div>'}</div>`;
+      : '<div class="empty">Alle lichten zijn uit.</div>'}</div>`;
 
     return `${this._top(greet, sub, wxBtn)}
       <div class="people">${people.join("")}</div>
       ${alerts.length ? `<div class="alerts">${alerts.map((a) => this._alertRow(a)).join("")}</div>` : ""}
       ${tiles}
-      <div class="sect">Home</div>${actionsCard}
-      <div class="sect">Lights on${lit.length ? ` <span class="num">· ${lit.length}</span>` : ""}
-        ${lit.length ? `<button class="link" data-act="off" data-entities="${esc(lit.map((l) => l.entity).join(","))}">All off</button>` : ""}</div>
+      <div class="sect">Huis</div>${actionsCard}
+      <div class="sect">Lichten aan${lit.length ? ` <span class="num">· ${lit.length}</span>` : ""}
+        ${lit.length ? `<button class="link" data-act="off" data-entities="${esc(lit.map((l) => l.entity).join(","))}">Alles uit</button>` : ""}</div>
       ${litCard}
-      <div class="sect">Cameras<button class="link" data-act="tab" data-tab="security">Security</button></div>
+      <div class="sect">Camera's<button class="link" data-act="tab" data-tab="security">Beveiliging</button></div>
       <div class="cams">${CAMERAS.map((c) => this._camImg(c)).join("")}</div>`;
   }
 
@@ -969,16 +992,16 @@ class MobilePanelCard extends HTMLElement {
     let main;
     if (r.lights) {
       main = `<button class="main ${groupOn ? "on" : ""}" data-act="toggle" data-entity="${esc(r.lights)}" data-hold="${esc(r.lights)}"
-        aria-label="${esc(r.name)} lights">${icon}</button>`;
+        aria-label="Verlichting ${esc(r.name)}">${icon}</button>`;
     } else if (lightZones.length) {
       main = `<button class="main ${zonesOn ? "on" : ""}" data-act="all" data-entities="${esc(lightZones.map((z) => z.entity).join(","))}"
-        aria-label="${esc(r.name)} lights">${icon}</button>`;
+        aria-label="Verlichting ${esc(r.name)}">${icon}</button>`;
     } else main = `<span class="main static">${icon}</span>`;
 
     const bits = [];
-    if (doors.length) bits.push(`<span class="alert">${doors.length > 1 ? "Doors" : "Door"} open</span>`);
-    if (lightZones.length > 1) bits.push(zonesOn ? `${zonesOn} of ${lightZones.length} on` : "Lights off");
-    else if (r.lights || lightZones.length) bits.push(lit ? "Lights on" : "Lights off");
+    if (doors.length) bits.push(`<span class="alert">${doors.length > 1 ? "Deuren" : "Deur"} open</span>`);
+    if (lightZones.length > 1) bits.push(zonesOn ? `${zonesOn} van ${lightZones.length} aan` : "Lichten uit");
+    else if (r.lights || lightZones.length) bits.push(lit ? "Lichten aan" : "Lichten uit");
 
     const cl = r.climate && h.states[r.climate];
     let temp = "";
@@ -990,12 +1013,12 @@ class MobilePanelCard extends HTMLElement {
       temp = `<button class="temp" data-act="more-info" data-entity="${esc(r.climate)}">
         <span class="now num">${Number.isFinite(cur) ? fmt(h, cur, 1) : "—"}<small>°</small></span></button>`;
       stepper = cl.state === "off"
-        ? `<div class="stepper"><span class="lab"><ha-icon icon="mdi:radiator-off"></ha-icon>Heating off</span>
-            <button data-act="more-info" data-entity="${esc(r.climate)}" aria-label="Thermostat"><ha-icon icon="mdi:tune-variant"></ha-icon></button></div>`
-        : `<div class="stepper"><span class="lab ${heating ? "heating" : ""}"><ha-icon icon="${heating ? "mdi:fire" : "mdi:thermostat"}"></ha-icon>${heating ? "Heating to" : "Set to"}</span>
-            <button data-act="temp" data-entity="${esc(r.climate)}" data-dir="-1" aria-label="Lower"><ha-icon icon="mdi:minus"></ha-icon></button>
+        ? `<div class="stepper"><span class="lab"><ha-icon icon="mdi:radiator-off"></ha-icon>Verwarming uit</span>
+            <button data-act="more-info" data-entity="${esc(r.climate)}" aria-label="Thermostaat"><ha-icon icon="mdi:tune-variant"></ha-icon></button></div>`
+        : `<div class="stepper"><span class="lab ${heating ? "heating" : ""}"><ha-icon icon="${heating ? "mdi:fire" : "mdi:thermostat"}"></ha-icon>${heating ? "Verwarmt naar" : "Ingesteld op"}</span>
+            <button data-act="temp" data-entity="${esc(r.climate)}" data-dir="-1" aria-label="Lager"><ha-icon icon="mdi:minus"></ha-icon></button>
             <span class="set num">${Number.isFinite(goal) ? fmt(h, goal, goal % 1 ? 1 : 0) : "—"}°</span>
-            <button data-act="temp" data-entity="${esc(r.climate)}" data-dir="1" aria-label="Raise"><ha-icon icon="mdi:plus"></ha-icon></button></div>`;
+            <button data-act="temp" data-entity="${esc(r.climate)}" data-dir="1" aria-label="Hoger"><ha-icon icon="mdi:plus"></ha-icon></button></div>`;
     } else if (r.temperature) {
       const st = h.states[r.temperature.entity];
       const v = st && (r.temperature.attribute ? st.attributes[r.temperature.attribute] : st.state);
@@ -1035,30 +1058,30 @@ class MobilePanelCard extends HTMLElement {
     const left = num(h, e.washer_left);
     const devices = `<div class="card stack">
       <div class="dev"><span class="main static"><ha-icon icon="mdi:curtains"></ha-icon></span>
-        <button class="who" data-act="more-info" data-entity="${esc(e.curtain)}"><div class="name">Curtain</div>
-          <div class="meta">${bad(cur) ? "Unavailable" : `${pretty(cur.state)}${Number.isFinite(curPos) ? ` · ${curPos}%` : ""}`}</div></button>
+        <button class="who" data-act="more-info" data-entity="${esc(e.curtain)}"><div class="name">Gordijn</div>
+          <div class="meta">${bad(cur) ? "Niet bereikbaar" : `${word(COVER, cur.state)}${Number.isFinite(curPos) ? ` · ${curPos}%` : ""}`}</div></button>
         <div class="ctl">
-          <button data-act="run" data-service="cover.open_cover" data-data='${esc(JSON.stringify({ entity_id: e.curtain }))}' aria-label="Open"><ha-icon icon="mdi:arrow-expand-horizontal"></ha-icon></button>
+          <button data-act="run" data-service="cover.open_cover" data-data='${esc(JSON.stringify({ entity_id: e.curtain }))}' aria-label="Openen"><ha-icon icon="mdi:arrow-expand-horizontal"></ha-icon></button>
           <button data-act="run" data-service="cover.stop_cover" data-data='${esc(JSON.stringify({ entity_id: e.curtain }))}' aria-label="Stop"><ha-icon icon="mdi:stop"></ha-icon></button>
-          <button data-act="run" data-service="cover.close_cover" data-data='${esc(JSON.stringify({ entity_id: e.curtain }))}' aria-label="Close"><ha-icon icon="mdi:arrow-collapse-horizontal"></ha-icon></button>
+          <button data-act="run" data-service="cover.close_cover" data-data='${esc(JSON.stringify({ entity_id: e.curtain }))}' aria-label="Sluiten"><ha-icon icon="mdi:arrow-collapse-horizontal"></ha-icon></button>
         </div></div>
       <div class="dev"><span class="main static"><ha-icon icon="mdi:robot-vacuum"></ha-icon></span>
         <button class="who" data-act="more-info" data-entity="${esc(e.vacuum)}"><div class="name">Brenda</div>
-          <div class="meta">${esc(vac?.attributes.status || pretty(vac?.state) || "—")}${isOn(h.states[e.vacuum_water]) ? ' · <span class="alert">water tank empty</span>' : ""}</div></button>
+          <div class="meta">${esc(vac?.attributes.status ? word(VAC_STATUS, vac.attributes.status) : vac ? word(VACUUM, vac.state) : "—")}${isOn(h.states[e.vacuum_water]) ? ' · <span class="alert">waterreservoir leeg</span>' : ""}</div></button>
         <div class="ctl">
           <button data-act="run" data-service="${vacBusy ? "vacuum.pause" : "vacuum.start"}" data-data='${esc(JSON.stringify({ entity_id: e.vacuum }))}'
-            aria-label="${vacBusy ? "Pause" : "Start"}"><ha-icon icon="${vacBusy ? "mdi:pause" : "mdi:play"}"></ha-icon></button>
-          <button data-act="run" data-service="vacuum.return_to_base" data-data='${esc(JSON.stringify({ entity_id: e.vacuum }))}' aria-label="Dock"><ha-icon icon="mdi:home-import-outline"></ha-icon></button>
-          <button data-act="navigate" data-path="/dashboard-floorplan/plan?mode=vacuum&amp;floor=gv" aria-label="Clean a room"><ha-icon icon="mdi:floor-plan"></ha-icon></button>
+            aria-label="${vacBusy ? "Pauze" : "Starten"}"><ha-icon icon="${vacBusy ? "mdi:pause" : "mdi:play"}"></ha-icon></button>
+          <button data-act="run" data-service="vacuum.return_to_base" data-data='${esc(JSON.stringify({ entity_id: e.vacuum }))}' aria-label="Naar dock"><ha-icon icon="mdi:home-import-outline"></ha-icon></button>
+          <button data-act="navigate" data-path="/dashboard-floorplan/plan?mode=vacuum&amp;floor=gv" aria-label="Kamer stofzuigen"><ha-icon icon="mdi:floor-plan"></ha-icon></button>
         </div></div>
       <div class="dev"><span class="main static"><ha-icon icon="mdi:washing-machine"></ha-icon></span>
-        <button class="who" data-act="more-info" data-entity="${esc(e.washer)}"><div class="name">Washer</div>
-          <div class="meta">${isOn(washer) ? `Running${left !== null ? ` · ${fmt(h, left)} min left` : ""}` : washer ? `Idle · ${relTime(h, washer.last_changed)}` : "—"}</div></button>
+        <button class="who" data-act="more-info" data-entity="${esc(e.washer)}"><div class="name">Wasmachine</div>
+          <div class="meta">${isOn(washer) ? `Draait${left !== null ? ` · nog ${fmt(h, left)} min` : ""}` : washer ? `Staat stil · ${relTime(h, washer.last_changed)}` : "—"}</div></button>
       </div></div>`;
 
-    return `${this._top("Rooms", lit.length ? `${lit.length} ${lit.length === 1 ? "light" : "lights"} on` : "All lights off",
-      lit.length ? `<button class="iconbtn" data-act="off" data-entities="${esc(lit.join(","))}" aria-label="All lights off"><ha-icon icon="mdi:lightbulb-group-off-outline"></ha-icon></button>` : "")}
-      ${floors}<div class="floor">Devices</div>${devices}`;
+    return `${this._top("Kamers", lit.length ? `${lit.length} ${lit.length === 1 ? "licht" : "lichten"} aan` : "Alle lichten uit",
+      lit.length ? `<button class="iconbtn" data-act="off" data-entities="${esc(lit.join(","))}" aria-label="Alle lichten uit"><ha-icon icon="mdi:lightbulb-group-off-outline"></ha-icon></button>` : "")}
+      ${floors}<div class="floor">Toestellen</div>${devices}`;
   }
 
   /* ---------- Security ---------- */
@@ -1079,27 +1102,27 @@ class MobilePanelCard extends HTMLElement {
     const alarmCard = `<div class="card stack">
       <button class="hero" data-act="more-info" data-entity="${esc(e.alarm)}" style="--tone:${tone}">
         <span class="badge"><ha-icon icon="${al.icon}"></ha-icon></span>
-        <span class="t"><b>${esc(al.name)}</b><small>${st ? `Changed ${esc(relTime(h, st.last_changed))}` : ""}</small></span></button>
+        <span class="t"><b>${esc(al.name)}</b><small>${st ? `Gewijzigd ${esc(relTime(h, st.last_changed))}` : ""}</small></span></button>
       <div class="modes">
-        ${mode("disarmed", "Disarm", "mdi:shield-off-outline", null)}
-        ${mode("armed_home", "Home", "mdi:shield-home", "alarm_control_panel.alarm_arm_home")}
-        ${mode("armed_away", "Away", "mdi:shield-lock", "alarm_control_panel.alarm_arm_away")}
+        ${mode("disarmed", "Uit", "mdi:shield-off-outline", null)}
+        ${mode("armed_home", "Thuis", "mdi:shield-home", "alarm_control_panel.alarm_arm_home")}
+        ${mode("armed_away", "Weg", "mdi:shield-lock", "alarm_control_panel.alarm_arm_away")}
       </div>
-      <div class="note">Disarming opens the keypad for the code.</div></div>`;
+      <div class="note">Uitschakelen opent het klavier voor de code.</div></div>`;
 
     const doors = DOORS.map(([id, n]) => {
       const s = h.states[id];
       const open = isOn(s);
       return `<button class="r ${open ? "alert" : ""}" data-act="more-info" data-entity="${esc(id)}">
         <ha-icon icon="${open ? "mdi:door-open" : "mdi:door-closed"}"></ha-icon><span class="k">${esc(n)}</span>
-        <span class="v">${bad(s) ? "—" : `<b>${open ? "Open" : "Closed"}</b> · ${esc(relTime(h, s.last_changed))}`}</span></button>`;
+        <span class="v">${bad(s) ? "—" : `<b>${open ? "Open" : "Dicht"}</b> · ${esc(relTime(h, s.last_changed))}`}</span></button>`;
     }).join("");
     const motion = MOTION.map(([id, n]) => {
       const s = h.states[id];
       const on = isOn(s);
       return `<button class="r ${on ? "warn" : ""}" data-act="more-info" data-entity="${esc(id)}">
         <ha-icon icon="${on ? "mdi:motion-sensor" : "mdi:motion-sensor-off"}"></ha-icon><span class="k">${esc(n)}</span>
-        <span class="v">${bad(s) ? "—" : `${on ? "<b>Motion</b>" : "Clear"} · ${esc(relTime(h, s.last_changed))}`}</span></button>`;
+        <span class="v">${bad(s) ? "—" : `${on ? "<b>Beweging</b>" : "Rustig"} · ${esc(relTime(h, s.last_changed))}`}</span></button>`;
     }).join("");
     const batt = BATTERIES.map(([id, n]) => {
       const v = num(h, id);
@@ -1109,12 +1132,12 @@ class MobilePanelCard extends HTMLElement {
         <ha-icon icon="${icon}"></ha-icon><span class="k">${esc(n)}</span><span class="v"><b class="num">${v === null ? "—" : `${fmt(h, v)}%`}</b></span></button>`;
     }).join("");
     const open = DOORS.filter(([id]) => isOn(h.states[id])).length;
-    return `${this._top("Security", open ? `${open} ${open === 1 ? "door" : "doors"} open` : "All doors closed")}
+    return `${this._top("Beveiliging", open ? `${open} ${open === 1 ? "deur" : "deuren"} open` : "Alle deuren dicht")}
       ${alarmCard}
-      <div class="sect">Doors</div><div class="card rows">${doors}</div>
-      <div class="sect">Cameras</div><div class="cams full">${CAMERAS.map((c) => this._camImg(c)).join("")}</div>
-      <div class="sect">Motion</div><div class="card rows">${motion}</div>
-      <div class="sect">Batteries</div><div class="card rows">${batt}</div>`;
+      <div class="sect">Deuren</div><div class="card rows">${doors}</div>
+      <div class="sect">Camera's</div><div class="cams full">${CAMERAS.map((c) => this._camImg(c)).join("")}</div>
+      <div class="sect">Beweging</div><div class="card rows">${motion}</div>
+      <div class="sect">Batterijen</div><div class="card rows">${batt}</div>`;
   }
 
   /* ---------- Energy ---------- */
@@ -1171,7 +1194,7 @@ class MobilePanelCard extends HTMLElement {
     const ticks = [0, 4, 8, 12].map((hAgo) => {
       const t = new Date(hist.start.getTime() + (12 - hAgo) * 3600000);
       const lx = W * (12 - hAgo) / 12;
-      return `<text class="ax" x="${Math.min(W - 14, Math.max(0, lx - (hAgo === 0 ? 24 : 12)))}" y="${H - 4}">${hAgo === 0 ? "now" : `${String(t.getHours()).padStart(2, "0")}:00`}</text>`;
+      return `<text class="ax" x="${Math.min(W - 14, Math.max(0, lx - (hAgo === 0 ? 24 : 12)))}" y="${H - 4}">${hAgo === 0 ? "nu" : `${String(t.getHours()).padStart(2, "0")}:00`}</text>`;
     }).join("");
     return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
       <line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="var(--mp-line)" />
@@ -1193,11 +1216,11 @@ class MobilePanelCard extends HTMLElement {
     const [u, s, g] = [watts(h, use), watts(h, solar), watts(h, grid)];
     const exporting = grid !== null && grid < 0;
     let story;
-    if (grid === null) story = "No live meter reading.";
-    else if (exporting) story = `Solar covers everything and ${g.v} ${g.u} goes back to the grid.`;
-    else if (solar > 30) story = `Solar covers ${fmt(h, Math.min(100, (solar / Math.max(1, use)) * 100), 0)}% of what the house uses now.`;
-    else story = "Everything comes from the grid right now.";
-    if (car > 100) story += ` The car takes ${fmt(h, car / 1000, 1)} kW.`;
+    if (grid === null) story = "Geen live meterstand.";
+    else if (exporting) story = `De zon dekt alles en ${g.v} ${g.u} gaat terug naar het net.`;
+    else if (solar > 30) story = `De zon dekt nu ${fmt(h, Math.min(100, (solar / Math.max(1, use)) * 100), 0)}% van wat het huis verbruikt.`;
+    else story = "Alles komt nu van het net.";
+    if (car > 100) story += ` De auto neemt ${fmt(h, car / 1000, 1)} kW.`;
 
     const sum = (ids) => { const v = ids.map((id) => num(h, id)); return v.every((x) => x !== null) ? v.reduce((a, b) => a + b, 0) : null; };
     const price = num(h, e.price);
@@ -1206,45 +1229,45 @@ class MobilePanelCard extends HTMLElement {
     const demand = num(h, e.demand);
     const peak = num(h, e.peak);
 
-    return `${this._top("Energy", `Updated ${new Intl.DateTimeFormat(lang(h), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date())}`,
-      `<button class="iconbtn" data-act="navigate" data-path="/dashboard-energy" aria-label="Energy dashboard"><ha-icon icon="mdi:open-in-new"></ha-icon></button>`)}
+    return `${this._top("Energie", `Bijgewerkt ${new Intl.DateTimeFormat(lang(h), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date())}`,
+      `<button class="iconbtn" data-act="navigate" data-path="/dashboard-energy" aria-label="Energiedashboard"><ha-icon icon="mdi:open-in-new"></ha-icon></button>`)}
       <div class="card">
         <div class="flow">
           <button class="n" style="--c:var(--mp-sun)" data-act="more-info" data-entity="${esc(e.solar)}"><span class="ic"><ha-icon icon="mdi:solar-power-variant-outline"></ha-icon></span>
-            <b class="num">${s.v} <small>${s.u}</small></b><small>Solar</small></button>
+            <b class="num">${s.v} <small>${s.u}</small></b><small>Zon</small></button>
           <button class="n" style="--c:var(--mp-home)"><span class="ic"><ha-icon icon="mdi:home-outline"></ha-icon></span>
-            <b class="num">${u.v} <small>${u.u}</small></b><small>House</small></button>
+            <b class="num">${u.v} <small>${u.u}</small></b><small>Huis</small></button>
           <button class="n" style="--c:var(--mp-grid)" data-act="more-info" data-entity="${esc(e.grid)}"><span class="ic"><ha-icon icon="${exporting ? "mdi:transmission-tower-import" : "mdi:transmission-tower-export"}"></ha-icon></span>
-            <b class="num">${g.v} <small>${g.u}</small></b><small>${exporting ? "To grid" : "From grid"}</small></button>
+            <b class="num">${g.v} <small>${g.u}</small></b><small>${exporting ? "Naar het net" : "Van het net"}</small></button>
         </div>
         <div class="story">${esc(story)}</div>
       </div>
-      <div class="sect">Last 12 hours</div>
+      <div class="sect">Laatste 12 uur</div>
       <div class="card">${this._chart()}
-        <div class="legend"><span><i style="background:var(--mp-home)"></i>House</span><span><i style="background:var(--mp-sun)"></i>Solar</span>
-          <span><i style="background:var(--mp-grid)"></i>Grid</span></div></div>
-      <div class="sect">Today</div>
+        <div class="legend"><span><i style="background:var(--mp-home)"></i>Huis</span><span><i style="background:var(--mp-sun)"></i>Zon</span>
+          <span><i style="background:var(--mp-grid)"></i>Net</span></div></div>
+      <div class="sect">Vandaag</div>
       <div class="card kv">
-        <div><small>Bought</small><b class="num">${fmt(h, num(h, e.import_today), 1)} <small>kWh</small></b></div>
-        <div><small>Sold</small><b class="num">${fmt(h, num(h, e.export_today), 1)} <small>kWh</small></b></div>
+        <div><small>Afname</small><b class="num">${fmt(h, num(h, e.import_today), 1)} <small>kWh</small></b></div>
+        <div><small>Teruglevering</small><b class="num">${fmt(h, num(h, e.export_today), 1)} <small>kWh</small></b></div>
         <div><small>Gas</small><b class="num">${fmt(h, num(h, e.gas_today), 1)} <small>m³</small></b></div>
-        <div><small>Solar</small><b class="num">${fmt(h, (num(h, e.solar_today) ?? 0) / 1000, 1)} <small>kWh</small></b></div>
-        <div><small>Self-used</small><b class="num">${fmt(h, num(h, e.self_rate_today), 0)}<small>%</small></b></div>
-        <div><small>Cost</small><b class="num">€${fmt(h, sum(e.cost_today), 2)}</b></div>
+        <div><small>Zon</small><b class="num">${fmt(h, (num(h, e.solar_today) ?? 0) / 1000, 1)} <small>kWh</small></b></div>
+        <div><small>Zelfverbruik</small><b class="num">${fmt(h, num(h, e.self_rate_today), 0)}<small>%</small></b></div>
+        <div><small>Kosten</small><b class="num">€ ${fmt(h, sum(e.cost_today), 2)}</b></div>
       </div>
-      <div class="sect">Outlook</div>
+      <div class="sect">Vooruitzicht</div>
       <div class="card rows">
-        <div class="r"><ha-icon icon="mdi:weather-sunny"></ha-icon><span class="k">Solar still to come today</span><span class="v"><b class="num">${fmt(h, num(h, e.forecast_left), 1)}</b> kWh</span></div>
-        <div class="r"><ha-icon icon="mdi:weather-partly-cloudy"></ha-icon><span class="k">Solar tomorrow</span><span class="v"><b class="num">${fmt(h, num(h, e.forecast_tomorrow), 1)}</b> kWh</span></div>
-        <div class="r ${demand !== null && peak !== null && demand > peak ? "alert" : ""}"><ha-icon icon="mdi:speedometer"></ha-icon><span class="k">Quarter-hour demand</span>
-          <span class="v"><b class="num">${fmt(h, (demand ?? 0) / 1000, 2)}</b> / ${fmt(h, (peak ?? 0) / 1000, 2)} kW peak</span></div>
-        <div class="r"><ha-icon icon="mdi:calendar-month-outline"></ha-icon><span class="k">This month</span><span class="v"><b class="num">€${fmt(h, sum(e.cost_month), 2)}</b></span></div>
+        <div class="r"><ha-icon icon="mdi:weather-sunny"></ha-icon><span class="k">Nog zon vandaag</span><span class="v"><b class="num">${fmt(h, num(h, e.forecast_left), 1)}</b> kWh</span></div>
+        <div class="r"><ha-icon icon="mdi:weather-partly-cloudy"></ha-icon><span class="k">Zon morgen</span><span class="v"><b class="num">${fmt(h, num(h, e.forecast_tomorrow), 1)}</b> kWh</span></div>
+        <div class="r ${demand !== null && peak !== null && demand > peak ? "alert" : ""}"><ha-icon icon="mdi:speedometer"></ha-icon><span class="k">Kwartiervermogen</span>
+          <span class="v"><b class="num">${fmt(h, (demand ?? 0) / 1000, 2)}</b> / ${fmt(h, (peak ?? 0) / 1000, 2)} kW piek</span></div>
+        <div class="r"><ha-icon icon="mdi:calendar-month-outline"></ha-icon><span class="k">Deze maand</span><span class="v"><b class="num">€ ${fmt(h, sum(e.cost_month), 2)}</b></span></div>
       </div>
-      <div class="sect">Prices</div>
+      <div class="sect">Prijzen</div>
       <div class="card kv">
-        <div><small>Power</small><b class="num">€${fmt(h, price, 3)}</b></div>
-        <div><small>Injection</small><b class="num">€${fmt(h, inj, 3)}</b></div>
-        <div><small>Gas</small><b class="num">€${fmt(h, gasP, 3)}</b></div>
+        <div><small>Stroom</small><b class="num">€ ${fmt(h, price, 3)}</b></div>
+        <div><small>Injectie</small><b class="num">€ ${fmt(h, inj, 3)}</b></div>
+        <div><small>Gas</small><b class="num">€ ${fmt(h, gasP, 3)}</b></div>
       </div>`;
   }
 
@@ -1261,7 +1284,7 @@ class MobilePanelCard extends HTMLElement {
     const power = num(h, e.car_power);
     const amps = num(h, e.car_amps);
     const loc = h.states[e.car_location];
-    const where = !loc ? "—" : loc.state === "home" ? "Home" : loc.state === "not_home" ? "Away" : pretty(loc.state);
+    const place = !loc ? "—" : where(loc.state);
     const session = h.states[e.car_session]?.state;
     const fullAt = h.states[e.car_full_at];
     const r = 46; const c = 2 * Math.PI * r;
@@ -1275,10 +1298,10 @@ class MobilePanelCard extends HTMLElement {
 
     let chargeLine;
     if (charging) {
-      chargeLine = `<span class="chg">Charging · ${fmt(h, power, 1)} kW${amps !== null ? ` · ${fmt(h, amps)} A` : ""}</span>`;
-      if (!bad(fullAt)) chargeLine += `<span>Full ${esc(relTime(h, fullAt.state))}</span>`;
-    } else if (chg === "disconnected") chargeLine = "<span>Not plugged in</span>";
-    else chargeLine = `<span>${esc(pretty(chg))}</span>`;
+      chargeLine = `<span class="chg">Laadt · ${fmt(h, power, 1)} kW${amps !== null ? ` · ${fmt(h, amps)} A` : ""}</span>`;
+      if (!bad(fullAt)) chargeLine += `<span>Vol ${esc(relTime(h, fullAt.state))}</span>`;
+    } else if (chg === "disconnected") chargeLine = "<span>Niet ingeplugd</span>";
+    else chargeLine = `<span>${esc(word(CHARGING, chg))}</span>`;
 
     const lock = h.states[e.car_lock];
     const locked = lock?.state === "locked";
@@ -1293,11 +1316,11 @@ class MobilePanelCard extends HTMLElement {
     const ctl = (opts) => `<button class="ctl2 ${opts.cls || ""}" ${opts.act} data-hold="${esc(opts.entity)}">
       <ha-icon icon="${opts.icon}"></ha-icon><span class="t">${esc(opts.name)}<small>${opts.sub}</small></span></button>`;
 
-    const openings = [[e.car_trunk, "Trunk"], [e.car_frunk, "Frunk"], [e.car_port, "Charge port"]]
+    const openings = [[e.car_trunk, "Koffer"], [e.car_frunk, "Voorkoffer"], [e.car_port, "Laadklep"]]
       .filter(([id]) => isOn(h.states[id])).map(([, n]) => n);
 
-    return `${this._top("Bizzylectric", `${esc(where)}${loc && !bad(loc) ? ` · ${esc(relTime(h, loc.last_changed))}` : ""}`,
-      `<button class="iconbtn" data-act="navigate" data-path="/dashboard-car" aria-label="Car dashboard"><ha-icon icon="mdi:open-in-new"></ha-icon></button>`)}
+    return `${this._top("Bizzylectric", `${esc(place)}${loc && !bad(loc) ? ` · ${esc(relTime(h, loc.last_changed))}` : ""}`,
+      `<button class="iconbtn" data-act="navigate" data-path="/dashboard-car" aria-label="Autodashboard"><ha-icon icon="mdi:open-in-new"></ha-icon></button>`)}
       <div class="card ring">
         <svg viewBox="0 0 112 112" aria-hidden="true">
           <circle cx="56" cy="56" r="${r}" fill="none" stroke="var(--mp-quiet-hover)" stroke-width="10"/>
@@ -1307,32 +1330,32 @@ class MobilePanelCard extends HTMLElement {
           <text x="56" y="62" text-anchor="middle" font-size="22" font-weight="500" fill="var(--mp-text)">${fmt(h, batt, 0)}%</text>
         </svg>
         <div class="info"><b class="num">${fmt(h, range, 0)} km</b>${chargeLine}
-          ${limit !== null ? `<span>Limit ${fmt(h, limit)}%</span>` : ""}
-          ${session && !["idle", "unknown", "unavailable"].includes(session) ? `<span>Plan: ${esc(pretty(session))}</span>` : ""}</div>
+          ${limit !== null ? `<span>Limiet ${fmt(h, limit)}%</span>` : ""}
+          ${session && !["idle", "unknown", "unavailable"].includes(session) ? `<span>Plan: ${esc(word(SESSION, session))}</span>` : ""}</div>
       </div>
       ${openings.length ? `<div class="alerts">${this._alertRow({ tone: "var(--mp-warn)", icon: "mdi:car-door", text: `${openings.join(", ")} open`, entity: e.car_trunk })}</div>` : ""}
-      <div class="sect">Controls</div>
+      <div class="sect">Bediening</div>
       <div class="ctls">
-        ${ctl({ entity: e.car_lock, name: locked ? "Locked" : "Unlocked", icon: locked ? "mdi:lock" : "mdi:lock-open-variant",
+        ${ctl({ entity: e.car_lock, name: locked ? "Op slot" : "Niet op slot", icon: locked ? "mdi:lock" : "mdi:lock-open-variant",
           cls: `${locked ? "" : "warn"} ${unlockArmed ? "confirm" : ""}`,
-          sub: locked ? (unlockArmed ? "Tap again to unlock" : "Tap to unlock") : "Tap to lock",
+          sub: locked ? (unlockArmed ? "Tik opnieuw om te openen" : "Tik om te openen") : "Tik om op slot te doen",
           act: locked ? `${svc("lock.unlock", { entity_id: e.car_lock })} ${this._confirmAttrs("car-unlock")}` : svc("lock.lock", { entity_id: e.car_lock }) })}
-        ${ctl({ entity: e.car_climate, name: "Climate", icon: climOn ? "mdi:fan" : "mdi:fan-off", cls: climOn ? "on" : "",
-          sub: `${climOn ? "On" : "Off"}${inside !== null ? ` · ${fmt(h, inside, 0)}° inside` : ""}`,
+        ${ctl({ entity: e.car_climate, name: "Klimaat", icon: climOn ? "mdi:fan" : "mdi:fan-off", cls: climOn ? "on" : "",
+          sub: `${climOn ? "Aan" : "Uit"}${inside !== null ? ` · ${fmt(h, inside, 0)}° binnen` : ""}`,
           act: svc(climOn ? "climate.turn_off" : "climate.turn_on", { entity_id: e.car_climate }) })}
-        ${ctl({ entity: e.car_defrost, name: "Defrost", icon: "mdi:car-defrost-front", cls: defrost ? "on" : "", sub: defrost ? "On" : "Off",
+        ${ctl({ entity: e.car_defrost, name: "Ontdooien", icon: "mdi:car-defrost-front", cls: defrost ? "on" : "", sub: defrost ? "Aan" : "Uit",
           act: `data-act="toggle" data-entity="${esc(e.car_defrost)}"` })}
-        ${ctl({ entity: e.car_sentry, name: "Sentry", icon: sentry ? "mdi:cctv" : "mdi:cctv-off", cls: sentry ? "on" : "", sub: sentry ? "Watching" : "Off",
+        ${ctl({ entity: e.car_sentry, name: "Schildwacht", icon: sentry ? "mdi:cctv" : "mdi:cctv-off", cls: sentry ? "on" : "", sub: sentry ? "Waakt" : "Uit",
           act: `data-act="toggle" data-entity="${esc(e.car_sentry)}"` })}
       </div>
-      <div class="sect">Charging<button class="link" data-act="navigate" data-path="/dashboard-car">Details</button></div>
+      <div class="sect">Laden<button class="link" data-act="navigate" data-path="/dashboard-car">Details</button></div>
       <div class="card rows">
-        <div class="r"><ha-icon icon="mdi:ev-station"></ha-icon><span class="k">Status</span><span class="v"><b>${esc(pretty(chg))}</b></span></div>
-        <button class="r" data-act="more-info" data-entity="${esc(e.car_session)}"><ha-icon icon="mdi:calendar-clock-outline"></ha-icon><span class="k">Smart charging</span>
-          <span class="v"><b>${esc(pretty(session) || "—")}</b></span></button>
-        <button class="r" data-act="more-info" data-entity="${esc(e.car_added)}"><ha-icon icon="mdi:battery-plus-outline"></ha-icon><span class="k">Last session added</span>
+        <div class="r"><ha-icon icon="mdi:ev-station"></ha-icon><span class="k">Status</span><span class="v"><b>${esc(word(CHARGING, chg))}</b></span></div>
+        <button class="r" data-act="more-info" data-entity="${esc(e.car_session)}"><ha-icon icon="mdi:calendar-clock-outline"></ha-icon><span class="k">Slim laden</span>
+          <span class="v"><b>${esc(session ? word(SESSION, session) : "—")}</b></span></button>
+        <button class="r" data-act="more-info" data-entity="${esc(e.car_added)}"><ha-icon icon="mdi:battery-plus-outline"></ha-icon><span class="k">Laatste laadbeurt</span>
           <span class="v"><b class="num">${fmt(h, num(h, e.car_added), 1)}</b> kWh</span></button>
-        <button class="r" data-act="more-info" data-entity="${esc(e.car_limit)}"><ha-icon icon="mdi:battery-arrow-up-outline"></ha-icon><span class="k">Charge limit</span>
+        <button class="r" data-act="more-info" data-entity="${esc(e.car_limit)}"><ha-icon icon="mdi:battery-arrow-up-outline"></ha-icon><span class="k">Laadlimiet</span>
           <span class="v"><b class="num">${fmt(h, limit)}</b>%</span></button>
       </div>`;
   }
@@ -1363,7 +1386,7 @@ class MobilePanelCard extends HTMLElement {
 if (!customElements.get("mobile-panel-card")) customElements.define("mobile-panel-card", MobilePanelCard);
 window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === "mobile-panel-card")) {
-  window.customCards.push({ type: "mobile-panel-card", name: "Mobile panel", description: "The whole phone dashboard in one card" });
+  window.customCards.push({ type: "mobile-panel-card", name: "Mobiel paneel", description: "Het hele telefoondashboard in één kaart" });
 }
 
 console.info(`%c mobile-panel ${VERSION} `, "background:#6ea8e0;color:#1c1c1c;border-radius:3px");

@@ -22,7 +22,7 @@
  *   floors: [gv]                                 # floors offered as tabs (default all)
  *
  * A link can open a mode/floor directly: /dashboard-floorplan/plan?mode=vacuum&floor=gv (used by the mobile panel's
- * "Clean a room" button). Unknown or unoffered values are ignored.
+ * "Kamer stofzuigen" button). Unknown or unoffered values are ignored.
  *   vacuum: { entity: vacuum.x, segments: { kitchen: [18] } }   # shallow merge onto VACUUM, false disables
  *                                                # the live path/robot need the plan floor's vacmap (map mm -> plan cm)
  *   battery_threshold: 20                        # % at or below which a battery shows as "replace"
@@ -38,6 +38,9 @@
  * device's battery counts as "Offline" and its door shows as unknown instead of closed (any device with an entity
  * that has a `commStatus` attribute gets this).
  *
+ * Text is Dutch with nl-BE number and date formats, whatever language HA itself uses. Floor names, room labels and
+ * the compass come from the plan resource.
+ *
  * No dependencies. Colours follow the active HA theme; lamplight amber marks lit rooms (same accent as the house
  * panel).
  *
@@ -47,46 +50,46 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.7.0";
+const VERSION = "1.8.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
 const SPACES = {
   living_room: {
-    name: "Living room",
+    name: "Woonkamer",
     icon: "mdi:sofa-outline",
     climate: "climate.living_room",
     lights: "light.living_room_lights",
     zones: [
-      { entity: "light.living_room_dining_table_lights", name: "Dining", icon: "mdi:silverware-fork-knife" },
-      { entity: "light.living_room_middle_lights", name: "Middle", icon: "mdi:ceiling-light-outline" },
-      { entity: "light.living_room_playing_corner_lights", name: "Corner", icon: "mdi:lamp-outline" },
-      { entity: "switch.hue_plug", name: "Reading", icon: "mdi:floor-lamp-outline" },
-      { entity: "switch.shelly_kerstboom", name: "Tree", icon: "mdi:pine-tree" },
+      { entity: "light.living_room_dining_table_lights", name: "Eettafel", icon: "mdi:silverware-fork-knife" },
+      { entity: "light.living_room_middle_lights", name: "Midden", icon: "mdi:ceiling-light-outline" },
+      { entity: "light.living_room_playing_corner_lights", name: "Speelhoek", icon: "mdi:lamp-outline" },
+      { entity: "switch.hue_plug", name: "Leeslamp", icon: "mdi:floor-lamp-outline" },
+      { entity: "switch.shelly_kerstboom", name: "Kerstboom", icon: "mdi:pine-tree" },
     ],
     scenes: [
-      { name: "Cozy", icon: "mdi:candle", script: "script.cozy_lights_living_room" },
-      { name: "White", icon: "mdi:white-balance-sunny", script: "script.white_lights_living_room" },
+      { name: "Gezellig", icon: "mdi:candle", script: "script.cozy_lights_living_room" },
+      { name: "Wit", icon: "mdi:white-balance-sunny", script: "script.white_lights_living_room" },
     ],
     occupancy: "binary_sensor.activity_in_living_room",
     doors: ["living", "back"],
     media: [{ entity: "media_player.tv", name: "TV", icon: "mdi:television" }],
     devices: [
-      { entity: "vacuum.robot_vacuum", name: "Vacuum", icon: "mdi:robot-vacuum", active: ["cleaning", "returning"] },
-      { entity: "cover.curtain_controller_curtain", name: "Curtain", icon: "mdi:curtains", active: ["opening", "closing"] },
+      { entity: "vacuum.robot_vacuum", name: "Stofzuiger", icon: "mdi:robot-vacuum", active: ["cleaning", "returning"] },
+      { entity: "cover.curtain_controller_curtain", name: "Gordijn", icon: "mdi:curtains", active: ["opening", "closing"] },
     ],
   },
   kitchen: {
-    name: "Kitchen",
+    name: "Keuken",
     icon: "mdi:countertop-outline",
     climate: "climate.kitchen",
     lights: "light.kitchen_lights",
     occupancy: "binary_sensor.activity_in_kitchen",
-    media: [{ entity: "media_player.kitchen_display", name: "Display", icon: "mdi:tablet" }],
+    media: [{ entity: "media_player.kitchen_display", name: "Scherm", icon: "mdi:tablet" }],
     devices: [{ entity: "switch.espresso_machine", name: "Espresso", icon: "mdi:coffee-maker-outline" }],
   },
   storage: {
-    name: "Storage",
+    name: "Berging",
     icon: "mdi:archive-outline",
     climate: "climate.storage",
     occupancy: "binary_sensor.activity_in_storage",
@@ -100,7 +103,7 @@ const SPACES = {
     occupancy: "binary_sensor.activity_in_toilet",
   },
   hall: {
-    name: "Hall",
+    name: "Hal",
     icon: "mdi:stairs",
     climate: "climate.hall",
     lights: "light.upper_hall_lights", // stairwell lights light the hall through the void
@@ -108,29 +111,29 @@ const SPACES = {
     doors: ["front", "living"],
   },
   bathroom: {
-    name: "Bathroom",
+    name: "Badkamer",
     icon: "mdi:shower-head",
     climate: "climate.bathroom",
     lights: "light.bathroom_lights",
     occupancy: "binary_sensor.activity_in_bathroom",
   },
   bedroom: {
-    name: "Bedroom",
+    name: "Slaapkamer",
     icon: "mdi:bed-outline",
     climate: "climate.bedroom",
     lights: "light.bedroom_lights",
     zones: [
-      { entity: "light.bedroom_ceiling_lights", name: "Ceiling", icon: "mdi:ceiling-light-outline" },
-      { entity: "light.bedroom_bedside_tom", name: "Bedside", icon: "mdi:lamp-outline" },
+      { entity: "light.bedroom_ceiling_lights", name: "Plafond", icon: "mdi:ceiling-light-outline" },
+      { entity: "light.bedroom_bedside_tom", name: "Bedlamp", icon: "mdi:lamp-outline" },
     ],
     media: [{ entity: "media_player.google_home_mini", name: "Speaker", icon: "mdi:speaker" }],
   },
   guest_bedroom: {
-    name: "Guest room",
+    name: "Logeerkamer",
     icon: "mdi:bed-single-outline",
     climate: "climate.guest_bedroom",
     lights: "light.guest_bedroom_lights",
-    zones: [{ entity: "light.guest_bedroom_bed_reading", name: "Bedside", icon: "mdi:lamp-outline" }],
+    zones: [{ entity: "light.guest_bedroom_bed_reading", name: "Bedlamp", icon: "mdi:lamp-outline" }],
     occupancy: "binary_sensor.activity_in_guest_bedroom",
     media: [{ entity: "media_player.logeerkamer_wifi", name: "Speaker", icon: "mdi:speaker" }],
   },
@@ -141,29 +144,29 @@ const SPACES = {
     lights: "light.marthe_bedroom",
   },
   upper_hall: {
-    name: "Landing",
+    name: "Overloop",
     icon: "mdi:stairs-up",
     lights: "light.upper_hall_lights",
   },
   basement: {
-    name: "Basement",
+    name: "Kelder",
     icon: "mdi:home-floor-negative-1",
-    devices: [{ entity: "binary_sensor.washing_machine", name: "Washing machine", icon: "mdi:washing-machine",
+    devices: [{ entity: "binary_sensor.washing_machine", name: "Wasmachine", icon: "mdi:washing-machine",
       detail: "sensor.washing_machine_remaining_time" }],
   },
 };
 
 const DOORS = {
-  front: { entity: "binary_sensor.openclose_front_door", name: "Front door" },
-  back: { entity: "binary_sensor.openclose_back_door", name: "Back door" },
-  living: { entity: "binary_sensor.openclose_living_room_door", name: "Living room door" },
-  storage: { entity: "binary_sensor.openclose_storage_door", name: "Storage door" },
+  front: { entity: "binary_sensor.openclose_front_door", name: "Voordeur" },
+  back: { entity: "binary_sensor.openclose_back_door", name: "Achterdeur" },
+  living: { entity: "binary_sensor.openclose_living_room_door", name: "Woonkamerdeur" },
+  storage: { entity: "binary_sensor.openclose_storage_door", name: "Bergingsdeur" },
 };
 
 const LAMPS = {
-  terrace: { entity: "light.outside_lights", name: "Terrace", icon: "mdi:outdoor-lamp" },
-  porch: { entity: "light.porch_light", name: "Porch", icon: "mdi:coach-lamp" },
-  garden: { entity: "light.front_garden_light", name: "Garden", icon: "mdi:post-lamp" },
+  terrace: { entity: "light.outside_lights", name: "Terras", icon: "mdi:outdoor-lamp" },
+  porch: { entity: "light.porch_light", name: "Portiek", icon: "mdi:coach-lamp" },
+  garden: { entity: "light.front_garden_light", name: "Tuin", icon: "mdi:post-lamp" },
 };
 
 /* robot vacuum: map segments per space (from the map extractor's rooms), status and maintenance entities */
@@ -180,14 +183,14 @@ const VACUUM = {
   current: { area: "sensor.robot_vacuum_current_clean_area", duration: "sensor.robot_vacuum_current_clean_duration" },
   maintenance: [
     { entity: "sensor.robot_vacuum_filter_left", name: "Filter", icon: "mdi:air-filter", reset: "button.robot_vacuum_reset_filter", life: 150 },
-    { entity: "sensor.robot_vacuum_main_brush_left", name: "Main brush", icon: "mdi:brush", reset: "button.robot_vacuum_reset_main_brush", life: 300 },
-    { entity: "sensor.robot_vacuum_side_brush_left", name: "Side brush", icon: "mdi:brush-variant", reset: "button.robot_vacuum_reset_side_brush", life: 200 },
-    { entity: "sensor.robot_vacuum_sensor_dirty_left", name: "Sensors", icon: "mdi:eye-outline", reset: "button.robot_vacuum_reset_sensor_dirty", life: 30 },
+    { entity: "sensor.robot_vacuum_main_brush_left", name: "Hoofdborstel", icon: "mdi:brush", reset: "button.robot_vacuum_reset_main_brush", life: 300 },
+    { entity: "sensor.robot_vacuum_side_brush_left", name: "Zijborstel", icon: "mdi:brush-variant", reset: "button.robot_vacuum_reset_side_brush", life: 200 },
+    { entity: "sensor.robot_vacuum_sensor_dirty_left", name: "Sensoren", icon: "mdi:eye-outline", reset: "button.robot_vacuum_reset_sensor_dirty", life: 30 },
   ],
-  alerts: [{ entity: "binary_sensor.robot_vacuum_water_shortage", name: "Water tank empty", icon: "mdi:water-off-outline" }],
+  alerts: [{ entity: "binary_sensor.robot_vacuum_water_shortage", name: "Waterreservoir leeg", icon: "mdi:water-off-outline" }],
   attached: [
-    { entity: "binary_sensor.robot_vacuum_mop_attached", name: "Mop" },
-    { entity: "binary_sensor.robot_vacuum_water_box_attached", name: "Water tank" },
+    { entity: "binary_sensor.robot_vacuum_mop_attached", name: "Dweil" },
+    { entity: "binary_sensor.robot_vacuum_water_box_attached", name: "Waterreservoir" },
   ],
 };
 const VAC_BUSY = new Set(["cleaning", "returning"]);
@@ -210,10 +213,55 @@ const OFFISH = new Set(["off", "standby", "idle", "unavailable", "unknown"]);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const num = (v) => (v === null || v === undefined || v === "" ? NaN : Number(v));
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
-const lang = (h) => h?.locale?.language || h?.language || "en";
+/* the cards speak Dutch with Belgian number and date formats, whatever language Home Assistant itself uses */
+const LOCALE = "nl-BE";
+const lang = () => LOCALE;
 const fmt = (h, v, d = 1) => (Number.isFinite(v)
   ? new Intl.NumberFormat(lang(h), { minimumFractionDigits: d, maximumFractionDigits: d }).format(v) : "—");
 const deg = (h, v) => (Number.isFinite(v) ? `${fmt(h, v, 1)}°` : "—");
+const cap = (s) => String(s ?? "").replace(/^./, (c) => c.toUpperCase());
+
+/* Home Assistant's state words in Dutch; HA's own formatter would answer in its UI language (en) */
+const STATES = {
+  on: "aan", off: "uit", unavailable: "niet bereikbaar", unknown: "onbekend",
+  open: "open", closed: "dicht", opening: "gaat open", closing: "gaat dicht", stopped: "gestopt",
+  playing: "speelt", paused: "gepauzeerd", idle: "inactief", standby: "stand-by", buffering: "laadt",
+  cleaning: "stofzuigt", docked: "in het dock", returning: "keert terug", error: "fout",
+};
+/* binary sensors by device class: [on, off] */
+const BINARY = {
+  running: ["draait", "staat stil"], problem: ["probleem", "ok"], connectivity: ["verbonden", "niet verbonden"],
+  door: ["open", "dicht"], window: ["open", "dicht"], opening: ["open", "dicht"], motion: ["beweging", "geen beweging"],
+  occupancy: ["bezet", "vrij"], battery: ["laag", "normaal"], plug: ["ingeplugd", "uitgetrokken"],
+};
+/* the Roborock's own status text (xiaomi_miio `status` attribute) */
+const VAC_STATUS = {
+  Starting: "start", "Charger disconnected": "laadstation los", Idle: "inactief", "Remote control active": "afstandsbediening",
+  Cleaning: "stofzuigt", "Returning home": "keert terug", "Manual mode": "manueel", Charging: "laadt",
+  "Charging problem": "laadprobleem", Paused: "gepauzeerd", "Spot cleaning": "plek poetsen", Error: "fout",
+  "Shutting down": "schakelt uit", Updating: "update", Docking: "naar het dock", "Going to target": "naar doel",
+  "Zoned cleaning": "zone poetsen", "Segment cleaning": "kamer poetsen", "Charging complete": "opgeladen",
+  "Device offline": "offline",
+};
+const FAN_SPEEDS = { Silent: "Stil", Quiet: "Stil", Standard: "Standaard", Balanced: "Standaard", Medium: "Medium", Turbo: "Turbo", Max: "Max", Gentle: "Zacht" };
+
+/* an entity state in Dutch: numbers in nl-BE with their unit, known words translated, else HA's own text */
+function stateText(h, st) {
+  if (!st) return "—";
+  const s = st.state;
+  const a = st.attributes || {};
+  if (st.entity_id.startsWith("binary_sensor.") && BINARY[a.device_class] && (s === "on" || s === "off")) {
+    return cap(BINARY[a.device_class][s === "on" ? 0 : 1]);
+  }
+  if (STATES[s]) return cap(STATES[s]);
+  if (s !== "" && Number.isFinite(Number(s))) {
+    const prec = h.entities?.[st.entity_id]?.display_precision;
+    const d = Number.isInteger(prec) ? prec : Math.min((s.split(".")[1] || "").length, 2);
+    const unit = a.unit_of_measurement || "";
+    return `${fmt(h, Number(s), d)}${unit ? (unit === "%" ? "" : " ") + unit : ""}`;
+  }
+  return h.formatEntityState ? h.formatEntityState(st) : s;
+}
 
 function tempColor(t) {
   if (!Number.isFinite(t)) return null;
@@ -233,10 +281,11 @@ function ago(iso) {
   const t = Date.parse(iso);
   if (!Number.isFinite(t)) return "";
   const s = Math.max((Date.now() - t) / 1000, 0);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} d ago`;
+  if (s < 60) return "net nu";
+  if (s < 3600) return `${Math.round(s / 60)} min geleden`;
+  if (s < 86400) return `${Math.round(s / 3600)} u geleden`;
+  const d = Math.round(s / 86400);
+  return `${d} ${d === 1 ? "dag" : "dagen"} geleden`;
 }
 
 const polyArea = (p) => {
@@ -929,8 +978,8 @@ class FloorplanPanelCard extends HTMLElement {
     const plan = this._plan();
     if (!plan) {
       this.shadowRoot.innerHTML = `<style>${STYLE}</style><div class="card wait">${this._missing
-        ? `Floor plan data <b>${esc(this._config.plan || "home")}</b> not found.<br>Register the plan resource (docs/floorplan-dashboard.md).`
-        : "Loading floor plan…"}</div>`;
+        ? `Grondplan <b>${esc(this._config.plan || "home")}</b> niet gevonden.<br>Registreer de plan-resource (docs/floorplan-dashboard.md).`
+        : "Grondplan laden…"}</div>`;
       return;
     }
     const floors = this._floors(plan);
@@ -971,8 +1020,8 @@ class FloorplanPanelCard extends HTMLElement {
       const temps = ids.map((id) => status[id]?.temp).filter(Number.isFinite);
       const avg = temps.length ? temps.reduce((s, t) => s + t, 0) / temps.length : NaN;
       const vac = ids.filter((id) => this._vacSegs(id).length).length;
-      const sub = this._mode === "vacuum" ? (vac ? `${vac} rooms` : "not mapped")
-        : [lit ? `${lit} lit` : "dark", Number.isFinite(avg) ? deg(this._hass, avg) : ""].filter(Boolean).join(" · ");
+      const sub = this._mode === "vacuum" ? (vac ? `${vac} ${vac === 1 ? "kamer" : "kamers"}` : "niet in kaart")
+        : [lit ? `${lit} verlicht` : "donker", Number.isFinite(avg) ? deg(this._hass, avg) : ""].filter(Boolean).join(" · ");
       return `<button class="tab ${f.id === floor.id ? "on" : ""}" data-act="floor" data-floor="${esc(f.id)}" data-key="floor-${esc(f.id)}"
         aria-pressed="${f.id === floor.id}">${this._thumb(f, status)}
         <span class="tt"><span class="tn">${esc(this._compact ? f.short || f.name : f.name)}</span>
@@ -980,7 +1029,7 @@ class FloorplanPanelCard extends HTMLElement {
     }).join("");
     const seg = (mode, icon, label) => `<button class="${this._mode === mode ? "on" : ""}" data-act="mode" data-mode="${mode}"
       data-key="mode-${mode}" aria-pressed="${this._mode === mode}" title="${label}"><ha-icon icon="${icon}"></ha-icon><span class="t">${label}</span></button>`;
-    const info = { home: ["mdi:home-outline", "Home"], vacuum: ["mdi:robot-vacuum", "Vacuum"] };
+    const info = { home: ["mdi:home-outline", "Huis"], vacuum: ["mdi:robot-vacuum", "Stofzuiger"] };
     const segs = this._modes.length > 1 ? `<div class="seg">${this._modes.map((m) => seg(m, ...info[m])).join("")}</div>` : "";
     return tabs || segs ? `<div class="head"><div class="tabs">${tabs}</div>${segs}</div>` : "";
   }
@@ -1049,7 +1098,7 @@ class FloorplanPanelCard extends HTMLElement {
       const on = st?.state === "on";
       const name = cfg.name || l.label || l.key;
       return `<g class="lamp ${on ? "on" : ""}" data-act="toggle" data-entity="${esc(cfg.entity)}" data-hold="${esc(cfg.entity)}"
-        data-key="lamp-${esc(l.key)}" tabindex="0" role="button" aria-label="${esc(name)} ${on ? "on" : "off"}">
+        data-key="lamp-${esc(l.key)}" tabindex="0" role="button" aria-label="${esc(name)} ${on ? "aan" : "uit"}">
         <circle class="halo" cx="${l.x}" cy="${l.y}" r="66"/><circle class="dot" cx="${l.x}" cy="${l.y}" r="28"/>
         <foreignObject x="${l.x - 17}" y="${l.y - 17}" width="34" height="34">
           <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="${esc(cfg.icon || "mdi:outdoor-lamp")}" style="--mdc-icon-size:34px"></ha-icon></foreignObject>
@@ -1063,7 +1112,7 @@ class FloorplanPanelCard extends HTMLElement {
 
     const labels = floor.rooms.map((r) => this._roomLabel(r, status)).join("") + this._robotSvg(floor);
 
-    return `<svg class="plan" viewBox="${vb.join(" ")}" role="group" aria-label="${esc(floor.name)} floor plan">
+    return `<svg class="plan" viewBox="${vb.join(" ")}" role="group" aria-label="Grondplan ${esc(floor.name)}">
       <defs>
         <radialGradient id="fp-lit" cx="0.5" cy="0.5" r="0.75">
           <stop offset="0" stop-color="var(--fp-lamp)" stop-opacity="0.5"/>
@@ -1139,15 +1188,16 @@ class FloorplanPanelCard extends HTMLElement {
     const v = this._vac;
     const st = h.states[v.entity];
     const S = (e) => (e ? h.states[e] : undefined);
-    const fmtS = (x) => (x ? (h.formatEntityState ? h.formatEntityState(x) : x.state) : "—");
-    const state = st ? fmtS(st) : "Unavailable";
+    const state = st ? stateText(h, st) : "Niet bereikbaar";
     const busy = st && VAC_BUSY.has(st.state);
     const batt = num(S(v.battery)?.state ?? st?.attributes?.battery_level);
-    const meta = [state, Number.isFinite(batt) ? `${fmt(h, batt, 0)}%` : "", st?.attributes?.status && st.attributes.status !== state ? st.attributes.status : ""]
+    const raw = st?.attributes?.status;
+    const said = raw ? cap(VAC_STATUS[raw] || raw) : "";
+    const meta = [state, Number.isFinite(batt) ? `${fmt(h, batt, 0)}%` : "", said && said !== state ? said : ""]
       .filter(Boolean).join(" · ");
 
     let html = `<div class="sh"><span class="ic ${busy ? "lit" : ""}"><ha-icon icon="mdi:robot-vacuum"></ha-icon></span>
-      <div class="who"><div class="t">${esc(v.name || st?.attributes?.friendly_name || "Vacuum")}</div><div class="m num">${esc(meta)}</div></div></div>`;
+      <div class="who"><div class="t">${esc(v.name || st?.attributes?.friendly_name || "Stofzuiger")}</div><div class="m num">${esc(meta)}</div></div></div>`;
 
     (v.alerts || []).forEach((a) => {
       if (S(a.entity)?.state !== "on") return;
@@ -1165,27 +1215,27 @@ class FloorplanPanelCard extends HTMLElement {
       data-key="vp-${esc(id)}" aria-pressed="${this._pick.has(id)}"><ha-icon icon="${esc(status[id]?.sp?.icon || "mdi:floor-plan")}"></ha-icon>${esc(status[id]?.sp?.name || id)}</button>`).join("");
     if (spaces.length) {
       const all = picks.length === spaces.length;
-      html += `<div><div class="lbl">Rooms<button class="pill aside" data-act="vac" data-cmd="${all ? "pick-none" : "pick-all"}" data-key="vp-all">
-        ${all ? "None" : "All"}</button></div><div class="pills">${roomPills}</div></div>`;
+      html += `<div><div class="lbl">Kamers<button class="pill aside" data-act="vac" data-cmd="${all ? "pick-none" : "pick-all"}" data-key="vp-all">
+        ${all ? "Geen" : "Alle"}</button></div><div class="pills">${roomPills}</div></div>`;
     } else {
-      html += `<div class="note">No rooms on this floor are mapped to the vacuum.</div>`;
+      html += `<div class="note">Op deze verdieping zijn geen kamers in kaart gebracht voor de stofzuiger.</div>`;
     }
 
     // actions
     const go = picks.length
-      ? `<button class="vbtn go" data-act="vac" data-cmd="rooms" data-key="vgo"><ha-icon icon="mdi:play"></ha-icon>Clean ${picks.length} ${picks.length === 1 ? "room" : "rooms"}</button>`
-      : `<button class="vbtn go" data-act="vac" data-cmd="start" data-key="vgo"><ha-icon icon="mdi:play"></ha-icon>${st?.state === "paused" ? "Resume" : "Clean everything"}</button>`;
+      ? `<button class="vbtn go" data-act="vac" data-cmd="rooms" data-key="vgo"><ha-icon icon="mdi:play"></ha-icon>${picks.length} ${picks.length === 1 ? "kamer" : "kamers"} stofzuigen</button>`
+      : `<button class="vbtn go" data-act="vac" data-cmd="start" data-key="vgo"><ha-icon icon="mdi:play"></ha-icon>${st?.state === "paused" ? "Verder" : "Alles stofzuigen"}</button>`;
     html += `<div class="vacbar">${go}
-      <button class="vbtn" data-act="vac" data-cmd="pause" data-key="vpause" ${busy ? "" : "disabled"}><ha-icon icon="mdi:pause"></ha-icon>Pause</button>
-      <button class="vbtn" data-act="vac" data-cmd="return_to_base" data-key="vdock" ${st?.state === "docked" ? "disabled" : ""}><ha-icon icon="mdi:home-import-outline"></ha-icon>Dock</button>
-      <button class="vbtn" data-act="vac" data-cmd="locate" data-key="vloc"><ha-icon icon="mdi:map-marker-question-outline"></ha-icon>Locate</button>
-      <button class="vbtn" data-act="more-info" data-entity="${esc(v.entity)}" data-key="vmore"><ha-icon icon="mdi:dots-horizontal"></ha-icon>More</button></div>`;
+      <button class="vbtn" data-act="vac" data-cmd="pause" data-key="vpause" ${busy ? "" : "disabled"}><ha-icon icon="mdi:pause"></ha-icon>Pauze</button>
+      <button class="vbtn" data-act="vac" data-cmd="return_to_base" data-key="vdock" ${st?.state === "docked" ? "disabled" : ""}><ha-icon icon="mdi:home-import-outline"></ha-icon>Naar dock</button>
+      <button class="vbtn" data-act="vac" data-cmd="locate" data-key="vloc"><ha-icon icon="mdi:map-marker-question-outline"></ha-icon>Zoeken</button>
+      <button class="vbtn" data-act="more-info" data-entity="${esc(v.entity)}" data-key="vmore"><ha-icon icon="mdi:dots-horizontal"></ha-icon>Meer</button></div>`;
 
     // suction
     const speeds = st?.attributes?.fan_speed_list || [];
     if (speeds.length) {
-      html += `<div><div class="lbl">Suction</div><div class="pills">${speeds.map((f) => `<button class="pill ${st.attributes.fan_speed === f ? "sel" : ""}"
-        data-act="vac" data-cmd="fan" data-value="${esc(f)}" data-key="fan-${esc(f)}">${esc(f)}</button>`).join("")}</div></div>`;
+      html += `<div><div class="lbl">Zuigkracht</div><div class="pills">${speeds.map((f) => `<button class="pill ${st.attributes.fan_speed === f ? "sel" : ""}"
+        data-act="vac" data-cmd="fan" data-value="${esc(f)}" data-key="fan-${esc(f)}">${esc(FAN_SPEEDS[f] || f)}</button>`).join("")}</div></div>`;
     }
 
     // run info
@@ -1195,12 +1245,12 @@ class FloorplanPanelCard extends HTMLElement {
     const area = (e) => { const n = num(S(e)?.state); return Number.isFinite(n) ? `${fmt(h, n, 0)} m²` : ""; };
     const mins = (e) => { const n = num(S(e)?.state); return Number.isFinite(n) ? `${Math.round(n / 60)} min` : ""; };
     if (busy) {
-      rows.push(`<div class="r on"><ha-icon icon="mdi:robot-vacuum"></ha-icon><span class="k">This run</span>
-        <span class="v">${esc([area(cur.area), mins(cur.duration)].filter(Boolean).join(" · ") || "Starting")}</span></div>`);
+      rows.push(`<div class="r on"><ha-icon icon="mdi:robot-vacuum"></ha-icon><span class="k">Deze beurt</span>
+        <span class="v">${esc([area(cur.area), mins(cur.duration)].filter(Boolean).join(" · ") || "Start")}</span></div>`);
     }
     const end = S(last.end);
     if (end && !OFFISH.has(end.state)) {
-      rows.push(`<button class="r" data-act="more-info" data-entity="${esc(last.end)}"><ha-icon icon="mdi:history"></ha-icon><span class="k">Last clean</span>
+      rows.push(`<button class="r" data-act="more-info" data-entity="${esc(last.end)}"><ha-icon icon="mdi:history"></ha-icon><span class="k">Laatste beurt</span>
         <span class="v">${esc([ago(end.state), area(last.area), mins(last.duration)].filter(Boolean).join(" · "))}</span></button>`);
     }
     (v.attached || []).forEach((a) => {
@@ -1208,7 +1258,7 @@ class FloorplanPanelCard extends HTMLElement {
       if (!x) return;
       rows.push(`<button class="r ${x.state === "on" ? "ok" : ""}" data-act="more-info" data-entity="${esc(a.entity)}">
         <ha-icon icon="${x.state === "on" ? "mdi:check-circle-outline" : "mdi:close-circle-outline"}"></ha-icon><span class="k">${esc(a.name)}</span>
-        <span class="v">${x.state === "on" ? "Attached" : "Not attached"}</span></button>`);
+        <span class="v">${x.state === "on" ? "Geplaatst" : "Niet geplaatst"}</span></button>`);
     });
     if (rows.length) html += `<div class="rows">${rows.join("")}</div>`;
 
@@ -1223,11 +1273,11 @@ class FloorplanPanelCard extends HTMLElement {
       return `<button class="r ${low ? "warn" : ""}" data-act="more-info" data-entity="${esc(m.reset || m.entity)}" data-key="m-${esc(m.entity)}">
         <ha-icon icon="${esc(m.icon || "mdi:wrench-outline")}"></ha-icon><span class="kk"><span class="k">${esc(m.name)}</span>
         ${Number.isFinite(pct) ? `<span class="bar"><i class="${low ? "warn" : ""}" style="width:${pct.toFixed(0)}%"></i></span>` : ""}</span>
-        <span class="v">${esc(`${fmt(h, hrs, 0)} h left`)}</span></button>`;
+        <span class="v">${esc(`nog ${fmt(h, hrs, 0)} u`)}</span></button>`;
     }).join("");
-    if (maint) html += `<div><div class="lbl">Maintenance</div><div class="rows">${maint}</div></div>`;
+    if (maint) html += `<div><div class="lbl">Onderhoud</div><div class="rows">${maint}</div></div>`;
 
-    html += `<div class="note">Tap rooms on the plan to pick them, then start. During a run the robot and its path are drawn live from the map.</div>`;
+    html += `<div class="note">Tik kamers op het plan aan om ze te kiezen en start dan. Tijdens een beurt worden de robot en zijn pad live van de kaart getekend.</div>`;
     return html;
   }
 
@@ -1250,7 +1300,7 @@ class FloorplanPanelCard extends HTMLElement {
       const ok = this._vacSegs(id).length > 0;
       let o = `<text class="rname ${ok ? "" : "no"}" x="${x}" y="${y}" text-anchor="middle" font-size="${fs}">${esc(name)}</text>`;
       if (ok && this._pick.has(id) && !room.small) {
-        o += `<text class="rsub" x="${x}" y="${y + fs * 1.3}" text-anchor="middle" font-size="${fs * 0.7}">selected</text>`;
+        o += `<text class="rsub" x="${x}" y="${y + fs * 1.3}" text-anchor="middle" font-size="${fs * 0.7}">gekozen</text>`;
       }
       return o;
     }
@@ -1271,7 +1321,7 @@ class FloorplanPanelCard extends HTMLElement {
     const shown = room.merge ? [] : icons.slice(0, fit);
     const showTemp = Number.isFinite(s.temp) && roomy;
     const ts = fs * 1.45;
-    const sub = s.clOffline ? "thermostat offline" : s.heating ? `heating to ${deg(h, s.target)}` : "";
+    const sub = s.clOffline ? "thermostaat offline" : s.heating ? `verwarmt naar ${deg(h, s.target)}` : "";
     const showSub = sub && roomy;
     const gap = fs * 0.35;
     const total = fs + (shown.length ? gap + r * 2 : 0) + (showTemp ? gap + ts : 0) + (showSub ? gap * 0.5 + fs * 0.75 : 0);
@@ -1336,7 +1386,7 @@ class FloorplanPanelCard extends HTMLElement {
       const bulb = lightTarget
         ? `<button class="bulb ${s.lit ? "on" : ""}" data-act="${s.lit ? "off" : "toggle"}" ${s.lit
           ? `data-entities="${esc(lightIds.join(","))}"` : `data-entity="${esc(lightTarget)}"`} data-key="bulb-${esc(id)}"
-          aria-label="${esc(s.sp.name)} lights ${s.lit ? "off" : "on"}"><ha-icon icon="${s.lit ? "mdi:lightbulb-on" : "mdi:lightbulb-outline"}"></ha-icon></button>`
+          aria-label="Verlichting ${esc(s.sp.name)} ${s.lit ? "uit" : "aan"}"><ha-icon icon="${s.lit ? "mdi:lightbulb-on" : "mdi:lightbulb-outline"}"></ha-icon></button>`
         : `<span class="bulb none"></span>`;
       const multi = rooms.filter((x) => this._spaceId(x) === id).length > 1;
       const label = multi ? s.sp.name : this._label(r, s);
@@ -1359,7 +1409,7 @@ class FloorplanPanelCard extends HTMLElement {
     }
     const offline = ids.filter((id) => status[id].clOffline);
     const alertHtml = (offline.length ? `<button class="alertbox" data-act="more-info" data-entity="${esc(status[offline[0]].sp.climate)}">
-      <ha-icon icon="mdi:thermometer-off"></ha-icon><span>${offline.length === 1 ? `${esc(status[offline[0]].sp.name)} thermostat` : `${offline.length} thermostats`} offline · ${esc(ago(status[offline[0]].cl?.last_changed))}</span></button>` : "")
+      <ha-icon icon="mdi:thermometer-off"></ha-icon><span>${offline.length === 1 ? `Thermostaat ${esc(status[offline[0]].sp.name)}` : `${offline.length} thermostaten`} offline · ${esc(ago(status[offline[0]].cl?.last_changed))}</span></button>` : "")
       + alerts.map((d) => `<button class="alertbox" data-act="more-info" data-entity="${esc(d.entity)}">
       <ha-icon icon="mdi:door-open"></ha-icon><span>${esc(d.name)} open · ${esc(ago(d.st?.last_changed))}</span></button>`).join("");
 
@@ -1379,7 +1429,7 @@ class FloorplanPanelCard extends HTMLElement {
     // batteries to replace: rooms on this floor, plus outside devices on the floor that has the outside lamps
     const outside = (floor.lamps || []).length ? this._battList(OUTSIDE).filter((b) => b.low) : [];
     const battRows = [...ids.flatMap((id) => status[id].battLow.map((b) => ({ ...b, where: status[id].sp.name }))),
-      ...outside.map((b) => ({ ...b, where: "Outside" }))]
+      ...outside.map((b) => ({ ...b, where: "Buiten" }))]
       .sort((a, b) => (a.pct || 0) - (b.pct || 0)).map((b) => this._battRow(b, true)).join("");
 
     // a floor that is one space (the basement) lists that space's devices instead of a single room row
@@ -1388,28 +1438,28 @@ class FloorplanPanelCard extends HTMLElement {
     const litCount = ids.filter((id) => status[id].lit).length;
     return `<div class="sh"><span class="ic ${litCount ? "lit" : ""}"><ha-icon icon="mdi:floor-plan"></ha-icon></span>
         <div class="who"><div class="t">${esc(floor.name)}</div>
-        <div class="m num">${esc(fmt(h, area, 1))} m² · ${ids.length} ${ids.length === 1 ? "space" : "rooms"}${litCount ? ` · ${litCount} lit` : ""}</div></div></div>
+        <div class="m num">${esc(fmt(h, area, 1))} m² · ${ids.length} ${ids.length === 1 ? "ruimte" : "kamers"}${litCount ? ` · ${litCount} verlicht` : ""}</div></div></div>
       ${alertHtml}
-      ${devRows ? `<div><div class="lbl">Devices</div><div class="rows">${devRows}</div></div>` : ""}
-      ${ids.length > 1 || !devRows ? `<div><div class="lbl">Rooms${off.length ? `<button class="pill aside" data-act="off" data-entities="${esc(off.join(","))}"
-        data-key="alloff"><ha-icon icon="mdi:lightbulb-group-off-outline"></ha-icon>All off</button>` : ""}</div>
+      ${devRows ? `<div><div class="lbl">Toestellen</div><div class="rows">${devRows}</div></div>` : ""}
+      ${ids.length > 1 || !devRows ? `<div><div class="lbl">Kamers${off.length ? `<button class="pill aside" data-act="off" data-entities="${esc(off.join(","))}"
+        data-key="alloff"><ha-icon icon="mdi:lightbulb-group-off-outline"></ha-icon>Alles uit</button>` : ""}</div>
         <div class="rows">${rows.join("")}</div></div>` : ""}
-      ${doorRows ? `<div><div class="lbl">Doors</div><div class="rows">${doorRows}</div></div>` : ""}
-      ${battRows ? `<div><div class="lbl">Replace batteries<span class="aside">≤ ${esc(fmt(h, this._battMax, 0))}%</span></div><div class="rows">${battRows}</div></div>` : ""}
-      ${lamps ? `<div><div class="lbl">Outside</div><div class="pills">${lamps}</div></div>` : ""}
-      <div class="note">Tap a room for its lights and heating. Long-press a room for its light group.</div>`;
+      ${doorRows ? `<div><div class="lbl">Deuren</div><div class="rows">${doorRows}</div></div>` : ""}
+      ${battRows ? `<div><div class="lbl">Batterijen vervangen<span class="aside">≤ ${esc(fmt(h, this._battMax, 0))}%</span></div><div class="rows">${battRows}</div></div>` : ""}
+      ${lamps ? `<div><div class="lbl">Buiten</div><div class="pills">${lamps}</div></div>` : ""}
+      <div class="note">Tik een kamer aan voor verlichting en verwarming. Lang indrukken opent de lichtgroep.</div>`;
   }
 
   _doorRow(d) {
     const known = !d.lost && d.st && ["on", "off"].includes(d.st.state);
     const open = known && d.st.state === "on";
-    const v = d.lost ? `Offline · ${ago(d.lost.since)}` : known ? `${open ? "Open" : "Closed"} · ${ago(d.st.last_changed)}` : "Unavailable";
+    const v = d.lost ? `Offline · ${ago(d.lost.since)}` : known ? `${open ? "Open" : "Dicht"} · ${ago(d.st.last_changed)}` : "Niet bereikbaar";
     return `<button class="r ${open ? "alert" : known ? "ok" : ""}" data-act="more-info" data-entity="${esc(d.entity)}" data-key="door-${esc(d.entity)}">
       <ha-icon icon="${open ? "mdi:door-open" : "mdi:door-closed"}"></ha-icon><span class="k">${esc(d.name)}</span><span class="v">${esc(v)}</span></button>`;
   }
 
   _battRow(b, where) {
-    const pct = b.offline ? `Offline · ${ago(b.since)}` : Number.isFinite(b.pct) ? `${fmt(this._hass, b.pct, 0)}%` : b.known ? (b.low ? "Low" : "OK") : "Unavailable";
+    const pct = b.offline ? `Offline · ${ago(b.since)}` : Number.isFinite(b.pct) ? `${fmt(this._hass, b.pct, 0)}%` : b.known ? (b.low ? "Laag" : "OK") : "Niet bereikbaar";
     const lvl = Number.isFinite(b.pct) ? Math.min(Math.floor(b.pct / 10) * 10, 90) : null;
     const icon = b.offline ? "mdi:battery-off-outline" : b.low ? "mdi:battery-alert-variant-outline" : lvl === null ? "mdi:battery-unknown" : lvl >= 90 ? "mdi:battery" : `mdi:battery-${Math.max(lvl, 10)}`;
     return `<button class="r ${b.low ? "warn" : ""}" data-act="more-info" data-entity="${esc(b.entity)}" data-key="batt-${esc(b.entity)}">
@@ -1419,9 +1469,9 @@ class FloorplanPanelCard extends HTMLElement {
   _deviceRow(d) {
     const h = this._hass;
     const st = d.st;
-    let v = st ? (h.formatEntityState ? h.formatEntityState(st) : st.state) : "unavailable";
+    let v = st ? stateText(h, st) : "Niet bereikbaar";
     const det = d.detail && h.states[d.detail];
-    if (d.on && det && !OFFISH.has(det.state)) v += ` · ${h.formatEntityState ? h.formatEntityState(det) : det.state}`;
+    if (d.on && det && !OFFISH.has(det.state)) v += ` · nog ${stateText(h, det)}`;
     return `<button class="r ${d.on ? "on" : ""}" data-act="more-info" data-entity="${esc(d.entity)}" data-key="dev-${esc(d.entity)}">
       <ha-icon icon="${esc(d.icon || "mdi:power")}"></ha-icon><span class="k">${esc(d.name)}</span><span class="v">${esc(v)}</span></button>`;
   }
@@ -1439,7 +1489,7 @@ class FloorplanPanelCard extends HTMLElement {
     const dims = merged.length ? "" : this._roomDims(room);
     if (dims) parts.push(dims);
 
-    let html = `<div class="sh"><button class="back" data-act="back" data-key="back" aria-label="Back to ${esc(floor.name)}">
+    let html = `<div class="sh"><button class="back" data-act="back" data-key="back" aria-label="Terug naar ${esc(floor.name)}">
         <ha-icon icon="mdi:chevron-left"></ha-icon></button>
       <span class="ic ${s.lit ? "lit" : ""}"><ha-icon icon="${esc(sp.icon || "mdi:floor-plan")}"></ha-icon></span>
       <div class="who"><div class="t">${esc(title)}</div><div class="m num">${esc(parts.join(" · "))}</div></div></div>`;
@@ -1450,31 +1500,31 @@ class FloorplanPanelCard extends HTMLElement {
     // climate
     if (s.clOffline) {
       html += `<button class="alertbox" data-act="more-info" data-entity="${esc(sp.climate)}"><ha-icon icon="mdi:thermometer-off"></ha-icon>
-        <span>Thermostat offline · ${esc(ago(s.cl?.last_changed))}. Heating cloud unreachable, target can't be read or set</span></button>`;
+        <span>Thermostaat offline · ${esc(ago(s.cl?.last_changed))}. De verwarmingscloud is onbereikbaar: het doel kan niet gelezen of gezet worden</span></button>`;
     }
     if (s.cl || Number.isFinite(s.temp)) {
       const src = sp.temperature && h.states[sp.temperature] ? sp.temperature : sp.climate;
       let set = "";
       if (s.cl && s.heatOn) {
         set = `<div class="tset">
-          <button class="step" data-act="temp" data-entity="${esc(sp.climate)}" data-delta="-1" data-key="tdown" aria-label="Lower target">
+          <button class="step" data-act="temp" data-entity="${esc(sp.climate)}" data-delta="-1" data-key="tdown" aria-label="Doel lager">
             <ha-icon icon="mdi:minus"></ha-icon></button>
           <button class="tv ${s.heating ? "heat" : ""}" data-act="more-info" data-entity="${esc(sp.climate)}">
-            <b class="num">${esc(deg(h, s.target))}</b><small>${s.heating ? "heating" : "target"}</small></button>
-          <button class="step" data-act="temp" data-entity="${esc(sp.climate)}" data-delta="1" data-key="tup" aria-label="Raise target">
+            <b class="num">${esc(deg(h, s.target))}</b><small>${s.heating ? "verwarmt" : "doel"}</small></button>
+          <button class="step" data-act="temp" data-entity="${esc(sp.climate)}" data-delta="1" data-key="tup" aria-label="Doel hoger">
             <ha-icon icon="mdi:plus"></ha-icon></button></div>`;
       } else if (s.cl && !s.clOffline) {
-        set = `<button class="toff" data-act="more-info" data-entity="${esc(sp.climate)}">Heating off</button>`;
+        set = `<button class="toff" data-act="more-info" data-entity="${esc(sp.climate)}">Verwarming uit</button>`;
       }
       html += `<div class="clim"><button class="tnow" data-act="more-info" data-entity="${esc(src)}">
-        <span class="v num">${esc(deg(h, s.temp))}</span><span class="k">now</span></button>${set}</div>`;
+        <span class="v num">${esc(deg(h, s.temp))}</span><span class="k">nu</span></button>${set}</div>`;
     }
 
     // lights
     const pills = [];
     if (sp.lights) {
       pills.push(`<button class="pill main ${s.groupOn ? "on" : ""}" data-act="toggle" data-entity="${esc(sp.lights)}" data-hold="${esc(sp.lights)}"
-        data-key="lights"><ha-icon icon="${s.groupOn ? "mdi:lightbulb-on" : "mdi:lightbulb-outline"}"></ha-icon>${s.groupOn ? "On" : "Off"}</button>`);
+        data-key="lights"><ha-icon icon="${s.groupOn ? "mdi:lightbulb-on" : "mdi:lightbulb-outline"}"></ha-icon>${s.groupOn ? "Aan" : "Uit"}</button>`);
     }
     (sp.zones || []).forEach((z) => {
       const st = h.states[z.entity];
@@ -1487,19 +1537,19 @@ class FloorplanPanelCard extends HTMLElement {
       pills.push(`<button class="pill" data-act="run" data-entity="${esc(sc.script)}" data-key="scene-${esc(sc.script)}">
         <ha-icon icon="${esc(sc.icon || "mdi:palette-outline")}"></ha-icon>${esc(sc.name)}</button>`);
     });
-    if (pills.length) html += `<div><div class="lbl">Lights</div><div class="pills">${pills.join("")}</div></div>`;
+    if (pills.length) html += `<div><div class="lbl">Verlichting</div><div class="pills">${pills.join("")}</div></div>`;
 
     // status rows
     const rows = [];
     if (s.occ) {
       const when = s.occ.state === "off" ? ago(s.occ.last_changed) : "";
-      const v = s.occupied ? "Now" : when ? when[0].toUpperCase() + when.slice(1) : "Unknown";
+      const v = s.occupied ? "Nu" : when ? cap(when) : "Onbekend";
       rows.push(`<button class="r ${s.occupied ? "move" : ""}" data-act="more-info" data-entity="${esc(sp.occupancy)}">
-        <ha-icon icon="mdi:motion-sensor"></ha-icon><span class="k">Activity</span><span class="v">${esc(v)}</span></button>`);
+        <ha-icon icon="mdi:motion-sensor"></ha-icon><span class="k">Activiteit</span><span class="v">${esc(v)}</span></button>`);
     }
     s.doors.forEach((d) => rows.push(this._doorRow(d)));
     s.media.forEach((m) => {
-      let v = m.st ? (h.formatEntityState ? h.formatEntityState(m.st) : m.st.state) : "unavailable";
+      let v = m.st ? stateText(h, m.st) : "Niet bereikbaar";
       const title = m.st?.attributes?.media_title;
       if (m.on && title) v = title;
       rows.push(`<button class="r ${m.on ? "on" : ""}" data-act="more-info" data-entity="${esc(m.entity)}">
@@ -1508,10 +1558,10 @@ class FloorplanPanelCard extends HTMLElement {
     s.devices.forEach((d) => rows.push(this._deviceRow(d)));
     if (rows.length) html += `<div class="rows">${rows.join("")}</div>`;
     if (s.batteries.length) {
-      html += `<div><div class="lbl">Batteries${s.battLow.length ? `<span class="aside">${s.battLow.length} to replace</span>` : ""}</div>
+      html += `<div><div class="lbl">Batterijen${s.battLow.length ? `<span class="aside">${s.battLow.length} te vervangen</span>` : ""}</div>
         <div class="rows">${s.batteries.map((b) => this._battRow(b, false)).join("")}</div></div>`;
     }
-    if (!pills.length && !rows.length && !s.batteries.length && !s.cl && !Number.isFinite(s.temp)) html += `<div class="note">Nothing connected in this room yet.</div>`;
+    if (!pills.length && !rows.length && !s.batteries.length && !s.cl && !Number.isFinite(s.temp)) html += `<div class="note">Nog niets verbonden in deze kamer.</div>`;
     return html;
   }
 }
@@ -1519,7 +1569,7 @@ class FloorplanPanelCard extends HTMLElement {
 if (!customElements.get("floorplan-panel-card")) customElements.define("floorplan-panel-card", FloorplanPanelCard);
 window.customCards = window.customCards || [];
 if (!window.customCards.some((c) => c.type === "floorplan-panel-card")) {
-  window.customCards.push({ type: "floorplan-panel-card", name: "Floor plan panel", description: "The house to scale with live rooms, lights, heating and doors" });
+  window.customCards.push({ type: "floorplan-panel-card", name: "Grondplan-paneel", description: "Het huis op schaal met live kamers, verlichting, verwarming en deuren" });
 }
 
 console.info(`%c floorplan-panel ${VERSION} `, "background:#f0b453;color:#1c1c1c;border-radius:3px");
