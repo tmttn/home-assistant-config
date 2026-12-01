@@ -92,6 +92,39 @@ aan/uit" rather than asking for the state.
 All pushes go to `notify.all_iphones` with the title "Security". Arming or
 disarming by hand or by the Ring schedule sends no push from Home Assistant.
 
+## Dead Ring sensors and bypass
+
+A Ring sensor whose battery runs flat loses contact with the base station, and
+Ring then refuses to arm away ("Sensors may require bypass"). ring-mqtt never
+marks such a sensor `unavailable`: the Ring cloud keeps serving its last battery
+level and state. The real signal is the device's `sensor.*_info` entity, whose
+state (and `commStatus` attribute) is `ok` or `error`. The floor plan dashboard
+lists a sensor with `commStatus: error` as "Offline".
+
+The fix for arming is the per-sensor `select.*_bypass_mode` (ring-mqtt, persisted
+by it): `Always` leaves a dead sensor out. Bypass is only used for dead sensors
+here; a door that is open when arming is never bypassed (see above).
+
+**Security: re-include a Ring sensor in Away once it is back online** undoes the
+bypass after a repair:
+
+| Trigger | Extra conditions | Action |
+| --- | --- | --- |
+| A Ring `sensor.*_info` goes to `ok` (both door contacts, front and back door, the three motion sensors) | that device's bypass select is `Always` | set it to `Never`, push to Tom (phone + MacBook) |
+
+- The bypass select is looked up on the same device as the info sensor, so the
+  trigger list is the only place to add a new Ring sensor.
+- The trigger names only `to: ok`, so a sensor repaired while Home Assistant was
+  restarting (`unknown` to `ok`) is caught too. A healthy sensor going back to
+  `ok` after every restart stops at the bypass check.
+- The push uses `notify.send_message` on `notify.bizzyphone` and `notify.macbook`,
+  not the legacy `notify.tom` group: it needs only a title and a message.
+
+On 2026-12-01 the living room and storage door contacts were still dead
+(`commStatus: error` since 2025-12-24 and 2026-08-18, bypass `Always`). The
+living room and lower hall motion sensors got new batteries that day and were
+set back to `Never` by hand.
+
 ## Security: motion detected but we are not home
 
 This automation stays. It watches `binary_sensor.motion_detected`, the
