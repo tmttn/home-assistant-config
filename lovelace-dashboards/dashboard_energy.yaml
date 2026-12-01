@@ -11,60 +11,9 @@ views:
     column_span: 4
     type: grid
   - cards:
-    - heading: History
-      icon: mdi:chart-bar
-      type: heading
     - grid_options:
         columns: full
-      type: energy-date-selection
-    column_span: 4
-    type: grid
-  - cards:
-    - grid_options:
-        columns: full
-      type: energy-usage-graph
-    - grid_options:
-        columns: full
-      type: energy-solar-graph
-    - grid_options:
-        columns: full
-      type: energy-gas-graph
-    column_span: 2
-    type: grid
-  - cards:
-    - grid_options:
-        columns: full
-      group_by_floor: false
-      type: energy-sankey
-    - grid_options:
-        columns: 6
-      type: energy-self-sufficiency-gauge
-    - grid_options:
-        columns: 6
-      type: energy-solar-consumed-gauge
-    - grid_options:
-        columns: full
-      type: energy-devices-graph
-    column_span: 2
-    type: grid
-  - cards:
-    - heading: Last 24 hours
-      icon: mdi:chart-timeline-variant
-      type: heading
-    - entities:
-      - color: '#6ea8e0'
-        entity: sensor.p1_meter_active_power
-        name: Grid
-      - color: '#f0b453'
-        entity: sensor.sb3_0_1av_41_570_grid_power
-        name: Solar
-      - color: '#a98be0'
-        entity: sensor.bizzylectric_charger_power
-        name: Car
-      grid_options:
-        columns: full
-      hours_to_show: 24
-      type: history-graph
+      type: custom:energy-history-card
     column_span: 4
     type: grid
   title: Energy
