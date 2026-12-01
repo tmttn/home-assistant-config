@@ -1,4 +1,3 @@
----
 #-
 #              _   _  __
 #  _ __   ___ | |_(_)/ _|_   _
@@ -9,27 +8,21 @@
 #
 #- from github.com/tmttn/home-assistant-config
 
-# Kept in YAML on purpose: these legacy group services are the only way to
-# fan one push out to several devices *with* `data` (actionable buttons, tags).
-# The mobile_app notify entities and the UI notify group helper only carry
-# title and message. Consumers: notify.all_iphones (~26 automations and
-# sensor.nearest_iphone_notify), notify.all (EV pushes), notify.tom (the
-# `chores` script, via the REST API). notify.tom also reaches Tom's MacBook
-# (companion app); keep the Mac out of all_iphones, which is phone-only.
+# Pushes come in two kinds (inventory: docs/notifications.md):
+#
+# - Plain (title + message only): `notify.send_message` on notify entities.
+#   Both phones = notify.phones, a UI notify group helper (Settings > Helpers);
+#   Tom = notify.bizzyphone (+ notify.macbook), Tanja = notify.tanja_iphone.
+# - Rich (`data`: tag, actionable buttons, camera attachment, interruption
+#   level, url): the per-device notify.mobile_app_* actions, or this legacy
+#   group for both phones. Notify entities and the UI notify group only carry
+#   title and message, so a rich push to both phones still needs it.
+#   Consumers: ~35 automations and sensor.nearest_iphone_notify (a template
+#   helper that names the notify action of the nearest phone).
+#
+# Phone-only on purpose: keep the MacBook (mobile_app_macbook) out of it.
 - platform: group
   name: all_iphones
-  services:
-    - service: mobile_app_bizzyphone
-    - service: mobile_app_t_phone
-
-- platform: group
-  name: tom
-  services:
-    - service: mobile_app_bizzyphone
-    - service: mobile_app_macbook
-
-- platform: group
-  name: all
   services:
     - service: mobile_app_bizzyphone
     - service: mobile_app_t_phone

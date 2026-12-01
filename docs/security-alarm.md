@@ -89,8 +89,13 @@ disarms a night-armed alarm. Turning it on runs `script.going_to_sleep`, like
 question such as "staat slaapmodus aan?" as a command, so ask "zet slaapmodus
 aan/uit" rather than asking for the state.
 
-All pushes go to `notify.all_iphones` with the title "Security". Arming or
-disarming by hand or by the Ring schedule sends no push from Home Assistant.
+Arm and disarm pushes carry the title "Beveiliging". The plain confirmations go
+to both phones through the `notify.phones` group (`notify.send_message`).
+Failures and warnings are time-sensitive or critical, which only the legacy
+`notify.all_iphones` group can send, so they stay there. The Ring re-include
+push goes to Tom's phone and MacBook (`notify.bizzyphone` + `notify.macbook`).
+See [notifications](notifications.md). Arming or disarming by hand or by the
+Ring schedule sends no push from Home Assistant.
 
 ## Dead Ring sensors and bypass
 

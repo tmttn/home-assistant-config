@@ -47,13 +47,14 @@ ha_notify() {
 
     # Mobile notification, only when the alert changes: chores runs every
     # 15 minutes, so a stuck repo would otherwise ping the phone all day.
+    # Tom's phone and MacBook via their notify entities (title + message only).
     if [[ "$(cat "$ALERT_STAMP" 2>/dev/null)" != "$title|$message" ]]; then
         echo "$title|$message" > "$ALERT_STAMP"
         curl -sf -X POST \
             -H "Authorization: Bearer $TOKEN" \
             -H "Content-Type: application/json" \
-            -d "{\"title\": \"$title\", \"message\": \"$message\"}" \
-            "$HA_URL/api/services/notify/tom" >> "$LOGFILE" 2>&1 || true
+            -d "{\"entity_id\": [\"notify.bizzyphone\", \"notify.macbook\"], \"title\": \"$title\", \"message\": \"$message\"}" \
+            "$HA_URL/api/services/notify/send_message" >> "$LOGFILE" 2>&1 || true
     fi
 }
 
