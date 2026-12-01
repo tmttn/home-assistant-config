@@ -19,7 +19,8 @@ sys.path.append("/config/pyscript")
 
 from python_modules.flap_detector import FlapDetector
 
-NOTIFY_NAME = "mobile_app_bizzyphone"
+# Notify entity (notify.send_message): the push is title + message only.
+NOTIFY_ENTITY = "notify.bizzyphone"
 THRESHOLD = 5  # drops to unavailable ...
 WINDOW_S = 3600  # ... within this many seconds
 COOLDOWN_S = 12 * 3600  # at most one alert per entity per 12 hours
@@ -86,7 +87,8 @@ def flap_monitor_flush():
     lines = [f"- {name} ({count}× in {window_min} min)" for _, (name, count) in items]
     service.call(
         "notify",
-        NOTIFY_NAME,
+        "send_message",
+        entity_id=NOTIFY_ENTITY,
         title="Toestel valt steeds weg 📡",
         message="Deze worden steeds onbeschikbaar:\n" + "\n".join(lines)
         + "\nCheck het wifi-/Zigbee-signaal of de voeding.",

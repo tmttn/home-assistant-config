@@ -38,7 +38,7 @@ floor plan card lists it under "Replace batteries" as Offline.
 
 ## Energy: weekly house report
 
-Sunday 20:00, `notify.all` (tag `weekly_house_report`): solar yield and self-consumption, grid import and export,
+Sunday 20:00, `notify.all_iphones` (tag `weekly_house_report`): solar yield and self-consumption, grid import and export,
 gas, Tesla charging (`sensor.bizzylectric_energy_added`), an estimated cost and this month's peak demand. Week
 totals come from `recorder.get_statistics` (period `week`, type `change`) on the Energy dashboard statistics, so
 restarts don't matter. Cost = import × the tariff sensors + gas × `sensor.gas_price` − export ×

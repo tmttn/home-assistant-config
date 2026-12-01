@@ -108,7 +108,7 @@ logging in again; the old automation configs are in the ha-mcp `edits` backups o
     session that starts while 5 A does not fit waits paused. Before this, a grid session sat at the 5 A
     floor and could set a new peak, e.g. cooking during an evening session early in the month.
   - Plugged in at home with no need → native charging is paused and a push
-    (`notify.all`, tag `ev_plugged_in`) offers **Nu volladen** (`EV_CHARGE_FULL`), which turns boost on.
+    (`notify.all_iphones`, tag `ev_plugged_in`) offers **Nu volladen** (`EV_CHARGE_FULL`), which turns boost on.
   - Every plug-in at home gets one push on tag `ev_plugged_in` (since 2026-11-15; before, only the paused
     case did, so a plug-in that started a grid session stayed silent): paused waiting for sun, charging
     now on solar (start amps), charging now in a grid session (battery, the reasons: below minimum /
@@ -121,10 +121,9 @@ logging in again; the old automation configs are in the ha-mcp `edits` backups o
     session, and never the solar forecast (by day the session stops at the minimum whatever the sun).
   - Ends on unplug, `complete`, car leaving home.
 - **Energy: EV charging amps follow** — every minute in solar/grid/boost sessions: amps += (target − grid) / 230 W; down at once, up ≤3 A/min, never above the charger max. Target 0 W rounded to the nearest amp (solar, since 2026-11-28; was −100 W rounded down, which left up to ~330 W export) or the peak cap rounded down (grid, boost). Each change is one Teslemetry command credit.
-- **Energy: EV charging amps too high** — push (`notify.all`) when the car charges at home above `sensor.ev_peak_safe_charging_amps` for 3 min while charging natively (`idle`), with a button to lower to the peak-safe amps or to pause. Boost no longer pushes here: it pauses itself. Max one push per 30 min.
+- **Energy: EV charging amps too high** — push (`notify.all_iphones`) when the car charges at home above `sensor.ev_peak_safe_charging_amps` for 3 min while charging natively (`idle`), with a button to lower to the peak-safe amps or to pause. Boost no longer pushes here: it pauses itself. Max one push per 30 min.
 - **Energy: EV charging amps too high actions** — handles `EV_LOWER_AMPS` / `EV_PAUSE_CHARGING`.
 - **Energy: grid export too high** — skips its nag while smart charging can absorb the surplus.
-
 
 ## Car dashboard
 
@@ -194,8 +193,8 @@ Helpers: `input_boolean.ev_preheat_tomorrow` (armed by Tanja's answer), `input_d
 - **Car: preheat the Tesla before departure** — 20 min before the departure time, when armed and the car is home:
   `climate.bizzylectric_climate` → `heat_cool`, plus `switch.bizzylectric_defrost` below 3 °C outside. The car is on
   the charger, so the heat comes from the grid. If the car has not left within 65 min, climate goes off and Tanja
-  gets a push. About 21 command credits per morning (wake + command).
-- **Energy: EV plug reminder** — 21:00, or 15 min after the car parks at home until 23:30: push (`notify.all`, tag
+  gets a plain push (`notify.send_message` on `notify.tanja_iphone`). About 21 command credits per morning (wake + command).
+- **Energy: EV plug reminder** — 21:00, or 15 min after the car parks at home until 23:30: push (`notify.all_iphones`, tag
   `ev_plug_reminder`) when the cable is out and the battery is below `ev_plug_reminder_below`. Without the cable
   smart charging cannot use tomorrow's sun.
 - **Car: announce the Tesla is almost home** — template trigger on `device_tracker.bizzylectric_route` = `home`
