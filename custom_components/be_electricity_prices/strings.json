@@ -102,7 +102,7 @@
       },
       "dso_tariff_mode": {
         "title": "Distribution tariff (Wallonia)",
-        "description": "How your DSO bills you for the network. 'Simple' / 'Bi-horaire' match the existing meter convention. 'Tarif Impact' uses the CWaPE 3-band hour-of-day rates (PIC 17-22, MEDIUM 7-11 + 22-1, ECO 1-7 + 11-17) and requires a smart meter.",
+        "description": "How your DSO bills you for the network. 'Simple' / 'Bi-hourly' match the existing meter convention. 'Tarif Impact' uses the CWaPE 3-band hour-of-day rates (PIC 17-22, MEDIUM 7-11 + 22-1, ECO 1-7 + 11-17) and requires a smart meter.",
         "data": {
           "dso_tariff_mode": "DSO billing mode"
         }
@@ -124,7 +124,7 @@
       },
       "injection_api_key": {
         "title": "ENTSO-E API key (optional)",
-        "description": "Optional. This contract indexes its energy price on the delivery month's (or quarter's) day-ahead mean, or its solar injection on the day-ahead spot, or both, which needs day-ahead prices: a free ENTSO-E key from transparency.entsoe.eu, or the box below to fetch them without one from energy-charts.info and SMARD. Use a key if you can: those two are free public services every installation shares as its backup. Leave both empty to skip; without either, a card that prints a monthly figure is billed on it, which is an earlier month's (or the previous quarter's), until a later card settles the closed month (or quarter) where the supplier prints the index it closed at, while a feed-in formula settled per slot stays uncredited and its price unavailable.",
+        "description": "Optional. This contract indexes its energy price on the delivery month's (or quarter's) day-ahead mean, or its solar injection on the day-ahead market, or both, which needs day-ahead prices: a free ENTSO-E key from transparency.entsoe.eu, or the box below to fetch them without one from energy-charts.info and SMARD. Use a key if you can: those two are free public services every installation shares as its backup. Leave both empty to skip; without either, a card that prints a monthly figure is billed on it, which is an earlier month's (or the previous quarter's), until a later card settles the closed month (or quarter) where the supplier prints the index it closed at, while a feed-in formula with no printed figure (one settled per slot, or the one typed for Expert: custom formula) stays uncredited and its price unavailable.",
         "data": {
           "api_key": "ENTSO-E API key",
           "keyless_spots": "Use keyless day-ahead prices (energy-charts, SMARD)"
@@ -281,7 +281,8 @@
       "meter_sensor_reused": "This sensor is already picked in another field. Each field needs its own meter, or its kWh are counted twice.",
       "compensation_kva_missing": "The Walloon prosumer tariff of the compensation regime is worked out from the inverter capacity: enter it in kVA.",
       "invalid_number": "Type a number with a decimal comma or point, such as 0,25, within what this field takes. A price in EUR/kWh typed in c€/kWh is a hundred times too high.",
-      "supplier_region_unavailable": "This supplier does not sell residential electricity in the selected region. Pick a different supplier or region."
+      "supplier_region_unavailable": "This supplier does not sell residential electricity in the selected region. Pick a different supplier or region.",
+      "analog_replaced_in_future": "The day the meter was replaced cannot be in the future."
     }
   },
   "options": {
@@ -315,8 +316,8 @@
       "switch_date_outside_year": "The switch date must fall between 2 January and today.",
       "switch_date_before_last": "The switch date must be after the last switch recorded this year.",
       "switch_date_before_start": "The switch date must be after the start date of the contract you are leaving.",
-      "analog_replaced_in_future": "The day the meter was replaced cannot be in the future.",
-      "eneco_bill_not_a_bill": "[%key:component::be_electricity_prices::config::error::eneco_bill_not_a_bill%]",
+      "analog_replaced_in_future": "[%key:component::be_electricity_prices::config::error::analog_replaced_in_future%]",
+      "eneco_bill_not_a_bill": "Pick the Last yearly bill sensor of the Eneco integration: its other sensors carry no bill.",
       "eneco_bill_other_energy": "That is the bill of a gas meter: pick the Last yearly bill sensor of the electricity meter."
     },
     "step": {
@@ -657,7 +658,7 @@
       },
       "compare_all_result": {
         "title": "Ranked alternatives",
-        "description": "Every contract in the same family as yours (fixed or variable, spot-indexed, or time-of-use) available in your region, priced against your own settings. Your own contract carries a YOUR CONTRACT badge; every other row ends with the difference against it, a minus being money saved.\n\n{ranking}\n\nEstimates, not quotes. Each row prices a full year of your measured volumes against a single published tariff card, so it says what a year at those prices would cost rather than what you will be billed. Nothing is saved; submit to close.",
+        "description": "Every contract in the same family as yours (fixed or variable, spot-indexed, or time-of-use) available in your region, priced against your own settings. Your own contract carries a YOUR CONTRACT badge; every other row ends with the difference against it, a minus being money saved.\n\n{ranking}\n\nEstimates, not quotes. Each row prices a full year of your measured volumes (under the compensation regime with a feed-in meter holding less than a year of readings, the window measured, with a full year of fees) against a single published tariff card, so it says what a year at those prices would cost rather than what you will be billed. Nothing is saved; submit to close.",
         "data": {
           "with_ytd": "Also compute year-to-date (slower: fetches each past month's card)",
           "refresh": "Price it again now (takes about two minutes)"
@@ -849,7 +850,7 @@
     },
     "bill_cost": {
       "name": "Bill cost",
-      "description": "Price what the meters recorded over a closed run of days as the year-to-date cost prices it, to hold a supplier's bill against: each month on its own card, and a compensation net settled over the whole run. Returns the cost with VAT, whether the meters' history covers every day, and the walk's breakdown. Changes nothing.",
+      "description": "Price what the meters recorded over a closed run of days as the year-to-date cost prices it, to hold a supplier's bill against: each month on its own card, and a compensation net settled over the whole run. Returns the cost on the entry's VAT basis, whether every day was read and priced in full, the months no card of their own was found for, the months whose green energy cost could not be read just now, the meters the recorder could not read, and the walk's breakdown. Changes nothing.",
       "fields": {
         "entry_id": {
           "name": "Entry ID",
@@ -977,6 +978,10 @@
     "contract_withdrawn": {
       "title": "{supplier} no longer sells {contract}",
       "description": "{supplier} stopped offering {contract} on {since}. This entry keeps pricing it on the last tariff card published for it, or, with a contract start date or a tariff card month, on the card of the month you signed, where that card can be read. That stays right for as long as your contract runs on those terms, but no new card will come for it. If you are moved to another product, choose 'Record a supplier switch' in this entry's options, enter the first day of the new product, then select it. 'Edit settings' would price the whole year on the new product's cards, unless that day was 1 January of this year or earlier."
+    },
+    "contract_withdrawn_no_spots": {
+      "title": "{supplier} no longer sells {contract}",
+      "description": "{supplier} stopped offering {contract} on {since}. This entry keeps pricing it on the last tariff card published for it, or, with a contract start date or a tariff card month, on the card of the month you signed, where that card can be read. That contract follows the day-ahead market, and this entry has no day-ahead prices: every month after the last card is billed at the figure that card prints, an earlier month's index, and a feed-in credit the card prints no figure for is not credited. To bill each month on its own index, add an ENTSO-E API key or tick 'Use keyless day-ahead prices (energy-charts, SMARD)' in 'Edit settings'. No new card will come for this product. If you are moved to another product, choose 'Record a supplier switch' in this entry's options, enter the first day of the new product, then select it. 'Edit settings' would price the whole year on the new product's cards, unless that day was 1 January of this year or earlier."
     },
     "exclusive_night_rate_missing": {
       "title": "{supplier} ({contract}) does not publish an exclusive-night distribution rate",

@@ -124,7 +124,7 @@ class _PlaceholdersMixin(OptionsFlow):
         current = self.config_entry.data
         coord = getattr(self.config_entry, "runtime_data", None)
         # Coordinator may not be a BePricesCoordinator if the entry is
-        # mid-reload (UNDEFINED sentinel) or never finished setup. There is
+        # mid-reload (runtime_data absent) or never finished setup. There is
         # nothing to quote then, and the step aborts with a translated reason
         # rather than render a page of dashes around English placeholders.
         if not isinstance(coord, BePricesCoordinator):
@@ -283,16 +283,7 @@ class _PlaceholdersMixin(OptionsFlow):
                 other_read_by_ocr = False
                 fetched_snapshot = fetched.row.snapshot
             other_raw = fetched_snapshot
-            other_snap = _resolve_snapshot(
-                _quote_entry(
-                    self.config_entry,
-                    regime,
-                    quarter_hourly=settlement_answer(self._compare),
-                    meter=meter,
-                    direct_debit=self._compare.get(CONF_DIRECT_DEBIT),
-                ),
-                fetched_snapshot,
-            )
+            other_snap = _resolve_snapshot(target_entry, fetched_snapshot)
             other_card = other_snap
             if own_contract:
                 # The household's own contract on another meter or regime is
@@ -405,7 +396,7 @@ class _PlaceholdersMixin(OptionsFlow):
                     ),
                     inj_hour_weights,
                     raw_snapshot=raw_snapshot,
-                    credit_year=hh.credit_year,
+                    credit_year=hh.own_credit_year,
                 )
                 if current_inj_price is None and rolling_inj_kwh > 0:
                     uncredited.append(
@@ -417,16 +408,19 @@ class _PlaceholdersMixin(OptionsFlow):
             if other_snap is not None:
                 compare_inj_price = _compare_injection_credit(
                     other_snap,
-                    quote_entry,
+                    target_entry,
                     spot_dict,
                     avg_spot,
                     await _credit_month_spot_for(
-                        other_snap, entry=quote_entry, own=False, raw=other_card
+                        other_snap, entry=target_entry, own=False, raw=other_card
                     ),
                     inj_hour_weights,
                     raw_snapshot=other_card,
                     meter=meter,
-                    credit_year=hh.credit_year,
+                    # The own contract on the own side's year, or a quote that
+                    # changes nothing reads a saving: an entry with no source
+                    # holds only the year a contract it left fetched.
+                    credit_year=hh.own_credit_year if own_contract else hh.credit_year,
                 )
                 if compare_inj_price is None and rolling_inj_kwh > 0:
                     uncredited.append(
@@ -488,7 +482,7 @@ class _PlaceholdersMixin(OptionsFlow):
                     ),
                     inj_hour_weights,
                     raw_snapshot=raw_snapshot,
-                    credit_year=hh.credit_year,
+                    credit_year=hh.own_credit_year,
                 )
                 if stored_regime == SOLAR_REGIME_INJECTION
                 else None
@@ -529,8 +523,10 @@ class _PlaceholdersMixin(OptionsFlow):
                     day_start=day_start,
                 ),
             )
+        # Once each, as the caveats below: two sides on one supplier give the
+        # same clause.
         placeholders["solar_note"] = _whatif_note(
-            _solar_note(regime, rolling_inj_kwh, uncredited),
+            _solar_note(regime, rolling_inj_kwh, list(dict.fromkeys(uncredited))),
             stored_regime=stored_regime,
             regime=regime,
             baseline_eur=baseline_annual,

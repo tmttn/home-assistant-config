@@ -102,7 +102,7 @@
       },
       "dso_tariff_mode": {
         "title": "Verteilungstarif (Wallonien)",
-        "description": "Wie Ihr Netzbetreiber Ihnen die Netznutzung abrechnet. 'Simple' / 'Bi-horaire' folgen der bestehenden Zählerkonvention. 'Tarif Impact' verwendet die 3 CWaPE-Tarifbänder nach Tageszeit (PIC 17-22, MEDIUM 7-11 + 22-1, ECO 1-7 + 11-17) und erfordert einen intelligenten Zähler.",
+        "description": "Wie Ihr Netzbetreiber Ihnen die Netznutzung abrechnet. 'Eintarif' / 'Doppeltarif' folgen der bestehenden Zählerkonvention. 'Tarif Impact' verwendet die 3 CWaPE-Tarifbänder nach Tageszeit (PIC 17-22, MEDIUM 7-11 + 22-1, ECO 1-7 + 11-17) und erfordert einen intelligenten Zähler.",
         "data": {
           "dso_tariff_mode": "Verteilungs-Modus"
         }
@@ -124,7 +124,7 @@
       },
       "injection_api_key": {
         "title": "ENTSO-E API-Schlüssel (optional)",
-        "description": "Optional. Dieser Vertrag indexiert seinen Energiepreis am Day-Ahead-Mittel des Liefermonats (oder Lieferquartals), oder die Einspeisung am Day-Ahead-Spotpreis, oder beides, und benötigt dafür Day-Ahead-Preise: einen kostenlosen ENTSO-E-Schlüssel von transparency.entsoe.eu, oder das Häkchen unten, um sie ohne Schlüssel von energy-charts.info und SMARD abzurufen. Verwenden Sie wenn möglich einen Schlüssel: diese beiden kostenlosen öffentlichen Dienste sind die Reserve, die sich alle Installationen teilen. Beides leer lassen zum Überspringen; ohne beides wird eine Karte, die einen Monatsbetrag druckt, mit diesem Betrag abgerechnet, also dem eines früheren Monats (oder des Vorquartals), bis eine spätere Karte den vergangenen Monat (oder das vergangene Quartal) abrechnet, sofern der Lieferant den Index druckt, zu dem er abgeschlossen hat, während eine je Zeitfenster abgerechnete Einspeiseformel nicht gutgeschrieben wird und ihr Preis nicht verfügbar bleibt.",
+        "description": "Optional. Dieser Vertrag indexiert seinen Energiepreis am Day-Ahead-Mittel des Liefermonats (oder Lieferquartals), oder die Einspeisung am Day-Ahead-Markt, oder beides, und benötigt dafür Day-Ahead-Preise: einen kostenlosen ENTSO-E-Schlüssel von transparency.entsoe.eu, oder das Häkchen unten, um sie ohne Schlüssel von energy-charts.info und SMARD abzurufen. Verwenden Sie wenn möglich einen Schlüssel: diese beiden kostenlosen öffentlichen Dienste sind die Reserve, die sich alle Installationen teilen. Beides leer lassen zum Überspringen; ohne beides wird eine Karte, die einen Monatsbetrag druckt, mit diesem Betrag abgerechnet, also dem eines früheren Monats (oder des Vorquartals), bis eine spätere Karte den vergangenen Monat (oder das vergangene Quartal) abrechnet, sofern der Lieferant den Index druckt, zu dem er abgeschlossen hat, während eine Einspeiseformel ohne gedruckten Betrag (eine je Zeitfenster abgerechnete oder die für Expert: custom formula eingegebene) nicht gutgeschrieben wird und ihr Preis nicht verfügbar bleibt.",
         "data": {
           "api_key": "ENTSO-E API-Schlüssel",
           "keyless_spots": "Day-Ahead-Preise ohne Schlüssel verwenden (energy-charts, SMARD)"
@@ -208,7 +208,7 @@
       },
       "custom_injection": {
         "title": "Eigene Einspeiseformel",
-        "description": "Wie Ihre Solar-Einspeisung vergütet wird. Ein Fixtarif ist eine feste EUR/kWh-Vergütung; eine Formel ist Faktor x Index + Basis auf den Live-Spot (dynamisch) oder das Monatsmittel. Index und Basis sind beide in EUR/kWh, und die Basis behält ihr Vorzeichen: eine Tarifkarte mit (0,07 x Belpex - 2) c€/kWh, auf einen Belpex in EUR/MWh, ergibt einen Faktor von 0.7 und eine Basis von -0.02. Setzen Sie die Untergrenze, wenn der Vertrag garantiert, dass der Einspeisepreis nie negativ ist. Aktivieren Sie 'Einspeisung mit dem Solarprofil gewichten', um das Einspeise-Monatsmittel mit dem Synergrid-Solarproduktionsprofil zu gewichten (live abgerufen; eine Ex-ante-Prognose, also nahe an, aber nicht exakt der abgerechnete SPP-Wert).",
+        "description": "Wie Ihre Solar-Einspeisung vergütet wird. Ein Fixtarif ist eine feste EUR/kWh-Vergütung; eine Formel ist Faktor x Index + Basis auf den Live-Spot (dynamisch) oder das Monatsmittel (Modi Monatsmittel und fest). Index und Basis sind beide in EUR/kWh, und die Basis behält ihr Vorzeichen: eine Tarifkarte mit (0,07 x Belpex - 2) c€/kWh, auf einen Belpex in EUR/MWh, ergibt einen Faktor von 0.7 und eine Basis von -0.02. Setzen Sie die Untergrenze, wenn der Vertrag garantiert, dass der Einspeisepreis nie negativ ist. Aktivieren Sie 'Einspeisung mit dem Solarprofil gewichten', um das Einspeise-Monatsmittel mit dem Synergrid-Solarproduktionsprofil zu gewichten (live abgerufen; eine Ex-ante-Prognose, also nahe an, aber nicht exakt der abgerechnete SPP-Wert).",
         "data": {
           "custom_injection_mode": "Einspeisevergütung",
           "custom_injection_current": "Fester Einspeisetarif (EUR/kWh)",
@@ -220,7 +220,7 @@
       },
       "custom_dso": {
         "title": "Netztarife (VNB)",
-        "description": "Regulierte Netzkosten, für jeden Lieferanten in Ihrem VNB gleich. Übernehmen Sie sie von Ihrer Rechnung oder der Tarifkarte des VNB, ohne MwSt. Nur die Verteilung ist erforderlich. Lassen Sie die Felder für Tag, Nacht und die Tarifbänder leer, wenn Ihr Tarif diese Aufteilung nicht hat: leer berechnet den einheitlichen Verteilungstarif, 0 berechnet nichts. Lassen Sie andere nicht gezahlte Posten auf 0. Das jährliche Feld nimmt in Flandern die Datenverwaltungsgebühr (databeheer), in Wallonien den Festterm (terme fixe), den der Impact-Tarif nicht berechnet, und in Brüssel Mess- und Festkosten zusammen. Kreuzen Sie das erste Feld an, um sie stattdessen aus dem veröffentlichten Tarifblatt zu übernehmen, dem von Fluvius für Ihr Gebiet in Flandern, dem von Brugel in Brüssel oder dem Tarifraster der CWaPE für Ihren VNB in Wallonien: Sie folgen dann von selbst jeder jährlichen Änderung, und die Felder gelten nur, bis das Tarifblatt gelesen ist. Das Tarifblatt von Brugel nennt die Brugel-OSP-Gebühr nicht, sie bleibt wie eingegeben.",
+        "description": "Regulierte Netzkosten, für jeden Lieferanten in Ihrem VNB gleich. Übernehmen Sie sie von Ihrer Rechnung oder dem Tarifblatt des VNB, ohne MwSt. Nur die Verteilung ist erforderlich. Lassen Sie die Felder für Tag, Nacht und die Tarifbänder leer, wenn Ihr Tarif diese Aufteilung nicht hat: leer berechnet den einheitlichen Verteilungstarif, 0 berechnet nichts. Lassen Sie andere nicht gezahlte Posten auf 0. Das jährliche Feld nimmt in Flandern die Datenverwaltungsgebühr (databeheer), in Wallonien den Festterm (terme fixe), den der Impact-Tarif nicht berechnet, und in Brüssel Mess- und Festkosten zusammen. Kreuzen Sie das erste Feld an, um sie stattdessen aus dem veröffentlichten Tarifblatt zu übernehmen, dem von Fluvius für Ihr Gebiet in Flandern, dem von Brugel in Brüssel oder dem Tarifraster der CWaPE für Ihren VNB in Wallonien: Sie folgen dann von selbst jeder jährlichen Änderung, und die Felder gelten nur, bis das Tarifblatt gelesen ist. Das Tarifblatt von Brugel nennt die Brugel-OSP-Gebühr nicht, sie bleibt wie eingegeben.",
         "data": {
           "custom_dso_from_fluvius": "Aus dem Tarifblatt von Fluvius für mein Gebiet übernehmen",
           "custom_dso_from_brugel": "Aus dem Tarifblatt von Brugel übernehmen",
@@ -281,7 +281,8 @@
       "meter_sensor_reused": "Dieser Sensor ist bereits in einem anderen Feld gewählt. Jedes Feld braucht seinen eigenen Zähler, sonst werden die kWh doppelt gezählt.",
       "compensation_kva_missing": "Der wallonische Prosumer-Tarif der Kompensationsregelung wird aus der Wechselrichterleistung berechnet: Geben Sie sie in kVA an.",
       "invalid_number": "Geben Sie eine Zahl mit Dezimalkomma oder -punkt ein, zum Beispiel 0,25, innerhalb dessen, was dieses Feld annimmt. Ein Preis in EUR/kWh, in c€/kWh eingegeben, ist hundertmal zu hoch.",
-      "supplier_region_unavailable": "Dieser Lieferant verkauft in der gewählten Region keinen Haushaltsstrom. Wählen Sie einen anderen Lieferanten oder eine andere Region."
+      "supplier_region_unavailable": "Dieser Lieferant verkauft in der gewählten Region keinen Haushaltsstrom. Wählen Sie einen anderen Lieferanten oder eine andere Region.",
+      "analog_replaced_in_future": "Der Tag des Zählerwechsels darf nicht in der Zukunft liegen."
     }
   },
   "options": {
@@ -502,7 +503,7 @@
       },
       "dso_tariff_mode": {
         "title": "Verteilungstarif (Wallonien)",
-        "description": "Wie Ihr Netzbetreiber Ihnen die Netznutzung abrechnet. 'Simple' / 'Bi-horaire' folgen der bestehenden Zählerkonvention. 'Tarif Impact' verwendet die 3 CWaPE-Tarifbänder nach Tageszeit (PIC 17-22, MEDIUM 7-11 + 22-1, ECO 1-7 + 11-17) und erfordert einen intelligenten Zähler.",
+        "description": "Wie Ihr Netzbetreiber Ihnen die Netznutzung abrechnet. 'Eintarif' / 'Doppeltarif' folgen der bestehenden Zählerkonvention. 'Tarif Impact' verwendet die 3 CWaPE-Tarifbänder nach Tageszeit (PIC 17-22, MEDIUM 7-11 + 22-1, ECO 1-7 + 11-17) und erfordert einen intelligenten Zähler.",
         "data": {
           "dso_tariff_mode": "Verteilungs-Modus"
         }
@@ -524,7 +525,7 @@
       },
       "injection_api_key": {
         "title": "ENTSO-E API-Schlüssel (optional)",
-        "description": "Optional. Dieser Vertrag indexiert seinen Energiepreis am Day-Ahead-Mittel des Liefermonats (oder Lieferquartals), oder die Einspeisung am Day-Ahead-Spotpreis, oder beides, und benötigt dafür Day-Ahead-Preise: einen kostenlosen ENTSO-E-Schlüssel von transparency.entsoe.eu, oder das Häkchen unten, um sie ohne Schlüssel von energy-charts.info und SMARD abzurufen. Verwenden Sie wenn möglich einen Schlüssel: diese beiden kostenlosen öffentlichen Dienste sind die Reserve, die sich alle Installationen teilen. Beides leer lassen zum Überspringen; ohne beides wird eine Karte, die einen Monatsbetrag druckt, mit diesem Betrag abgerechnet, also dem eines früheren Monats (oder des Vorquartals), bis eine spätere Karte den vergangenen Monat (oder das vergangene Quartal) abrechnet, sofern der Lieferant den Index druckt, zu dem er abgeschlossen hat, während eine je Zeitfenster abgerechnete Einspeiseformel nicht gutgeschrieben wird und ihr Preis nicht verfügbar bleibt.",
+        "description": "Optional. Dieser Vertrag indexiert seinen Energiepreis am Day-Ahead-Mittel des Liefermonats (oder Lieferquartals), oder die Einspeisung am Day-Ahead-Markt, oder beides, und benötigt dafür Day-Ahead-Preise: einen kostenlosen ENTSO-E-Schlüssel von transparency.entsoe.eu, oder das Häkchen unten, um sie ohne Schlüssel von energy-charts.info und SMARD abzurufen. Verwenden Sie wenn möglich einen Schlüssel: diese beiden kostenlosen öffentlichen Dienste sind die Reserve, die sich alle Installationen teilen. Beides leer lassen zum Überspringen; ohne beides wird eine Karte, die einen Monatsbetrag druckt, mit diesem Betrag abgerechnet, also dem eines früheren Monats (oder des Vorquartals), bis eine spätere Karte den vergangenen Monat (oder das vergangene Quartal) abrechnet, sofern der Lieferant den Index druckt, zu dem er abgeschlossen hat, während eine Einspeiseformel ohne gedruckten Betrag (eine je Zeitfenster abgerechnete oder die für Expert: custom formula eingegebene) nicht gutgeschrieben wird und ihr Preis nicht verfügbar bleibt.",
         "data": {
           "api_key": "ENTSO-E API-Schlüssel",
           "keyless_spots": "Day-Ahead-Preise ohne Schlüssel verwenden (energy-charts, SMARD)"
@@ -608,7 +609,7 @@
       },
       "custom_injection": {
         "title": "Eigene Einspeiseformel",
-        "description": "Wie Ihre Solar-Einspeisung vergütet wird. Ein Fixtarif ist eine feste EUR/kWh-Vergütung; eine Formel ist Faktor x Index + Basis auf den Live-Spot (dynamisch) oder das Monatsmittel. Index und Basis sind beide in EUR/kWh, und die Basis behält ihr Vorzeichen: eine Tarifkarte mit (0,07 x Belpex - 2) c€/kWh, auf einen Belpex in EUR/MWh, ergibt einen Faktor von 0.7 und eine Basis von -0.02. Setzen Sie die Untergrenze, wenn der Vertrag garantiert, dass der Einspeisepreis nie negativ ist. Aktivieren Sie 'Einspeisung mit dem Solarprofil gewichten', um das Einspeise-Monatsmittel mit dem Synergrid-Solarproduktionsprofil zu gewichten (live abgerufen; eine Ex-ante-Prognose, also nahe an, aber nicht exakt der abgerechnete SPP-Wert).",
+        "description": "Wie Ihre Solar-Einspeisung vergütet wird. Ein Fixtarif ist eine feste EUR/kWh-Vergütung; eine Formel ist Faktor x Index + Basis auf den Live-Spot (dynamisch) oder das Monatsmittel (Modi Monatsmittel und fest). Index und Basis sind beide in EUR/kWh, und die Basis behält ihr Vorzeichen: eine Tarifkarte mit (0,07 x Belpex - 2) c€/kWh, auf einen Belpex in EUR/MWh, ergibt einen Faktor von 0.7 und eine Basis von -0.02. Setzen Sie die Untergrenze, wenn der Vertrag garantiert, dass der Einspeisepreis nie negativ ist. Aktivieren Sie 'Einspeisung mit dem Solarprofil gewichten', um das Einspeise-Monatsmittel mit dem Synergrid-Solarproduktionsprofil zu gewichten (live abgerufen; eine Ex-ante-Prognose, also nahe an, aber nicht exakt der abgerechnete SPP-Wert).",
         "data": {
           "custom_injection_mode": "Einspeisevergütung",
           "custom_injection_current": "Fester Einspeisetarif (EUR/kWh)",
@@ -620,7 +621,7 @@
       },
       "custom_dso": {
         "title": "Netztarife (VNB)",
-        "description": "Regulierte Netzkosten, für jeden Lieferanten in Ihrem VNB gleich. Übernehmen Sie sie von Ihrer Rechnung oder der Tarifkarte des VNB, ohne MwSt. Nur die Verteilung ist erforderlich. Lassen Sie die Felder für Tag, Nacht und die Tarifbänder leer, wenn Ihr Tarif diese Aufteilung nicht hat: leer berechnet den einheitlichen Verteilungstarif, 0 berechnet nichts. Lassen Sie andere nicht gezahlte Posten auf 0. Das jährliche Feld nimmt in Flandern die Datenverwaltungsgebühr (databeheer), in Wallonien den Festterm (terme fixe), den der Impact-Tarif nicht berechnet, und in Brüssel Mess- und Festkosten zusammen. Kreuzen Sie das erste Feld an, um sie stattdessen aus dem veröffentlichten Tarifblatt zu übernehmen, dem von Fluvius für Ihr Gebiet in Flandern, dem von Brugel in Brüssel oder dem Tarifraster der CWaPE für Ihren VNB in Wallonien: Sie folgen dann von selbst jeder jährlichen Änderung, und die Felder gelten nur, bis das Tarifblatt gelesen ist. Das Tarifblatt von Brugel nennt die Brugel-OSP-Gebühr nicht, sie bleibt wie eingegeben.",
+        "description": "Regulierte Netzkosten, für jeden Lieferanten in Ihrem VNB gleich. Übernehmen Sie sie von Ihrer Rechnung oder dem Tarifblatt des VNB, ohne MwSt. Nur die Verteilung ist erforderlich. Lassen Sie die Felder für Tag, Nacht und die Tarifbänder leer, wenn Ihr Tarif diese Aufteilung nicht hat: leer berechnet den einheitlichen Verteilungstarif, 0 berechnet nichts. Lassen Sie andere nicht gezahlte Posten auf 0. Das jährliche Feld nimmt in Flandern die Datenverwaltungsgebühr (databeheer), in Wallonien den Festterm (terme fixe), den der Impact-Tarif nicht berechnet, und in Brüssel Mess- und Festkosten zusammen. Kreuzen Sie das erste Feld an, um sie stattdessen aus dem veröffentlichten Tarifblatt zu übernehmen, dem von Fluvius für Ihr Gebiet in Flandern, dem von Brugel in Brüssel oder dem Tarifraster der CWaPE für Ihren VNB in Wallonien: Sie folgen dann von selbst jeder jährlichen Änderung, und die Felder gelten nur, bis das Tarifblatt gelesen ist. Das Tarifblatt von Brugel nennt die Brugel-OSP-Gebühr nicht, sie bleibt wie eingegeben.",
         "data": {
           "custom_dso_from_fluvius": "Aus dem Tarifblatt von Fluvius für mein Gebiet übernehmen",
           "custom_dso_from_brugel": "Aus dem Tarifblatt von Brugel übernehmen",
@@ -657,7 +658,7 @@
       },
       "compare_all_result": {
         "title": "Alternativen nach Preis",
-        "description": "Alle Verträge derselben Familie wie Ihrer (fest oder variabel, spotindexiert oder mit Zeitfenstern), die in Ihrer Region verfügbar sind, mit Ihren eigenen Einstellungen berechnet. Ihr eigener Vertrag trägt das Abzeichen YOUR CONTRACT; jede andere Zeile endet mit dem Abstand dazu, wobei ein Minus eine Ersparnis ist.\n\n{ranking}\n\nSchätzungen, keine Angebote. Jede Zeile rechnet ein volles Jahr Ihrer gemessenen Mengen gegen eine einzelne veröffentlichte Tarifkarte: sie sagt, was ein Jahr zu diesen Preisen kosten würde, nicht was Ihnen berechnet wird. Es wird nichts gespeichert; zum Schließen bestätigen.",
+        "description": "Alle Verträge derselben Familie wie Ihrer (fest oder variabel, spotindexiert oder mit Zeitfenstern), die in Ihrer Region verfügbar sind, mit Ihren eigenen Einstellungen berechnet. Ihr eigener Vertrag trägt das Abzeichen YOUR CONTRACT; jede andere Zeile endet mit dem Abstand dazu, wobei ein Minus eine Ersparnis ist.\n\n{ranking}\n\nSchätzungen, keine Angebote. Jede Zeile rechnet ein volles Jahr Ihrer gemessenen Mengen (bei Kompensation mit einem Einspeisezähler, der weniger als ein Jahr Werte hat: den gemessenen Zeitraum, mit einem vollen Jahr Gebühren) gegen eine einzelne veröffentlichte Tarifkarte: sie sagt, was ein Jahr zu diesen Preisen kosten würde, nicht was Ihnen berechnet wird. Es wird nichts gespeichert; zum Schließen bestätigen.",
         "data": {
           "with_ytd": "Auch die Kosten dieses Jahres berechnen (langsamer: holt die Tarifkarte jedes vergangenen Monats)",
           "refresh": "Jetzt neu berechnen (dauert etwa zwei Minuten)"
@@ -849,7 +850,7 @@
     },
     "bill_cost": {
       "name": "Rechnungskosten",
-      "description": "Berechnet, was die Zähler über eine Reihe abgeschlossener Tage erfasst haben, wie die Kosten seit Jahresbeginn, um die Rechnung eines Lieferanten damit zu vergleichen: jeden Monat auf seiner eigenen Tarifkarte und eine Kompensation über den ganzen Zeitraum verrechnet. Gibt die Kosten inkl. MwSt. zurück, ob die Zählerhistorie jeden Tag abdeckt, und die Aufschlüsselung der Berechnung. Ändert nichts.",
+      "description": "Berechnet, was die Zähler über eine Reihe abgeschlossener Tage erfasst haben, wie die Kosten seit Jahresbeginn, um die Rechnung eines Lieferanten damit zu vergleichen: jeden Monat auf seiner eigenen Tarifkarte und eine Kompensation über den ganzen Zeitraum verrechnet. Gibt die Kosten nach der MwSt.-Regelung des Eintrags zurück, ob jeder Tag gelesen und vollständig berechnet wurde, die Monate, für die keine eigene Tarifkarte gefunden wurde, die Monate, deren Kosten für grüne Energie gerade nicht gelesen werden konnten, die Zähler, die der Recorder nicht lesen konnte, und die Aufschlüsselung der Berechnung. Ändert nichts.",
       "fields": {
         "entry_id": {
           "name": "Entry-ID",
@@ -977,6 +978,10 @@
     "contract_withdrawn": {
       "title": "{supplier} verkauft {contract} nicht mehr",
       "description": "{supplier} bietet {contract} seit dem {since} nicht mehr an. Dieser Eintrag berechnet ihn weiter nach der letzten dafür veröffentlichten Tarifkarte oder, mit einem Vertragsbeginn oder einem Monat der Tarifkarte, nach der Karte des Monats, in dem Sie unterschrieben haben, sofern diese Karte gelesen werden kann. Das bleibt richtig, solange Ihr Vertrag zu diesen Bedingungen läuft, aber es erscheint keine neue Karte mehr dafür. Werden Sie auf ein anderes Produkt umgestellt, wählen Sie in den Optionen dieses Eintrags „Lieferantenwechsel erfassen“, geben den ersten Tag des neuen Produkts ein und wählen es dann aus. „Einstellungen bearbeiten“ würde das ganze Jahr auf den Karten des neuen Produkts berechnen, außer dieser Tag lag am 1. Januar dieses Jahres oder früher."
+    },
+    "contract_withdrawn_no_spots": {
+      "title": "{supplier} verkauft {contract} nicht mehr",
+      "description": "{supplier} bietet {contract} seit dem {since} nicht mehr an. Dieser Eintrag berechnet ihn weiter nach der letzten dafür veröffentlichten Tarifkarte oder, mit einem Vertragsbeginn oder einem Monat der Tarifkarte, nach der Karte des Monats, in dem Sie unterschrieben haben, sofern diese Karte gelesen werden kann. Dieser Vertrag folgt dem Day-Ahead-Markt, und dieser Eintrag hat keine Day-Ahead-Preise: Jeder Monat nach der letzten Karte wird zu dem Betrag abgerechnet, den diese Karte druckt, also zum Index eines früheren Monats, und eine Einspeisevergütung, für die die Karte keinen Betrag druckt, wird nicht gutgeschrieben. Um jeden Monat nach seinem eigenen Index abzurechnen, fügen Sie unter „Einstellungen bearbeiten“ einen ENTSO-E API-Schlüssel hinzu oder setzen das Häkchen bei „Day-Ahead-Preise ohne Schlüssel verwenden (energy-charts, SMARD)“. Für dieses Produkt erscheint keine neue Karte mehr. Werden Sie auf ein anderes Produkt umgestellt, wählen Sie in den Optionen dieses Eintrags „Lieferantenwechsel erfassen“, geben den ersten Tag des neuen Produkts ein und wählen es dann aus. „Einstellungen bearbeiten“ würde das ganze Jahr auf den Karten des neuen Produkts berechnen, außer dieser Tag lag am 1. Januar dieses Jahres oder früher."
     },
     "exclusive_night_rate_missing": {
       "title": "{supplier} ({contract}) veröffentlicht keinen Verteilungstarif für Exklusiv-Nacht",

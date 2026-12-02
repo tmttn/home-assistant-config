@@ -45,14 +45,18 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from .cohort_green import green_cost_beside
 from .cohort_legs import (
     _at_forward_index,
     _cohort_card,
     _cohort_energy_from_archived,
     _cohort_injection_from_archived,
+    _leg_vat,
     _manual_energy_leg,
     _month_indexed_leg,
     _on_settled_quarter,
+    _settled_index,
+    _typed_every_billed_rate,
     _with_billed_impact_rule,
     _with_standing_charge,
 )
@@ -76,6 +80,7 @@ from .providers._resolve import card_residential_vat, without_welcome_credit
 from .providers.base import (
     SupplierExtractor,
     SupplierSnapshot,
+    TaxOverlay,
 )
 from .quarter_indices import on_published_quarters, published_quarter_index
 from .signing_month import _parse_iso_date, _tariff_card_month
@@ -159,6 +164,14 @@ class _CohortLegs(NamedTuple):
     # move (a leg read off the card of the month being billed, or a card
     # priced excluding VAT, which the engine grosses at the month's rate).
     vat_rate: float | None = None
+    # The green energy cost a signed leg pays beside it where the card it is
+    # spliced onto carries that cost in its energy row (``taxes_on``): the
+    # taxes of the newest card that still billed it beside, from
+    # :func:`cohort_green.green_cost_beside`. None where there is none to pay.
+    green_cost: TaxOverlay | None = None
+    # The month whose card that look-back could not read just now, so the
+    # figure billed may move once it reads; None where every read worked.
+    green_unread: date | None = None
 
     def energy_on(
         self, snapshot: SupplierSnapshot, delivery_month: date
@@ -199,6 +212,22 @@ class _CohortLegs(NamedTuple):
         rate = card_residential_vat(snapshot, delivery_month)
         return rescale_vat(energy, (1.0 + rate) / (1.0 + self.vat_rate))
 
+    def taxes_on(self, snapshot: SupplierSnapshot) -> TaxOverlay:
+        """``snapshot``'s taxes beside the energy leg this cohort bills: with
+        the green energy cost the leg leaves out (``green_cost``) where the
+        card carries it in its energy row (``renewables_in_energy``) instead
+        of beside it."""
+        taxes, green = snapshot.taxes, self.green_cost
+        if green is None or not taxes.renewables_in_energy:
+            return taxes
+        return replace(
+            taxes,
+            flanders_renewables=green.flanders_renewables,
+            wallonia_renewables=green.wallonia_renewables,
+            brussels_renewables=green.brussels_renewables,
+            renewables_in_energy=False,
+        )
+
     def splice(
         self, snapshot: SupplierSnapshot, delivery_month: date | None = None
     ) -> SupplierSnapshot:
@@ -212,6 +241,7 @@ class _CohortLegs(NamedTuple):
         return replace(
             snapshot,
             energy=snapshot.energy if energy is None else energy,
+            taxes=snapshot.taxes if energy is None else self.taxes_on(snapshot),
             injection=snapshot.injection if self.injection is None else self.injection,
         )
 
@@ -364,6 +394,10 @@ async def _cohort_legs(
                 settled = await published_quarter_index(
                     hass, session, extractor, month_snapshot, year_month
                 )
+            elif isinstance(cohort, SpotMonthlyRates):
+                # What the month settled at, unless the leg names another
+                # index it can resolve itself.
+                settled = _settled_index(cohort, month_snapshot, entry)
             # A SpotMonthlyRates leg bills at the current month's mean spot,
             # which needs an ENTSO-E key. Only the dynamic and spot-monthly
             # contract kinds are asked for one, so a variable cohort can reach
@@ -539,6 +573,28 @@ async def _cohort_legs(
             and (injection.fixed_for_term or spots_available(entry.data))
         )
     )
+    # The green energy cost goes beside the leg only where every rate it bills
+    # leaves the cost out: read off the signing card, or typed. A rate left
+    # blank with no signing card is filled from the card it was laid onto,
+    # whose energy row from November 2026 carries the cost already.
+    beside = archived is not None or (
+        manual is not None and _typed_every_billed_rate(entry, manual)
+    )
+    green_cost, green_unread = (
+        (None, None)
+        if not beside
+        else await green_cost_beside(
+            hass,
+            session,
+            extractor,
+            contract,
+            region,
+            entry,
+            month_snapshot or current_snapshot,
+            year_month or this_month,
+            start,
+        )
+    )
     return _CohortLegs(
         energy=energy,
         injection=injection,
@@ -550,16 +606,9 @@ async def _cohort_legs(
             None if billed_off_archive else unbilled,
         ),
         vat_rate=vat_rate,
+        green_cost=green_cost,
+        green_unread=green_unread,
     )
-
-
-def _leg_vat(snapshot: SupplierSnapshot, month: date) -> float | None:
-    """The residential rate a leg read off ``snapshot`` carries, or None on a
-    card priced excluding VAT, whose legs carry none."""
-    taxes = snapshot.taxes
-    if taxes.published_vat_rate or taxes.vat_rate:
-        return None
-    return card_residential_vat(snapshot, month)
 
 
 async def _cohort_energy_leg(
@@ -767,12 +816,12 @@ async def _effective_snapshot_for_month(
             # settled at (Eneco prints it on the next card). The cohort leg
             # holds the contract's coefficients; the month supplies the index,
             # unless the leg is on a quarter's the card does not carry, which
-            # _cohort_legs looked up.
+            # _cohort_legs looked up, or on another index than the card's.
             energy = replace(
-                energy,
-                index_realised=getattr(snap_m.energy, "index_realised", None),
+                energy, index_realised=_settled_index(energy, snap_m, entry)
             )
         changes["energy"] = energy
+        changes["taxes"] = legs.taxes_on(snap_m)
     if legs.injection is not None:
         # The feed-in coefficients lock with the offtake ones, so the credit
         # for a past month is billed off the signing card too (issue #85).

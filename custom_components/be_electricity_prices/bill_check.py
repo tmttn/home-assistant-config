@@ -54,6 +54,7 @@ import aiohttp
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import (
     async_track_state_change_event,
@@ -78,11 +79,13 @@ from .const import (
     METER_EXCLUSIVE_NIGHT,
     METER_MONO,
     REGION_WALLONIA,
+    SUPPLIER_CUSTOM,
     SUPPLIER_ENECO,
 )
 from .contract_periods import current_period_start
 from .coordinator import BePricesCoordinator, supplier_device_info
 from .fees import _walloon_fixed_term_applies
+from .flow_schemas_meters import _meter_energy
 from .markdown_text import escape_markdown
 from .pricing import (
     StaticBand,
@@ -92,6 +95,8 @@ from .pricing import (
     yearly_fixed_fee_for_meter,
 )
 from .providers import get as get_extractor
+from .providers import withdrawn_on
+from .providers._rates import last_card_month
 from .providers._resolve import card_residential_vat
 from .providers.base import ExtractorError, SupplierSnapshot
 from .snapshot_months import month_card
@@ -160,11 +165,16 @@ _LONGEST_LINE: Final = timedelta(days=3 * 366)
 MonthSnapshot = Callable[[date], Awaitable[SupplierSnapshot | None]]
 
 
-def bill_checked(data: Mapping[str, Any]) -> str | None:
+def bill_checked(hass: HomeAssistant, data: Mapping[str, Any]) -> str | None:
     """The bill sensor an entry checks: the one picked, on an Eneco entry.
-    One picked before a switch to another supplier checks nothing."""
+    One picked before a switch to another supplier checks nothing, and
+    neither does a gas meter's, which the picker refuses but an entry may
+    have kept from a release before it did."""
     bill = data.get(CONF_ENECO_BILL)
     if data.get(CONF_SUPPLIER) != SUPPLIER_ENECO or not isinstance(bill, str):
+        return None
+    entity = er.async_get(hass).async_get(bill)
+    if entity is not None and _meter_energy(hass, entity) == "Gas":
         return None
     return bill or None
 
@@ -422,6 +432,35 @@ async def check_lines(
     return results
 
 
+async def has_own_card(coordinator: BePricesCoordinator, month: date) -> bool:
+    """Whether ``month`` is billed on a card of its own rather than on the
+    current card standing in for it: the running month is the current
+    card's, a closed one needs ``month_card`` to find its card. A custom
+    entry's card is the one typed, whatever the month, and a withdrawn
+    product's last card is the one every month after it is billed on, with
+    the month's own levies and network (``_proxy_for_month``)."""
+    supplier, contract, region = coordinator._supplier_tuple
+    if supplier == SUPPLIER_CUSTOM:
+        return True
+    withdrawn = withdrawn_on(supplier, contract)
+    if withdrawn is not None and month > last_card_month(withdrawn):
+        return True
+    running = dt_util.now().date().replace(day=1)
+    return month == running or (
+        month < running
+        and await month_card(
+            coordinator.hass,
+            coordinator._session,
+            get_extractor(supplier),
+            contract,
+            region,
+            month,
+            coordinator.entry,
+        )
+        is not None
+    )
+
+
 def _month_snapshots(coordinator: BePricesCoordinator) -> MonthSnapshot:
     """The snapshot each day of a bill is billed on, as the year-to-date walk
     has it, or None for a month no card of its own can be had for: the
@@ -432,24 +471,13 @@ def _month_snapshots(coordinator: BePricesCoordinator) -> MonthSnapshot:
     current = coordinator._snapshot
     raw = coordinator._snapshot_raw
     session = coordinator._session
-    running = dt_util.now().date().replace(day=1)
     cache: dict[date, SupplierSnapshot | None] = {}
 
     async def snapshot_for(day: date) -> SupplierSnapshot | None:
         if day in cache:
             return cache[day]
-        month = day.replace(day=1)
         snapshot = None
-        if current is not None and (
-            month == running
-            or (
-                month < running
-                and await month_card(
-                    hass, session, extractor, contract, region, month, entry
-                )
-                is not None
-            )
-        ):
+        if current is not None and await has_own_card(coordinator, day.replace(day=1)):
             snapshot = await _effective_snapshot_for_month(
                 hass,
                 session,
@@ -482,7 +510,7 @@ async def check_bill(
 @callback
 def clear_unless_checked(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Take the Repairs card down once no bill is compared any more."""
-    if bill_checked(entry.data) is None:
+    if bill_checked(hass, entry.data) is None:
         ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_KEY}_{entry.entry_id}")
 
 

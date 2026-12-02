@@ -519,7 +519,15 @@ class _MigratingStore(Store[dict[str, Any]]):
 # formulas and month index read, where a v92 row kept the printed figures.
 # v94: Engie's and Dots' dynamic cards carry the green option they price per
 # kWh (``green_option_eur_per_kwh``), which a v93 row did not read.
-_SNAPSHOT_SCHEMA_VERSION = 94
+# v95: Mega's flat ristourne in its late 2026 wordings and its Cosy and Zen
+# Fixed footnotes, Bolt's November 2026 offer split at its comma, Mega's 2024
+# Flemish table read off its transport column, EnergyVision's Walloon cards
+# with the standing charge above its row or the 2025 network table,
+# TotalEnergies' formulas from November 2026 keeping the contribution's VAT,
+# Luminus's feed-in settled on its own index, and Engie's and Eneco's 2023 and
+# 2024 Flemish data fee read off the meter's reading column: a v94 row read
+# them wrong or not at all.
+_SNAPSHOT_SCHEMA_VERSION = 95
 
 # The oldest stored schema a rejected blob may still be replayed from when no
 # fetch can ever replace it (see _SnapshotMixin._replay_stale_snapshot). v16 is
@@ -675,11 +683,21 @@ def _known_fields(cls: type, data: dict[str, Any], what: str) -> dict[str, Any]:
     the next field added to an overlay or a rate class is, and the failure
     lands on users who are not the ones upgrading.
     """
+    _require_object(data, what)
     known = {f.name for f in fields(cls)}
     unknown = sorted(set(data) - known)
     if unknown:
         _LOGGER.debug("%s carries fields this version does not know: %s", what, unknown)
     return {k: v for k, v in data.items() if k in known}
+
+
+def _require_object(data: Any, what: str) -> None:
+    """Raise TypeError, which every reader of a row takes for one that does
+    not decode, when ``data`` is not a JSON object: valid JSON of another
+    shape raised AttributeError, which the month cache took for a failed
+    read and asked again every half hour."""
+    if not isinstance(data, dict):
+        raise TypeError(f"{what} is not an object: {type(data).__name__}")
 
 
 def _injection_from_dict(data: dict[str, Any]) -> InjectionRates:
@@ -760,6 +778,10 @@ def _taxes_from_dict(data: dict[str, Any]) -> TaxOverlay:
     bands = data.get("federal_excise_bands")
     if bands is None:
         return TaxOverlay(**data)
+    if not isinstance(bands, list | tuple) or any(
+        not isinstance(b, list | tuple) or len(b) != 2 for b in bands
+    ):
+        raise TypeError("federal_excise_bands is not a list of pairs")
     return TaxOverlay(
         **{**data, "federal_excise_bands": tuple((b[0], b[1]) for b in bands)}
     )
@@ -776,6 +798,7 @@ def _snapshot_from_dict(
     The replay path lowers it to ``_DEGRADED_MIN_SCHEMA_VERSION``, because for
     a supplier publishing page images there is no next refresh to heal with.
     """
+    _require_object(data, "row")
     if data.get("_schema_version", 1) < min_schema_version:
         raise ValueError(
             "snapshot schema is older than the running integration; "
@@ -806,6 +829,7 @@ def _snapshot_from_dict(
         raise ValueError(f"unknown energy kind {energy_kind!r}")
     injection_data = data.get("injection")
     valid_until = _iso_date(data.get("valid_until"))
+    _require_object(data["dsos"], "dsos")
     return SupplierSnapshot(
         supplier=data["supplier"],
         contract=data["contract"],

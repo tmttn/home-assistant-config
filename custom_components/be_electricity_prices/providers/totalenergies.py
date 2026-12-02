@@ -564,11 +564,13 @@ def parse_snapshot(
         # An Impact connection on this product pays the single rate in every
         # band, which only the card says; see FixedRates.single_under_impact.
         energy = replace(energy, single_under_impact=True)
+    publication_label = _extract_publication_month(text)
     included = cev_included(text)
     if included is not None:
-        energy = _without_renewables(energy, included, _vat_multiplier(text))
+        energy = _without_renewables(
+            energy, included, _vat_multiplier(text), publication_label
+        )
     injection = _extract_injection(text, contract.kind)
-    publication_label = _extract_publication_month(text)
     federal_excise = _extract_federal_excise(text)
     energy_contribution = _extract_energy_contribution(text)
     if energy_contribution is None:
@@ -656,7 +658,9 @@ def _check_card(text: str, title: str, place: str, region: str) -> None:
     # The professional cards spell their range apart in some titles: the
     # Flemish proComfort Fixe card of November 2026 reads "pro Comfort Fixe".
     words = re.sub(r"^pro(?=[A-Z])", r"pro\\s?", words)
-    if not re.search(rf"Total\s?Energies\s+{words}(?!\w)", text):
+    # The professional feed-in card's "Injection Variable Pro" begins with
+    # the residential title.
+    if not re.search(rf"Total\s?Energies\s+{words}(?!\w|\s+Pro(?!\w))", text):
         raise ExtractorError(f"TotalEnergies: the card is not {title}")
     if not re.search(place, text):
         raise ExtractorError(

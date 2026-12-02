@@ -41,6 +41,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 
 from .const import (
+    CONF_DSO_TARIFF_MODE,
     CONF_MANUAL_ENERGY_BASE,
     CONF_MANUAL_ENERGY_EXCLUSIVE_NIGHT,
     CONF_MANUAL_ENERGY_FACTOR,
@@ -48,9 +49,14 @@ from .const import (
     CONF_MANUAL_ENERGY_PEAK,
     CONF_MANUAL_ENERGY_SINGLE,
     CONF_MANUAL_YEARLY_FEE,
+    CONF_METER,
+    DSO_MODE_BI_HORAIRE,
+    METER_EXCLUSIVE_NIGHT,
+    METER_MONO,
 )
 from .entry_answers import _include_vat
 from .injection import _register_coefficients, _slot_coefficients
+from .pricing import _bills_pair
 from .providers._rates import (
     DynamicRates,
     EnergyRates,
@@ -61,6 +67,7 @@ from .providers._rates import (
     TimeOfUseRates,
     VariableRates,
 )
+from .providers._resolve import card_residential_vat
 from .providers._settle import _register_indices, settled_registers
 from .providers.base import SupplierSnapshot
 from .spot_stats import spots_available
@@ -214,6 +221,43 @@ def _manual_energy_leg(
     return None
 
 
+def _typed_every_billed_rate(entry: ConfigEntry, leg: EnergyRates) -> bool:
+    """Whether every per-kWh figure ``leg``, a typed signing rate, bills on
+    ``entry``'s meter was typed rather than left blank and so filled from
+    the card it was laid onto.
+
+    A spot-priced leg bills its factor and base, and a spot-monthly one also
+    any band pair the card printed, which no box replaces. A fixed one bills
+    the night circuit's rate, the day/night pair or the single rate, as
+    ``pricing._routed_rate`` routes the meter.
+    """
+    data = entry.data
+    if isinstance(leg, (DynamicRates, SpotMonthlyRates)):
+        if isinstance(leg, SpotMonthlyRates) and (
+            leg.factor_transition is not None or leg.factor_pic is not None
+        ):
+            return False
+        return (
+            data.get(CONF_MANUAL_ENERGY_FACTOR) is not None
+            and data.get(CONF_MANUAL_ENERGY_BASE) is not None
+        )
+    if not isinstance(leg, FixedRates):
+        return False
+    meter = data.get(CONF_METER, METER_MONO)
+    mode = data.get(CONF_DSO_TARIFF_MODE, DSO_MODE_BI_HORAIRE)
+    if meter == METER_EXCLUSIVE_NIGHT and leg.exclusive_night is not None:
+        boxes: tuple[str, ...] = (CONF_MANUAL_ENERGY_EXCLUSIVE_NIGHT,)
+    elif (
+        _bills_pair(leg, meter, mode, meter in ("bi", "dynamic"))
+        and leg.peak is not None
+        and leg.offpeak is not None
+    ):
+        boxes = (CONF_MANUAL_ENERGY_PEAK, CONF_MANUAL_ENERGY_OFFPEAK)
+    else:
+        boxes = (CONF_MANUAL_ENERGY_SINGLE,)
+    return all(data.get(box) is not None for box in boxes)
+
+
 def _cohort_energy_from_archived(
     archived: SupplierSnapshot,
 ) -> EnergyRates | None:
@@ -350,6 +394,31 @@ def _cohort_energy_from_archived(
             day_night_under_impact=energy.day_night_under_impact,
         )
     return None
+
+
+def _settled_index(
+    leg: SpotMonthlyRates, delivery: SupplierSnapshot | None, entry: ConfigEntry
+) -> float | None:
+    """The value ``leg``, a cohort's, bills on for the month ``delivery`` is
+    the card of: what the card says the month settled at, or None.
+
+    The card settles on its own leg's index, which need not be the cohort's.
+    Luminus BasicFlex priced on Belpex RLP M up to October 2026 and on plain
+    Belpex from November, so an October contract billed November's plain
+    value fell 0,55 c/kWh short. An entry with a day-ahead source resolves
+    the leg's own index instead. One without keeps the card's value as the
+    nearest it has: the card's printed rate, under another formula, was
+    2,16 c/kWh over.
+    """
+    if delivery is None:
+        return None
+    card = delivery.energy
+    if spots_available(entry.data) and (
+        getattr(card, "rlp_indexed", False) != leg.rlp_indexed
+        or getattr(card, "quarter_indexed", False) != leg.quarter_indexed
+    ):
+        return None
+    return getattr(card, "index_realised", None)
 
 
 def _forward_index(delivery: SupplierSnapshot) -> float | None:
@@ -736,3 +805,12 @@ def _cohort_card(
     if start >= month_now:
         return label
     return f"{label} (no archived card for {start:%Y-%m})"
+
+
+def _leg_vat(snapshot: SupplierSnapshot, month: date) -> float | None:
+    """The residential rate a leg read off ``snapshot`` carries, or None on a
+    card priced excluding VAT, whose legs carry none."""
+    taxes = snapshot.taxes
+    if taxes.published_vat_rate or taxes.vat_rate:
+        return None
+    return card_residential_vat(snapshot, month)

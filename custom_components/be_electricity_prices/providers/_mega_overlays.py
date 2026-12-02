@@ -116,11 +116,12 @@ def _extract_supplier_prosumer(text: str, region: str, kind: str) -> float | Non
     so anchor on the "Forfait panneaux" lead-in and take the first
     decimal in the row rather than matching a fixed layout.
 
-    Brussels cards and the Flanders Dynamic card carry no compensation
-    regime and omit the line, so a miss there is legitimate. Everywhere
-    else (all Wallonia cards and the Flanders non-dynamic cards) the
-    forfait is mandatory, so a miss is a layout drift; raise rather than
-    silently drop it, the same way the injection and tax parsers do.
+    Brussels cards carry no compensation regime and omit the line, and so
+    did the Flanders Dynamic card up to June 2026, so a miss there is
+    legitimate; it prints the line from July 2026. Everywhere else (all
+    Wallonia cards and the Flanders non-dynamic cards) the forfait is
+    mandatory, so a miss is a layout drift; raise rather than silently
+    drop it, the same way the injection and tax parsers do.
     """
     anchor = re.search(r"Forfait\s+panneaux", text)
     if anchor is not None:
@@ -300,9 +301,16 @@ _RISTOURNE_BASE_RE = re.compile(
 #
 # A and C carry the split and are read by _RISTOURNE_BASE_RE above; B does not,
 # and reading only the split dropped its whole flat half, 159 EUR on Cosy Flex.
+#
+# October 2026 Cosy Fixed says "ristourne (*) de 275 EUR (TVA de 6 % incluse)
+# sur la redevance fixe", and the November residential cards drop the clause
+# for "ristourne fixe (*) de 175 EUR", "reduction fixe (*) de 105 EUR" or
+# "reduction (*) fixe de 40 EUR", the second alternative.
 _RISTOURNE_FIXED_RE = re.compile(
-    r"r[ée]duction\s*(?:\(\*+\)\s*)?de\s+([\d.,]+)\s*€[^.]{0,120}?"
-    r"sur\s+la\s+redevance\s+fixe",
+    r"(?:r[ée]duction|ristourne)\s*(?:\(\*+\)\s*)?de\s+([\d.,]+)\s*€[^.]{0,120}?"
+    r"sur\s+la\s+redevance\s+fixe|"
+    r"(?:r[ée]duction|ristourne)\s*(?:\(\*+\)\s*)?fixe\s*(?:\(\*+\)\s*)?"
+    r"de\s+([\d.,]+)\s*€",
     re.IGNORECASE,
 )
 # Shape E, Dynamic and pro Dynamic: a flat total for the first year with the
@@ -349,9 +357,15 @@ _RISTOURNE_CONDITIONAL_RE = re.compile(
 # contrat ... La reduction sur la redevance fixe est octroyee au prorata des
 # jours de fourniture d'energie", or "La ristourne est octroyee, des la
 # premiere facture d'acompte, au prorata des jours de fourniture d'energie".
+# Cosy Fixed says "La reduction sur la redevance fixe est octroyee des la
+# premiere facture d'acompte" in October and "Elle est prise en compte a
+# partir de la premiere facture d'acompte" from November, Zen Fixed "La
+# ristourne est octroyee au pro rata a partir du premier acompte".
 _RISTOURNE_UPFRONT_RE = re.compile(
-    r"ristourne\s+est\s+(?:accord|octroy)[ée]+e?[^.]{0,80}?"
-    r"d[èe]s\s+la\s+premi[èe]re\s+facture\s+d.acompte",
+    r"\b(?:ristourne|r[ée]duction\s+sur\s+la\s+redevance\s+fixe|elle)\s+est\s+"
+    r"(?:accord[ée]+e?|octroy[ée]+e?|prise\s+en\s+compte)[^.]{0,80}?"
+    r"(?:d[èe]s|[àa]\s+partir\s+d[eu])\s+(?:la\s+)?"
+    r"premi(?:[èe]re\s+facture\s+d.|er\s+)acompte",
     re.IGNORECASE,
 )
 
@@ -407,7 +421,7 @@ def extract_ristourne(text: str) -> dict[str, float | None]:
     if base:
         flat_eur = to_float(base.group(1))
     elif fixed:
-        flat_eur = to_float(fixed.group(1))
+        flat_eur = to_float(fixed.group(1) or fixed.group(2))
     elif total:
         flat_eur = to_float(total.group(1))
         # Shape E states what a direct-debit payer gets and what anyone else
@@ -621,6 +635,8 @@ def _extract_renewables(text: str, region_label: str) -> float:
 
 
 _FLANDERS_LABELS = FLUVIUS_CARD_LABELS
+# The column heading only the 2024 tables print, in either pypdf layout.
+_TRANSPORT_COLUMN_RE = re.compile(r"Transport\s*\(c€/kWh\)")
 
 
 def _extract_flanders_dsos(text: str) -> dict[str, DsoOverlay]:
@@ -630,12 +646,20 @@ def _extract_flanders_dsos(text: str) -> dict[str, DsoOverlay]:
       capacity_digital | dist_digital_normal | dist_digital_excl_night |
       terme_fixe_classic | dist_classic_normal | dist_classic_excl_night
 
-    Dynamic cards print only the 2 digital-meter numbers, with the
-    ``Tarif de gestion des données`` fee surfaced in a separate
-    ``18.92 €/an`` line outside the table.
+    Dynamic cards up to June 2026 print only the 2 digital-meter numbers;
+    from July 2026 they print the static table. Every card surfaces the
+    ``Tarif de gestion des données`` fee in a separate ``18.92 €/an`` line
+    outside the table.
 
     Distribution rates already include transport ('incluant déjà les
     coûts de transport'), same convention as Engie/Luminus Flanders.
+
+    The 2024 cards open each row with a "Tous les compteurs" Transport
+    column (c€/kWh) ahead of the capacity tariff. It is added to both
+    distribution rates, as the later cards print them and Engie's 2024
+    card does. Those cards name the areas of that year; only
+    the three that kept their name (Antwerpen, Limburg, West) match a
+    label, and the rest are left out, as on Engie's 2024 cards.
     """
     data_mgmt = 0.0
     # Both gaps stop at the next label and the fee is read from the start of
@@ -655,8 +679,7 @@ def _extract_flanders_dsos(text: str) -> dict[str, DsoOverlay]:
     # forfait by _compute_prosumer. The distribution table below uses the same
     # "label then value" layout, so scope the match to the "Tarif Prosumer"
     # block (bounded by its footnote) to avoid picking up a distribution rate.
-    # Dynamic cards carry no compensation regime and omit the table, so a miss
-    # is legitimate.
+    # Dynamic cards up to June 2026 omit the table, so a miss is legitimate.
     prosumer_by_key: dict[str, float] = {}
     prosumer_block = re.search(r"Tarif Prosumer\b.*?(?=\*\s*Le\b|\Z)", text, re.S)
     if prosumer_block:
@@ -665,25 +688,31 @@ def _extract_flanders_dsos(text: str) -> dict[str, DsoOverlay]:
             pmatch = re.search(rf"{re.escape(label)}{GAP}(\d+[.,]\d+)", block)
             if pmatch:
                 prosumer_by_key[key] = to_float(pmatch.group(1))
+    transport_first = _TRANSPORT_COLUMN_RE.search(text) is not None
+    lead = rf"(?P<transport>[\d.,]+){GAP}" if transport_first else ""
     out: dict[str, DsoOverlay] = {}
     for label, key in _FLANDERS_LABELS.items():
         match = re.search(
-            rf"{re.escape(label)}{GAP}([\d.,]+){GAP}([\d.,]+)"
-            rf"(?:{GAP}([\d.,]+))?",
+            rf"{re.escape(label)}{GAP}{lead}(?P<capacity>[\d.,]+){GAP}"
+            rf"(?P<normal>[\d.,]+)(?:{GAP}(?P<night>[\d.,]+))?",
             text,
             re.IGNORECASE,
         )
         if not match:
             continue
-        capacity = to_float(match.group(1))
-        dist_normal = to_float(match.group(2))
+        transport = to_float(match["transport"]) if transport_first else 0.0
+        capacity = to_float(match["capacity"])
+        dist_normal = to_float(match["normal"]) + transport
         # Static cards print a third digital column, the exclusive-night
-        # distribution rate (lower than normal); dynamic cards stop at
-        # two, so capture it optionally and only set it when present.
-        excl = match.group(3)
+        # distribution rate (lower than normal); dynamic cards up to June
+        # 2026 stop at two, so capture it optionally and only set it when
+        # present.
+        excl = match["night"]
         out[key] = DsoOverlay(
             distribution_single=dist_normal / 100.0,
-            distribution_exclusive_night=to_float(excl) / 100.0 if excl else None,
+            distribution_exclusive_night=(
+                (to_float(excl) + transport) / 100.0 if excl else None
+            ),
             transport=0.0,
             data_management_per_year=data_mgmt,
             capacity_eur_per_kw_year=capacity,

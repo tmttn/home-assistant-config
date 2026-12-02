@@ -100,9 +100,9 @@ class BePriceSensorDescription(SensorEntityDescription):
     """Sensor description with a pure value extractor."""
 
     value_fn: Callable[[CoordinatorData], float | None]
-    # Takes the entry: current_year_cost's reset instant is per-entry now,
-    # since an entry can bill from its contract start date instead of 1
-    # January.
+    # Takes the coordinator's data: current_year_cost's reset instant is
+    # per-entry now, since an entry can bill from its contract start date
+    # instead of 1 January.
     last_reset_fn: Callable[[CoordinatorData], datetime | None] | None = None
     # A None from value_fn reads as unavailable rather than unknown. For the
     # band sensors, which exist for a constant the entry may not have: a
@@ -475,7 +475,7 @@ async def async_setup_entry(
     ):
         entities.append(PotentialSavingSensor(coordinator))
     # Only once a bill sensor is picked: nothing is compared otherwise.
-    if bill := bill_checked(entry.data):
+    if bill := bill_checked(hass, entry.data):
         entities.append(BillCheckSensor(coordinator, bill))
     coordinator.intended_unique_ids["sensor"] = {
         e.unique_id for e in entities if e.unique_id

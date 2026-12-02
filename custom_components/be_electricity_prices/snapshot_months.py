@@ -44,10 +44,9 @@ import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time
+from datetime import date, datetime
 from functools import partial
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
@@ -85,6 +84,8 @@ from .snapshot_resolve import _resolve_snapshot
 from .snapshot_store import (
     _MONTHLY_FAILURE_TTL,
     _MONTHLY_PROVISIONAL_TTL,
+    _asked_while_it_ran,
+    _belgian_close,
     _month_generation,
     _month_held,
     _month_key,
@@ -99,57 +100,6 @@ from .snapshot_store import (
 from .spot_stats import _injection_on_month_mean
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def _asked_while_it_ran(
-    stamped: datetime | None, year_month: date, today: date
-) -> bool:
-    """Whether a cached row of a month that has since closed was asked for
-    while that month was still running.
-
-    A provisional row of that kind answers a question about the running
-    month, not the closed one: "no card can be addressed by date yet" (Bolt's
-    variable folder, TotalEnergies, Ecofix), or the estimate a month-indexed
-    card printed. Kept on its TTL it outlived the 1st by up to a day, and with
-    the live card moved on the closed month was billed on the new month's
-    card: 0,0487 EUR/kWh over on a Bolt Variable September for most of 1
-    October, and for good wherever a backfill ran meanwhile, while the
-    archive, which held the month, was never asked.
-    """
-    if stamped is None or (year_month.year, year_month.month) >= (
-        today.year,
-        today.month,
-    ):
-        return False
-    after = date(
-        year_month.year + (year_month.month == 12), year_month.month % 12 + 1, 1
-    )
-    return dt_util.as_local(stamped).date() < after
-
-
-# Cards are Belgian, whatever zone Home Assistant keeps: a supplier can still
-# put up or correct a month's card until the month is over in Belgium.
-_BELGIUM = ZoneInfo("Europe/Brussels")
-
-
-def _belgian_close(stamped: datetime | None, year_month: date) -> datetime | None:
-    """When the month is over in Belgium, for a row asked once Home
-    Assistant's day said its month was over but before it was over in
-    Belgium, else None.
-
-    East of Belgium Home Assistant's month turns first: in Tokyo November is
-    over at 16:00 on the 30th in Belgium, and a row asked then was kept for
-    good, while EnergyVision can upload November's card again that evening.
-    Such a row is asked again as an open month until that moment, and once
-    more after it. Where both turn together, or Belgium's first, nothing
-    changes.
-    """
-    after = date(
-        year_month.year + (year_month.month == 12), year_month.month % 12 + 1, 1
-    )
-    close = datetime.combine(after, time(), _BELGIUM)
-    local = datetime.combine(after, time(), dt_util.get_default_time_zone())
-    return close if stamped is not None and local <= stamped < close else None
 
 
 def archived_months_present(
@@ -763,7 +713,8 @@ async def month_card(
     repository.
     A blip reading the archive is not "no card": the supplier is still
     asked, and a month neither could give is retried on the failure marker
-    rather than cached. Both answer None, so a caller that keeps what it
+    rather than cached, a provisional card already held billing the month
+    meanwhile. Otherwise both answer None, so a caller that keeps what it
     priced asks ``month_card_failed`` which it got.
 
     Caches the result per (supplier, contract, region, YYYY-MM): a hit skips the network
@@ -787,6 +738,36 @@ async def month_card(
     stage 2 over it). The warm-up that follows fills the cache off the setup
     path and asks for a refresh.
     """
+    snap = await month_row(
+        hass,
+        session,
+        extractor,
+        contract,
+        region,
+        year_month,
+        entry,
+        cached_only=cached_only,
+        nearest_area=nearest_area,
+    )
+    if snap is None or entry is None:
+        return snap
+    return _resolve_snapshot(entry, snap, delivery_month=year_month)
+
+
+async def month_row(
+    hass: HomeAssistant,
+    session: aiohttp.ClientSession,
+    extractor: SupplierExtractor,
+    contract: str,
+    region: str,
+    year_month: date,
+    entry: ConfigEntry | None = None,
+    *,
+    cached_only: bool = False,
+    nearest_area: bool = False,
+) -> SupplierSnapshot | None:
+    """``month_card``'s card as parsed, before the entry's facts are applied,
+    for a caller that resolves it for other months too."""
 
     async def row(month: date) -> SupplierSnapshot | None:
         return await _month_row(
@@ -801,17 +782,15 @@ async def month_card(
         )
 
     snap = await row(year_month)
-    if snap is None or entry is None:
+    if snap is None or entry is None or not nearest_area:
         return snap
-    if nearest_area:
-        snap = await _with_nearest_area(
-            snap,
-            str(entry.data.get(CONF_DSO, "")),
-            year_month,
-            row,
-            partial(_month_held, hass, extractor.id, contract, region),
-        )
-    return _resolve_snapshot(entry, snap, delivery_month=year_month)
+    return await _with_nearest_area(
+        snap,
+        str(entry.data.get(CONF_DSO, "")),
+        year_month,
+        row,
+        partial(_month_held, hass, extractor.id, contract, region),
+    )
 
 
 async def _month_row(
@@ -843,6 +822,16 @@ async def _month_row(
             row is None and cache_key in skipped and may_ask_archive and not cached_only
         )
 
+    def failed_lately() -> bool:
+        """Whether the month's last read failed inside the failure marker."""
+        last_fail = failed.get(cache_key)
+        return (
+            last_fail is not None
+            and dt_util.utcnow() - last_fail < _MONTHLY_FAILURE_TTL
+        )
+
+    held: SupplierSnapshot | None = None
+    held_at: datetime | None = None
     if cache_key in cache and unasked(cache[cache_key]):
         cache.pop(cache_key, None)
         fetched_at.pop(cache_key, None)
@@ -864,13 +853,18 @@ async def _month_row(
             # it here would forfeit a month it is already holding and hand back the
             # current card in its place.
             return row
+        if row is not None and failed_lately():
+            # Its re-ask failed just now: it bills until the next one.
+            return row
         # Provisional and past its TTL: drop the row and re-ask. Without this a supplier
         # correcting the running month's card moved current_price within a day while the
         # year-to-date and every backfilled row kept billing the vintage first cached at
         # startup, and a month whose card had not published yet stayed "no archive" for
         # the life of the HA process even after the card appeared. One asked while its
         # month was still running is re-asked once that month has closed, whatever its
-        # age.
+        # age. A card is held until an answer comes, so a failed re-ask keeps
+        # billing the month on its own card rather than on the current one.
+        held, held_at = row, stamped
         cache.pop(cache_key, None)
         fetched_at.pop(cache_key, None)
     if extractor.id == SUPPLIER_CUSTOM:
@@ -888,22 +882,26 @@ async def _month_row(
     # secondary marker the hourly YTD walk would re-attempt every uncached month against
     # a flaky CDN. Skip the retry while the marker is fresh; the current card is the
     # documented proxy for non-archive months.
-    last_fail = failed.get(cache_key)
-    if last_fail is not None and dt_util.utcnow() - last_fail < _MONTHLY_FAILURE_TTL:
+    if failed_lately():
         return None
     gen_at_entry = _month_generation(hass, cache_key)
+
+    def keep_held() -> SupplierSnapshot | None:
+        """The card held over a re-ask that failed, put back with its stamp
+        so it bills its month while the failure marker runs."""
+        if held is not None and _month_generation(hass, cache_key) == gen_at_entry:
+            cache[cache_key] = held
+            if held_at is not None:
+                fetched_at[cache_key] = held_at
+        return held
+
     async with _monthly_lock(hass, cache_key):
         # Re-check under the lock so the second waiter doesn't repeat
         # what the first just did.
         if cache_key in cache and not unasked(cache[cache_key]):
             return cache[cache_key]
-
-        last_fail = failed.get(cache_key)
-        if (
-            last_fail is not None
-            and dt_util.utcnow() - last_fail < _MONTHLY_FAILURE_TTL
-        ):
-            return None
+        if failed_lately():
+            return keep_held()
         fetch_failed = False
         archive_failed = False
         snap: SupplierSnapshot | None = None
@@ -976,6 +974,7 @@ async def _month_row(
             fetch_failed = True
         if fetch_failed:
             failed[cache_key] = dt_util.utcnow()
+            snap = keep_held()
         # Skip the cache write if eviction ran during the await: the tuple is no longer
         # this entry's, and re-creating the row would orphan it for any future re-add of
         # the same tuple. Also skip when the fetch raised: a transient error must not be

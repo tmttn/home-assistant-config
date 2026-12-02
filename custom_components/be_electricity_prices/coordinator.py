@@ -317,13 +317,17 @@ class BePricesCoordinator(
         # Whether this refresh has already asked the card archive for a
         # stand-in, so a card it just adopted is not looked up again.
         self._archive_asked = False
+        # Whether this refresh fetched a card from the supplier itself, for
+        # the stale card's retry: a card the archive stood in, or a
+        # sibling's, says nothing of whether the supplier answered.
+        self._card_fetched = False
         # Whether the prices being served were read off a picture of the
         # card rather than out of it: the archive walk's OCR reading,
         # adopted because the supplier publishes page images. Set when
         # that row is adopted and cleared by any readable card.
         self._card_read_by_ocr = False
-        # Set by async_force_refresh; cleared on the next successful
-        # extractor fetch. Acts as an out-of-band signal to bypass both
+        # Set by async_force_refresh; cleared by the next extractor fetch
+        # unless it fails on the network. Acts as an out-of-band signal to bypass both
         # the probe-based and TTL-based freshness paths in
         # fetch_shared without having to lie about fetched_at: the
         # latter would block _save_persistent from writing the cached
@@ -578,8 +582,9 @@ class BePricesCoordinator(
 
         Invoked by the be_electricity_prices.refresh service when the user
         wants the integration to pick up a new tariff card or correct an
-        error without waiting for the 24h refresh tick. Sets a one-shot
-        ``_force_refresh`` flag that ``fetch_shared`` honours, clears
+        error without waiting for the 24h refresh tick. Sets the
+        ``_force_refresh`` flag that ``fetch_shared`` honours for one fetch
+        (a network failure keeps it for the next tick), clears
         the spot cache, the shared snapshot row, and the negative-fetch
         marker so a sibling coordinator on the same (supplier, contract,
         region) tuple also re-fetches on its next refresh. The current

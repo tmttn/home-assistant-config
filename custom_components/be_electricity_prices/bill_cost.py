@@ -28,7 +28,9 @@
 For the bill_cost action, which a supplier's bill is held against. The days
 are one window of the year-to-date bill (``_compute_current_year_cost``), so
 each month bills on its own card and a compensation net is settled over the
-whole window, as the meter readout that closes a bill settles it. A cut at
+whole window, as the meter readout that closes a bill settles it. A month no
+card of its own is found for bills on the current card, as the walk has it,
+and is named in the answer, which is then not covered. A cut at
 1 January, as the first contract year's walk makes, would net each side on
 its own.
 
@@ -54,10 +56,14 @@ from homeassistant.util.json import JsonValueType
 
 from .backfill import _ensure_dynamic_spots
 from .backfill_window import _BACKFILL_FIRST_MONTH, ensure_year_sheets
+from .bill_check import _months, has_own_card
+from .cohort import _cohort_legs
 from .const import CONF_SOLAR_REGIME, CONF_SUPPLIER, DOMAIN, SOLAR_REGIME_COMPENSATION
 from .contract_periods import recorded_contracts
+from .energy_meters import noting_failed_reads
 from .fees import bills_capacity
 from .providers import get as get_extractor
+from .snapshot_months import month_card
 from .spot_stats import (
     _energy_is_rlp_indexed,
     _rlp_blend_for,
@@ -152,11 +158,62 @@ def _utc_key(hour: datetime) -> tuple[int, int, int]:
     return hour.month, hour.day, hour.hour
 
 
+def _covered(breakdown: dict[str, float]) -> bool:
+    """Whether the walk read and priced every day or hour of the window:
+    the meters reported each one, the cards priced each one, energy
+    included, and every exported hour got its credit. The walk counts hours
+    on its hourly branches and days on the daily one."""
+    seen = breakdown.get("days_seen", breakdown.get("hours_seen"))
+    priced = breakdown.get("days_priced", breakdown.get("hours_priced"))
+    elapsed = breakdown.get("days_elapsed", breakdown.get("hours_elapsed"))
+    return (
+        seen is not None
+        and seen == elapsed
+        and priced == seen
+        and not breakdown.get("injection_hours_uncredited")
+    )
+
+
+async def _figures_not_read(coordinator: BePricesCoordinator, month: date) -> bool:
+    """Whether ``month``'s green energy cost look-back passed a card that
+    could not be read just now (``_CohortLegs.green_unread``): a Luminus
+    contract signed before November 2026, whose month was billed without that
+    cost or on the card held behind it, and may move once the read works."""
+    current = coordinator._snapshot
+    if current is None:
+        return False
+    supplier, contract, region = coordinator._supplier_tuple
+    running = dt_util.now().date().replace(day=1)
+    extractor = get_extractor(supplier)
+    hass, session, entry = coordinator.hass, coordinator._session, coordinator.entry
+    card = None
+    if month < running:
+        # One with no card of its own is on a stand-in, listed as such.
+        card = await month_card(
+            hass, session, extractor, contract, region, month, entry
+        )
+        if card is None:
+            return False
+    legs = await _cohort_legs(
+        hass,
+        session,
+        extractor,
+        contract,
+        region,
+        entry,
+        current,
+        month_snapshot=card,
+        year_month=None if card is None else month,
+    )
+    return legs.green_unread is not None
+
+
 async def window_cost(
     coordinator: BePricesCoordinator, start: date, end: date
 ) -> dict[str, JsonValueType]:
-    """What the meters recorded from ``start`` to ``end`` cost, VAT
-    included, with what the walk reports of its days and kWh."""
+    """What the meters recorded from ``start`` to ``end`` cost, on the
+    entry's VAT basis (VAT included unless a professional entry bills
+    without it), with what the walk reports of its days and kWh."""
     entry = coordinator.entry
     today = dt_util.now().date()
     check_window(entry.data, start, end, today)
@@ -197,36 +254,56 @@ async def window_cost(
             coordinator._session, entry, raw, list(range(start.year, end.year + 1))
         )
         breakdown: dict[str, float] = {}
-        cost = await _compute_current_year_cost(
-            coordinator.hass,
-            coordinator._session,
-            get_extractor(entry.data[CONF_SUPPLIER]),
-            snapshot,
-            entry,
-            historical_spots=own_day_ahead(entry.data, spots),
-            spot_quarters=own_day_ahead(entry.data, quarters),
-            spp_weights=spp,
-            rlp_weights=rlp,
-            billed_peak_kw=(
-                coordinator._billed_peak_kw() if bills_capacity(entry.data) else 0.0
-            ),
-            breakdown=breakdown,
-            window_start_override=start,
-            window_end=end,
-            snapshot_raw=raw,
-        )
+        # A read the recorder failed reads as a meter that measured nothing,
+        # which no bill is held against: the answer names it, not covered.
+        with noting_failed_reads() as failed:
+            cost = await _compute_current_year_cost(
+                coordinator.hass,
+                coordinator._session,
+                get_extractor(entry.data[CONF_SUPPLIER]),
+                snapshot,
+                entry,
+                historical_spots=own_day_ahead(entry.data, spots),
+                spot_quarters=own_day_ahead(entry.data, quarters),
+                spp_weights=spp,
+                rlp_weights=rlp,
+                billed_peak_kw=(
+                    coordinator._billed_peak_kw() if bills_capacity(entry.data) else 0.0
+                ),
+                breakdown=breakdown,
+                window_start_override=start,
+                window_end=end,
+                snapshot_raw=raw,
+            )
     finally:
         coordinator._spot_prune_holds -= 1
-    days = (end - start).days + 1
-    # The walk counts hours on its hourly branches and days on the daily one.
-    seen = breakdown.get("days_seen", breakdown.get("hours_seen"))
-    elapsed = breakdown.get("days_elapsed", breakdown.get("hours_elapsed"))
+    # The months no card of their own was found for, which the walk billed
+    # on the current card: what they cost is not known, as the bill check
+    # holds it. Asked after the walk, which has filled the month cache.
+    stand_in: list[JsonValueType] = [
+        f"{month:%Y-%m}"
+        for month in _months(start, end)
+        if not await has_own_card(coordinator, month)
+    ]
+    # And those billed on their own card whose green energy cost look-back
+    # passed a card that could not be read just now.
+    not_read: list[JsonValueType] = [
+        f"{month:%Y-%m}"
+        for month in _months(start, end)
+        if await _figures_not_read(coordinator, month)
+    ]
+    unread: list[JsonValueType] = [*sorted(failed)]
     return {
         "start": start.isoformat(),
         "end": end.isoformat(),
         "cost": None if cost is None else round(cost, 2),
-        "covered": seen is not None and seen == elapsed,
-        "days": days,
+        "covered": (
+            _covered(breakdown) and not stand_in and not not_read and not failed
+        ),
+        "days": (end - start).days + 1,
+        "months_on_stand_in_card": stand_in,
+        "months_not_read": not_read,
+        "meters_not_read": unread,
         # Whether a compensation net was spread on the load profile, or an
         # RLP-indexed month weighted on it; else priced as metered.
         "load_profile": rlp is not None,

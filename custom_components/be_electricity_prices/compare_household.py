@@ -94,6 +94,7 @@ from .const import (
 )
 from .contract_periods import billed_from, previous_periods
 from .day_night import day_start_for
+from .energy_meters import _kwh_sensor_ids
 from .flow_contracts import _contract_has_spot_injection, _contract_kind
 from .meter_daily import _measured_kwh
 from .meter_hourly import (
@@ -106,6 +107,7 @@ from .providers import get as get_extractor
 from .providers import settlement_answer
 from .providers.base import SupplierSnapshot
 from .snapshot_resolve import analog_meter
+from .spot_stats import own_day_ahead
 from .ytd_legs import _days_through
 
 _LOGGER = logging.getLogger(__name__)
@@ -423,11 +425,17 @@ class _HouseholdMixin:
         # seasonal enough that a summer window over-credits into the zero clamp.
         # So when the feed-in side cannot be annualised honestly, neither side
         # is, and the quote is the measured window on both legs, which is what
-        # this page did before the volume resolver existed.
+        # this page did before the volume resolver existed. With no feed-in
+        # meter wired there is no leg to keep on that basis: the year is
+        # billed gross on the scaled volume, as the projection bills it.
         if (
-            regime == SOLAR_REGIME_COMPENSATION
-            or stored_regime == SOLAR_REGIME_COMPENSATION
-        ) and not inj_full_year:
+            (
+                regime == SOLAR_REGIME_COMPENSATION
+                or stored_regime == SOLAR_REGIME_COMPENSATION
+            )
+            and not inj_full_year
+            and any(_kwh_sensor_ids(self.config_entry, "injection"))
+        ):
             raw = await _read_total_kwh(
                 self.hass, self.config_entry, year_ago, today_local
             )
@@ -641,6 +649,8 @@ class _HouseholdMixin:
                 regime=regime,
                 day_start=day_start,
             )
+        history = getattr(coord, "_historical_spots", None) or {}
+        credit_year = _credit_year(history, export, today_local)
         return _HouseholdQuote(
             region=region,
             day_start=day_start,
@@ -697,9 +707,8 @@ class _HouseholdMixin:
             index_gaps=spots.index_gaps,
             credit_month_spot_for=spots.credit_month_spot_for,
             export_rate_for=spots.export_rate_for,
-            credit_year=_credit_year(
-                getattr(coord, "_historical_spots", None) or {}, export, today_local
-            ),
+            credit_year=credit_year,
+            own_credit_year=credit_year if own_day_ahead(current, history) else None,
         )
 
     async def _ocr_fallback(

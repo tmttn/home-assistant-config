@@ -124,7 +124,7 @@
       },
       "injection_api_key": {
         "title": "Clé API ENTSO-E (facultative)",
-        "description": "Facultatif. Ce contrat indexe son prix de l'énergie sur la moyenne day-ahead du mois (ou du trimestre) de fourniture, ou son injection sur le prix spot day-ahead, ou les deux, et nécessite les prix day-ahead: une clé ENTSO-E gratuite sur transparency.entsoe.eu, ou la case ci-dessous pour les récupérer sans clé chez energy-charts.info et SMARD. Utilisez une clé si vous le pouvez: ces deux services publics gratuits sont le secours que partagent toutes les installations. Laissez les deux vides pour ignorer; sans l'un ni l'autre, une fiche qui imprime un montant mensuel est facturée sur celui-ci, celui d'un mois antérieur (ou du trimestre précédent), jusqu'à ce qu'une fiche ultérieure règle le mois (ou le trimestre) écoulé, lorsque le fournisseur imprime l'indice sur lequel il s'est clôturé, tandis qu'une formule d'injection réglée par créneau n'est pas créditée et son prix reste indisponible.",
+        "description": "Facultatif. Ce contrat indexe son prix de l'énergie sur la moyenne day-ahead du mois (ou du trimestre) de fourniture, ou son injection sur le marché day-ahead, ou les deux, et nécessite les prix day-ahead: une clé ENTSO-E gratuite sur transparency.entsoe.eu, ou la case ci-dessous pour les récupérer sans clé chez energy-charts.info et SMARD. Utilisez une clé si vous le pouvez: ces deux services publics gratuits sont le secours que partagent toutes les installations. Laissez les deux vides pour ignorer; sans l'un ni l'autre, une fiche qui imprime un montant mensuel est facturée sur celui-ci, celui d'un mois antérieur (ou du trimestre précédent), jusqu'à ce qu'une fiche ultérieure règle le mois (ou le trimestre) écoulé, lorsque le fournisseur imprime l'indice sur lequel il s'est clôturé, tandis qu'une formule d'injection sans montant imprimé (réglée par créneau, ou celle saisie pour Expert: custom formula) n'est pas créditée et son prix reste indisponible.",
         "data": {
           "api_key": "Clé API ENTSO-E",
           "keyless_spots": "Utiliser les prix day-ahead sans clé (energy-charts, SMARD)"
@@ -208,7 +208,7 @@
       },
       "custom_injection": {
         "title": "Formule d'injection personnalisée",
-        "description": "Comment votre injection solaire est payée. Un tarif fixe est un crédit fixe EUR/kWh ; une formule est facteur x indice + base sur le spot en direct (dynamique) ou la moyenne mensuelle. L'indice et la base sont tous deux en EUR/kWh, et la base garde son signe : une fiche indiquant (0,07 x Belpex - 2) c€/kWh, sur un Belpex en EUR/MWh, donne un facteur de 0.7 et une base de -0.02. Cochez le plancher si le contrat garantit que le prix d'injection n'est jamais négatif. Cochez 'pondérer l'injection par le profil solaire' pour pondérer la moyenne mensuelle d'injection par le profil de production solaire de Synergrid (récupéré en direct ; une prévision ex-ante, donc proche mais pas exactement la valeur SPP définitive).",
+        "description": "Comment votre injection solaire est payée. Un tarif fixe est un crédit fixe EUR/kWh ; une formule est facteur x indice + base sur le spot en direct (dynamique) ou la moyenne mensuelle (modes moyenne mensuelle et fixe). L'indice et la base sont tous deux en EUR/kWh, et la base garde son signe : une fiche indiquant (0,07 x Belpex - 2) c€/kWh, sur un Belpex en EUR/MWh, donne un facteur de 0.7 et une base de -0.02. Cochez le plancher si le contrat garantit que le prix d'injection n'est jamais négatif. Cochez 'pondérer l'injection par le profil solaire' pour pondérer la moyenne mensuelle d'injection par le profil de production solaire de Synergrid (récupéré en direct ; une prévision ex-ante, donc proche mais pas exactement la valeur SPP définitive).",
         "data": {
           "custom_injection_mode": "Tarification de l'injection",
           "custom_injection_current": "Tarif d'injection fixe (EUR/kWh)",
@@ -281,7 +281,8 @@
       "meter_sensor_reused": "Ce capteur est déjà choisi dans un autre champ. Chaque champ demande son propre compteur, sinon ses kWh sont comptés deux fois.",
       "compensation_kva_missing": "Le tarif prosumer wallon du régime de compensation est calculé sur la puissance de l'onduleur : indiquez-la en kVA.",
       "invalid_number": "Saisissez un nombre avec une virgule ou un point décimal, par exemple 0,25, dans les limites de ce champ. Un prix en EUR/kWh saisi en c€/kWh est cent fois trop élevé.",
-      "supplier_region_unavailable": "Ce fournisseur ne vend pas d'électricité résidentielle dans la région sélectionnée. Choisissez un autre fournisseur ou une autre région."
+      "supplier_region_unavailable": "Ce fournisseur ne vend pas d'électricité résidentielle dans la région sélectionnée. Choisissez un autre fournisseur ou une autre région.",
+      "analog_replaced_in_future": "Le jour du remplacement du compteur ne peut pas être dans le futur."
     }
   },
   "options": {
@@ -524,7 +525,7 @@
       },
       "injection_api_key": {
         "title": "Clé API ENTSO-E (facultative)",
-        "description": "Facultatif. Ce contrat indexe son prix de l'énergie sur la moyenne day-ahead du mois (ou du trimestre) de fourniture, ou son injection sur le prix spot day-ahead, ou les deux, et nécessite les prix day-ahead: une clé ENTSO-E gratuite sur transparency.entsoe.eu, ou la case ci-dessous pour les récupérer sans clé chez energy-charts.info et SMARD. Utilisez une clé si vous le pouvez: ces deux services publics gratuits sont le secours que partagent toutes les installations. Laissez les deux vides pour ignorer; sans l'un ni l'autre, une fiche qui imprime un montant mensuel est facturée sur celui-ci, celui d'un mois antérieur (ou du trimestre précédent), jusqu'à ce qu'une fiche ultérieure règle le mois (ou le trimestre) écoulé, lorsque le fournisseur imprime l'indice sur lequel il s'est clôturé, tandis qu'une formule d'injection réglée par créneau n'est pas créditée et son prix reste indisponible.",
+        "description": "Facultatif. Ce contrat indexe son prix de l'énergie sur la moyenne day-ahead du mois (ou du trimestre) de fourniture, ou son injection sur le marché day-ahead, ou les deux, et nécessite les prix day-ahead: une clé ENTSO-E gratuite sur transparency.entsoe.eu, ou la case ci-dessous pour les récupérer sans clé chez energy-charts.info et SMARD. Utilisez une clé si vous le pouvez: ces deux services publics gratuits sont le secours que partagent toutes les installations. Laissez les deux vides pour ignorer; sans l'un ni l'autre, une fiche qui imprime un montant mensuel est facturée sur celui-ci, celui d'un mois antérieur (ou du trimestre précédent), jusqu'à ce qu'une fiche ultérieure règle le mois (ou le trimestre) écoulé, lorsque le fournisseur imprime l'indice sur lequel il s'est clôturé, tandis qu'une formule d'injection sans montant imprimé (réglée par créneau, ou celle saisie pour Expert: custom formula) n'est pas créditée et son prix reste indisponible.",
         "data": {
           "api_key": "Clé API ENTSO-E",
           "keyless_spots": "Utiliser les prix day-ahead sans clé (energy-charts, SMARD)"
@@ -608,7 +609,7 @@
       },
       "custom_injection": {
         "title": "Formule d'injection personnalisée",
-        "description": "Comment votre injection solaire est payée. Un tarif fixe est un crédit fixe EUR/kWh ; une formule est facteur x indice + base sur le spot en direct (dynamique) ou la moyenne mensuelle. L'indice et la base sont tous deux en EUR/kWh, et la base garde son signe : une fiche indiquant (0,07 x Belpex - 2) c€/kWh, sur un Belpex en EUR/MWh, donne un facteur de 0.7 et une base de -0.02. Cochez le plancher si le contrat garantit que le prix d'injection n'est jamais négatif. Cochez 'pondérer l'injection par le profil solaire' pour pondérer la moyenne mensuelle d'injection par le profil de production solaire de Synergrid (récupéré en direct ; une prévision ex-ante, donc proche mais pas exactement la valeur SPP définitive).",
+        "description": "Comment votre injection solaire est payée. Un tarif fixe est un crédit fixe EUR/kWh ; une formule est facteur x indice + base sur le spot en direct (dynamique) ou la moyenne mensuelle (modes moyenne mensuelle et fixe). L'indice et la base sont tous deux en EUR/kWh, et la base garde son signe : une fiche indiquant (0,07 x Belpex - 2) c€/kWh, sur un Belpex en EUR/MWh, donne un facteur de 0.7 et une base de -0.02. Cochez le plancher si le contrat garantit que le prix d'injection n'est jamais négatif. Cochez 'pondérer l'injection par le profil solaire' pour pondérer la moyenne mensuelle d'injection par le profil de production solaire de Synergrid (récupéré en direct ; une prévision ex-ante, donc proche mais pas exactement la valeur SPP définitive).",
         "data": {
           "custom_injection_mode": "Tarification de l'injection",
           "custom_injection_current": "Tarif d'injection fixe (EUR/kWh)",
@@ -657,7 +658,7 @@
       },
       "compare_all_result": {
         "title": "Alternatives classées",
-        "description": "Tous les contrats de la même famille que le vôtre (fixe ou variable, indexé sur le spot, ou à plages horaires) disponibles dans votre région, calculés avec vos propres paramètres. Votre contrat actuel porte le badge YOUR CONTRACT ; chaque autre ligne se termine par l'écart avec lui, un signe moins étant une économie.\n\n{ranking}\n\nDes estimations, pas des offres. Chaque ligne calcule une année complète de vos volumes mesurés sur une seule carte tarifaire publiée : elle dit ce que coûterait une année à ces prix, pas ce qui vous sera facturé. Rien n'est enregistré ; validez pour fermer.",
+        "description": "Tous les contrats de la même famille que le vôtre (fixe ou variable, indexé sur le spot, ou à plages horaires) disponibles dans votre région, calculés avec vos propres paramètres. Votre contrat actuel porte le badge YOUR CONTRACT ; chaque autre ligne se termine par l'écart avec lui, un signe moins étant une économie.\n\n{ranking}\n\nDes estimations, pas des offres. Chaque ligne calcule une année complète de vos volumes mesurés (en compensation avec un compteur d'injection qui a moins d'un an de relevés : la période mesurée, avec une année complète de frais fixes) sur une seule carte tarifaire publiée : elle dit ce que coûterait une année à ces prix, pas ce qui vous sera facturé. Rien n'est enregistré ; validez pour fermer.",
         "data": {
           "with_ytd": "Calculer aussi le cumul de l'année en cours (plus lent : récupère la carte de chaque mois passé)",
           "refresh": "Recalculer maintenant (environ deux minutes)"
@@ -695,7 +696,7 @@
       },
       "bill": {
         "title": "Facture Eneco",
-        "description": "Choisissez le capteur Dernière facture annuelle de l'intégration Eneco pour comparer chaque ligne de cette facture au tarif que cette intégration calcule pour la période propre à la ligne. Un capteur Contrôle de facture compte alors les lignes qui s'en écartent. Laissez-le vide pour ne rien contrôler.",
+        "description": "Choisissez le capteur Dernière facture annuelle de l'intégration Eneco pour comparer chaque ligne de cette facture au tarif que cette intégration calcule pour la période propre à la ligne. Un capteur Contrôle de la facture compte alors les lignes qui s'en écartent. Laissez-le vide pour ne rien contrôler.",
         "data": {
           "eneco_bill": "Facture Eneco"
         }
@@ -849,7 +850,7 @@
     },
     "bill_cost": {
       "name": "Coût d'une facture",
-      "description": "Calcule ce que les compteurs ont enregistré sur une suite de jours révolus comme le coût depuis le début de l'année, pour le comparer à la facture d'un fournisseur : chaque mois sur sa propre carte tarifaire, et une compensation réglée sur l'ensemble de la période. Renvoie le coût TVA comprise, si l'historique des compteurs couvre chaque jour, et le détail du calcul. Ne modifie rien.",
+      "description": "Calcule ce que les compteurs ont enregistré sur une suite de jours révolus comme le coût depuis le début de l'année, pour le comparer à la facture d'un fournisseur : chaque mois sur sa propre carte tarifaire, et une compensation réglée sur l'ensemble de la période. Renvoie le coût selon le régime de TVA de l'entrée, si chaque jour a été lu et entièrement tarifé, les mois pour lesquels aucune carte tarifaire propre n'a été trouvée, les mois dont le coût de l'énergie verte n'a pas pu être lu à l'instant, les compteurs que le recorder n'a pas pu lire, et le détail du calcul. Ne modifie rien.",
       "fields": {
         "entry_id": {
           "name": "ID de l'entrée",
@@ -977,6 +978,10 @@
     "contract_withdrawn": {
       "title": "{supplier} ne vend plus {contract}",
       "description": "{supplier} a cessé de proposer {contract} le {since}. Cette entrée continue de le tarifer sur la dernière carte tarifaire publiée pour lui, ou, avec une date de début de contrat ou un mois de carte tarifaire, sur la carte du mois de votre signature, lorsque cette carte peut être lue. Cela reste correct tant que votre contrat court à ces conditions, mais aucune nouvelle carte ne paraîtra pour lui. Si vous passez à un autre produit, choisissez « Enregistrer un changement de fournisseur » dans les options de cette entrée, saisissez le premier jour du nouveau produit, puis sélectionnez-le. « Modifier les paramètres » tarifierait toute l'année sur les cartes du nouveau produit, sauf si ce jour tombe le 1er janvier de cette année ou avant."
+    },
+    "contract_withdrawn_no_spots": {
+      "title": "{supplier} ne vend plus {contract}",
+      "description": "{supplier} a cessé de proposer {contract} le {since}. Cette entrée continue de le tarifer sur la dernière carte tarifaire publiée pour lui, ou, avec une date de début de contrat ou un mois de carte tarifaire, sur la carte du mois de votre signature, lorsque cette carte peut être lue. Ce contrat suit le marché day-ahead et cette entrée n'a pas de prix day-ahead. Chaque mois après la dernière carte est donc facturé au montant que cette carte imprime, l'indice d'un mois antérieur, et une injection pour laquelle la carte n'imprime aucun montant n'est pas créditée. Pour facturer chaque mois sur son propre indice, ajoutez une clé API ENTSO-E ou cochez « Utiliser les prix day-ahead sans clé (energy-charts, SMARD) » dans « Modifier les paramètres ». Aucune nouvelle carte ne paraîtra pour ce produit. Si vous passez à un autre produit, choisissez « Enregistrer un changement de fournisseur » dans les options de cette entrée, saisissez le premier jour du nouveau produit, puis sélectionnez-le. « Modifier les paramètres » tarifierait toute l'année sur les cartes du nouveau produit, sauf si ce jour tombe le 1er janvier de cette année ou avant."
     },
     "exclusive_night_rate_missing": {
       "title": "{supplier} ({contract}) ne publie pas de tarif de distribution exclusif nuit",

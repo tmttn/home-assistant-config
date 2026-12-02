@@ -47,6 +47,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .cohort import ytd_window_start
+from .cohort_green import green_cost_months
 from .const import CONF_CAPACITY_FIXED_KW, CONF_CONTRACT, CONF_REGION, CONF_SUPPLIER
 from .contract_periods import PricedPeriods, priced_from_dict, priced_to_dict
 from .coordinator_profiles import (
@@ -279,8 +280,8 @@ class _PersistMixin:
             # the watt, and dropping one costs little: the gap counts as the
             # mean of the other months, as Fluvius estimates a month it could
             # not read, and it would age out within a year anyway. A fixed kW
-            # changed since leaves the older value behind, which the Reset
-            # monthly peak button clears.
+            # changed since leaves the older value behind, which the options
+            # flow's "Reset the monthly peak" step clears.
             fixed = self.entry.data.get(CONF_CAPACITY_FIXED_KW)
             if peak.get("measured_only") is not True and isinstance(
                 fixed, (int, float)
@@ -495,11 +496,21 @@ class _PersistMixin:
         disk, the first tick after a restart dropped that month and the
         warm-up fetched the card again. Only rows the month cache holds are
         written, so a window from 1 January writes what it always did.
+
+        And every month before the year the green energy cost look-back reads
+        as the month cache holds it, back to the card printing the cost beside
+        its energy row (``green_cost_months``): ``_cohort_legs`` reads them on
+        every tick, inside setup too, for the same reason as the signing month.
         """
         months = self._year_months(today)
         signing = _tariff_card_month(self.entry)
         if signing is not None and signing not in months:
             months.append(signing)
+        for month in green_cost_months(
+            self.hass, *self._supplier_tuple, signing, date(today.year, 1, 1)
+        ):
+            if month not in months:
+                months.append(month)
         return months
 
     def _year_months(self, today: date) -> list[date]:
@@ -532,9 +543,9 @@ class _PersistMixin:
         # coordinator instance. If we wrote the file unconditionally,
         # the obsolete coord would clobber the new coord's saved state
         # and the next HA restart would serve the wrong supplier's
-        # rates against the new entry. ``runtime_data`` is unset (or
-        # UNDEFINED on recent HA cores) during the very first refresh
-        # that runs from ``async_config_entry_first_refresh``: only
+        # rates against the new entry. ``runtime_data`` can be absent
+        # during the very first refresh that runs from
+        # ``async_config_entry_first_refresh``: only
         # skip the save when it has been explicitly assigned to a
         # *different* coordinator.
         # Local: the concrete class mixes this one in, so importing it at the
@@ -550,7 +561,7 @@ class _PersistMixin:
             )
             return
         # Tuple guard: covers the window where ``runtime_data`` is
-        # still UNDEFINED (in-flight reload) but ``entry.data`` has
+        # still absent (in-flight reload) but ``entry.data`` has
         # already been swapped to the new supplier/contract/region by
         # ``async_update_entry``. A late-finishing tick on the obsolete
         # coordinator would otherwise stamp this coord's old tuple over
