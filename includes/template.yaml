@@ -66,6 +66,9 @@
 
 # Per-room degree days: running daily average of max(0, target - current)
 # Samples every 15 min, resets at midnight. State = day's average deficit so far.
+# sample_date marks the day being averaged; not named last_reset, which HA reserves
+# for state_class: total sensors. The last_reset fallback carries the restored
+# pre-rename attribute over the deploy so the running day isn't lost.
 - triggers:
     - trigger: time_pattern
       minutes: "/15"
@@ -77,9 +80,9 @@
         {% set current = state_attr('climate.living_room', 'current_temperature') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set last_reset = this.attributes.get('last_reset', '') %}
+        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
-        {% if last_reset != today or n == 0 %}
+        {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
         {% else %}
           {{ ((this.state | float(0) * n + deficit) / (n + 1)) | round(2) }}
@@ -87,12 +90,12 @@
       unit_of_measurement: "DD"
       state_class: measurement
       attributes:
-        last_reset: "{{ now().strftime('%Y-%m-%d') }}"
+        sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set last_reset = this.attributes.get('last_reset', '') %}
+          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
-          {% if last_reset != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
+          {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
     - name: Degree day kitchen
       unique_id: degree_day_kitchen
@@ -101,9 +104,9 @@
         {% set current = state_attr('climate.kitchen', 'current_temperature') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set last_reset = this.attributes.get('last_reset', '') %}
+        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
-        {% if last_reset != today or n == 0 %}
+        {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
         {% else %}
           {{ ((this.state | float(0) * n + deficit) / (n + 1)) | round(2) }}
@@ -111,12 +114,12 @@
       unit_of_measurement: "DD"
       state_class: measurement
       attributes:
-        last_reset: "{{ now().strftime('%Y-%m-%d') }}"
+        sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set last_reset = this.attributes.get('last_reset', '') %}
+          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
-          {% if last_reset != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
+          {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
     - name: Degree day bedroom
       unique_id: degree_day_bedroom
@@ -125,9 +128,9 @@
         {% set current = states('sensor.temperature_bedroom') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set last_reset = this.attributes.get('last_reset', '') %}
+        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
-        {% if last_reset != today or n == 0 %}
+        {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
         {% else %}
           {{ ((this.state | float(0) * n + deficit) / (n + 1)) | round(2) }}
@@ -135,12 +138,12 @@
       unit_of_measurement: "DD"
       state_class: measurement
       attributes:
-        last_reset: "{{ now().strftime('%Y-%m-%d') }}"
+        sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set last_reset = this.attributes.get('last_reset', '') %}
+          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
-          {% if last_reset != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
+          {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
     - name: Degree day guest bedroom
       unique_id: degree_day_guest_bedroom
@@ -149,9 +152,9 @@
         {% set current = states('sensor.temperature_guest_bedroom') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set last_reset = this.attributes.get('last_reset', '') %}
+        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
-        {% if last_reset != today or n == 0 %}
+        {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
         {% else %}
           {{ ((this.state | float(0) * n + deficit) / (n + 1)) | round(2) }}
@@ -159,12 +162,12 @@
       unit_of_measurement: "DD"
       state_class: measurement
       attributes:
-        last_reset: "{{ now().strftime('%Y-%m-%d') }}"
+        sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set last_reset = this.attributes.get('last_reset', '') %}
+          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
-          {% if last_reset != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
+          {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
     - name: Degree day Marthe bedroom
       unique_id: degree_day_marthe_bedroom
@@ -173,9 +176,9 @@
         {% set current = states('sensor.temperature_bedroom_marthe') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set last_reset = this.attributes.get('last_reset', '') %}
+        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
-        {% if last_reset != today or n == 0 %}
+        {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
         {% else %}
           {{ ((this.state | float(0) * n + deficit) / (n + 1)) | round(2) }}
@@ -183,12 +186,12 @@
       unit_of_measurement: "DD"
       state_class: measurement
       attributes:
-        last_reset: "{{ now().strftime('%Y-%m-%d') }}"
+        sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set last_reset = this.attributes.get('last_reset', '') %}
+          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
-          {% if last_reset != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
+          {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
     - name: Degree day bathroom
       unique_id: degree_day_bathroom
@@ -197,9 +200,9 @@
         {% set current = states('sensor.temperature_bathroom') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set last_reset = this.attributes.get('last_reset', '') %}
+        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
-        {% if last_reset != today or n == 0 %}
+        {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
         {% else %}
           {{ ((this.state | float(0) * n + deficit) / (n + 1)) | round(2) }}
@@ -207,12 +210,12 @@
       unit_of_measurement: "DD"
       state_class: measurement
       attributes:
-        last_reset: "{{ now().strftime('%Y-%m-%d') }}"
+        sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set last_reset = this.attributes.get('last_reset', '') %}
+          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
-          {% if last_reset != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
+          {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
     - name: Degree day storage
       unique_id: degree_day_storage
@@ -221,9 +224,9 @@
         {% set current = state_attr('climate.storage', 'current_temperature') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set last_reset = this.attributes.get('last_reset', '') %}
+        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
-        {% if last_reset != today or n == 0 %}
+        {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
         {% else %}
           {{ ((this.state | float(0) * n + deficit) / (n + 1)) | round(2) }}
@@ -231,12 +234,12 @@
       unit_of_measurement: "DD"
       state_class: measurement
       attributes:
-        last_reset: "{{ now().strftime('%Y-%m-%d') }}"
+        sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set last_reset = this.attributes.get('last_reset', '') %}
+          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
-          {% if last_reset != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
+          {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
     - name: Degree day hall
       unique_id: degree_day_hall
@@ -245,9 +248,9 @@
         {% set current = state_attr('climate.hall', 'current_temperature') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set last_reset = this.attributes.get('last_reset', '') %}
+        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
-        {% if last_reset != today or n == 0 %}
+        {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
         {% else %}
           {{ ((this.state | float(0) * n + deficit) / (n + 1)) | round(2) }}
@@ -255,12 +258,12 @@
       unit_of_measurement: "DD"
       state_class: measurement
       attributes:
-        last_reset: "{{ now().strftime('%Y-%m-%d') }}"
+        sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set last_reset = this.attributes.get('last_reset', '') %}
+          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
-          {% if last_reset != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
+          {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
 # Per-room degree days adjusted for occupancy: DD * (hours_occupied / 24)
 # Excludes bedroom and Marthe's bedroom (no occupancy sensors)
