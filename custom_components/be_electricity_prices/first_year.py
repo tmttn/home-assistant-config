@@ -56,15 +56,23 @@ from .const import (
 from .energy_meters import _bills_injection, _kwh_sensor_ids, noting_failed_reads
 from .fees import (
     FirstYearVolume,
-    first_year_last_day,
+    _months_after,
     first_year_net_kwh,
     grants_a_welcome_credit,
     last_credited_day,
 )
 from .meter_daily import _measured_kwh
 from .providers.base import SupplierExtractor, SupplierSnapshot
-from .signing_month import _parse_iso_date
+from .signing_card import held_signing_day
+from .signing_month import _parse_iso_date, _tariff_card_month
 from .snapshot_store import cached_month_card
+
+
+def first_year_last_day(start: date) -> date:
+    """The last day of the first twelve months from ``start``, which a card
+    measures a welcome credit's per-kWh half over: "Elle s'applique sur votre
+    consommation lors des 12 premiers mois de contrat"."""
+    return _months_after(start, 12) - timedelta(days=1)
 
 
 async def first_year_charges(
@@ -109,6 +117,7 @@ async def first_year_charges(
         months.append(month)
         month = (month + timedelta(days=32)).replace(day=1)
     pieces = _year_pieces(entry, first, last, walk)
+    signed = _tariff_card_month(entry)
     inputs = (
         tuple(
             cached_month_card(
@@ -122,6 +131,14 @@ async def first_year_charges(
         ),
         walk.get("spp_weights"),
         walk.get("cached_only", False),
+        # The card of the day the contract was signed, which prices each
+        # month of it where the entry names the day: read after the year
+        # closed, it moves what the year cost.
+        None
+        if signed is None
+        else held_signing_day(
+            hass, extractor, contract, entry.data.get(CONF_REGION, ""), signed, entry
+        ),
     )
     now = dt_util.now()
     closed = now.date() > last + timedelta(days=1) or (

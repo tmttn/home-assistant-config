@@ -547,7 +547,8 @@ async def _settle_on_published_indices(
     month is flagged ``provisional``, so the month cache asks again rather
     than filing an estimate as a closed month's fact. A replay of the card
     archive puts back the indices the stored row settled at instead
-    (``settling_as``), as rows filed before keep no copy of the series.
+    (``settling_as``), and the row keeps the sources it settled on, as rows
+    filed before settled on the next card.
     """
     energy, injection = snap.energy, snap.injection
     settles_energy = isinstance(energy, VariableRates) and energy.month_indexed
@@ -663,7 +664,10 @@ def published_indices(text: str) -> tuple[date, float | None, float] | None:
     if match is None:
         return None
     name, year, first, feed_in = match.groups()
-    month = date(int(year), _MONTH_NUMBERS[name.lower()], 1)
+    number = _MONTH_NUMBERS.get(name.lower())
+    if number is None:
+        return None
+    month = date(int(year), number, 1)
     if feed_in is None:
         return month, None, to_float(first) / 100.0
     return month, to_float(first) / 100.0, to_float(feed_in) / 100.0

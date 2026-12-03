@@ -33,11 +33,12 @@ from __future__ import annotations
 
 import calendar
 from collections.abc import Awaitable
-from datetime import date
+from datetime import date, datetime, tzinfo
+from email.utils import parsedate_to_datetime
 
 from homeassistant.util import dt as dt_util
 
-from ._pdf import is_transient_fetch_error
+from ._pdf import is_missing_card_error, is_not_filed_error, is_transient_fetch_error
 from .base import ExtractorError, SupplierSnapshot
 
 
@@ -89,3 +90,75 @@ async def month_card(
     if snapshot is None or snapshot.valid_until != end_of_month(year_month.year, year_month.month):
         return None
     return snapshot
+
+
+def passing_failure(message: str) -> bool:
+    """Whether an ExtractorError message tells of a failure a later read
+    may not meet: a transient one, or a web page served in the card's place
+    (a site under maintenance), not a 404 or 410 or a card that does not
+    parse."""
+    return is_transient_fetch_error(message) or (
+        is_missing_card_error(message) and not is_not_filed_error(message)
+    )
+
+
+async def day_card(
+    load: Awaitable[SupplierSnapshot | None], year_month: date | None
+) -> SupplierSnapshot | None:
+    """The card ``load`` fetches for a day a contract was signed, when it
+    is the card for ``year_month``; any month for a card that names none
+    (Bolt's variable versions).
+
+    A failure that may pass raises (:func:`passing_failure`): a transient
+    one, or a web page answered at the card's own PDF address. The month
+    cache then keeps no answer for the day, asks again at the next tick,
+    and the services name the month as not read meanwhile; taken as no
+    card, the day was priced on the month's card with nothing to say so.
+    Any other answer is None, the month's card being then the one signed
+    on: nothing filed (404 or 410, or a supplier's own "no card"), a card
+    that names another month, or one that does not parse, which no read at
+    the next tick mends: Bolt's variable card of 22 June 2026 prints no
+    Flemish network, and its signing days would have failed every hour for
+    good. A page at a listing or an API is no card either: it is what a
+    changed layout answers too.
+    """
+    try:
+        snapshot = await load
+    except ExtractorError as err:
+        if passing_failure(str(err)):
+            raise
+        return None
+    if snapshot is None:
+        return None
+    if year_month is not None and snapshot.valid_until != end_of_month(
+        year_month.year, year_month.month
+    ):
+        return None
+    return snapshot
+
+
+def made_by(
+    uploads: list[tuple[str, str | None]],
+    day: date,
+    belgium: tzinfo,
+    *,
+    or_earliest: bool = True,
+) -> list[str]:
+    """The uploads of a card, each with its Last-Modified, made by the end of
+    ``day`` in Belgium, the newest first: the cards the supplier showed by
+    then. The earliest upload alone where every one came later, a card
+    published after its month began, unless ``or_earliest`` is off; all of
+    them as they come where one bears no date to tell by, or one no zone can
+    hold: the last hour of year 9999 has no day in Belgium."""
+    dated: list[tuple[datetime, str]] = []
+    for url, modified in uploads:
+        try:
+            stamp = parsedate_to_datetime(modified or "").astimezone(belgium)
+        except (ValueError, OverflowError):
+            return [url for url, _ in uploads]
+        dated.append((stamp, url))
+    made = [upload for upload in dated if upload[0].date() <= day]
+    made.sort(key=lambda upload: upload[0], reverse=True)
+    if not made and dated and or_earliest:
+        made = [min(dated, key=lambda upload: upload[0])]
+    return [url for _, url in made]

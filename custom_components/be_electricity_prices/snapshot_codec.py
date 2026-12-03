@@ -527,7 +527,15 @@ class _MigratingStore(Store[dict[str, Any]]):
 # Luminus's feed-in settled on its own index, and Engie's and Eneco's 2023 and
 # 2024 Flemish data fee read off the meter's reading column: a v94 row read
 # them wrong or not at all.
-_SNAPSHOT_SCHEMA_VERSION = 95
+# v96: energie.be's December 2026 cards, whose price row the layout reading
+# splits over two lines: a v95 row took the dynamic card's feed-in figure for
+# the WKK levy and the fixed card's levies for its rate and standing charge.
+# v97: Cociter's December 2026 trihoraire card, whose PIC row prints the cap,
+# Mega's Walloon cards billing their day/night pair by Impact band, Mega's
+# feed-in bonus over the term its card grants and DATS 24's one-off korting:
+# a v96 row dropped the capped row's formula and with it the month indexing of
+# all three bands, and read none of the other three.
+_SNAPSHOT_SCHEMA_VERSION = 97
 
 # The oldest stored schema a rejected blob may still be replayed from when no
 # fetch can ever replace it (see _SnapshotMixin._replay_stale_snapshot). v16 is
@@ -745,6 +753,7 @@ def _snapshot_to_dict(
         "welcome_credit_injection_eur_per_kwh": (
             snap.welcome_credit_injection_eur_per_kwh
         ),
+        "welcome_credit_injection_years": snap.welcome_credit_injection_years,
         "welcome_credit_cap_eur": snap.welcome_credit_cap_eur,
         "welcome_credit_direct_debit_eur": snap.welcome_credit_direct_debit_eur,
         "welcome_credit_requires_direct_debit": (
@@ -853,6 +862,9 @@ def _snapshot_from_dict(
         welcome_credit_injection_eur_per_kwh=data.get(
             "welcome_credit_injection_eur_per_kwh"
         ),
+        # A row from before the term was read holds a first-year bonus, and
+        # a null one a contract with no end.
+        welcome_credit_injection_years=data.get("welcome_credit_injection_years", 1),
         welcome_credit_cap_eur=data.get("welcome_credit_cap_eur"),
         welcome_credit_direct_debit_eur=data.get("welcome_credit_direct_debit_eur"),
         welcome_credit_requires_direct_debit=bool(

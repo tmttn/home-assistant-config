@@ -56,8 +56,8 @@ which is what :func:`fetch_index` reads.
 
 The site's archive is two JSON endpoints: getTarifArchive names the cards a
 month had for a region, and getTariffSheet hands one back as a base64 data URL.
-The current template starts with the June 2026 cards. The ones from
-September 2025 to May 2026 are an older template, set in spaced glyphs, of
+The current template starts with the June 2026 cards. The ones before, back
+to December 2023 at least, are an older template, set in spaced glyphs, of
 which only the energy leg is read (:func:`parse_older`): it prices a
 contract signed on one, and no DSO row is.
 """
@@ -105,7 +105,7 @@ from ._pdf_render import (
     extract_pdf_text_rows,
 )
 from ._rates import Contract, FixedRates, IndexedRates, TariffKind
-from ._validity import end_of_month, month_card
+from ._validity import day_card, end_of_month, month_card
 from .base import (
     DsoOverlay,
     ExtractorError,
@@ -384,14 +384,14 @@ async def fetch_on_day(
     16 March, and still serves the cards of the days before under the plain
     names it no longer lists: Fixed at 5,50 c€/kWh before the 16th and 6,39
     from it, Eco Fixed at 6,46 and 7,43. Any other month is its card
-    (:func:`fetch_for_month`).
+    (:func:`fetch_for_month`). A failure that may pass raises (``day_card``).
     """
     contract = _CONTRACTS_BY_ID.get(contract_id)
     code = _REGION_TO_CODE.get(region)
     if contract is None or code is None:
         return None
     month = day.replace(day=1)
-    return await month_card(_read_on(session, contract, code, region, day), month)
+    return await day_card(_read_on(session, contract, code, region, day), month)
 
 
 async def _read_on(
@@ -534,9 +534,12 @@ _OLDER_MONTH_RE = re.compile(
     r"^Clients résidentiels en (Flandre|Wallonie) - (\d{2})/(\d{4}) - Tarifs", re.MULTILINE
 )
 _OLDER_REGIONS = {"Flandre": REGION_FLANDERS, "Wallonie": REGION_WALLONIA}
-# Some Smart Variable cards leave "(€/an)" off the fee's label.
-_OLDER_FEE_RE = re.compile(r"edevancefixe(?:\(€/an\))?(\d+,\d{2})")
-_OLDER_PRICE_RE = re.compile(r"oûtdugaz(\d+,\d{2})")
+# Some Smart Variable cards leave "(€/an)" off the fee's label. The drop
+# capital swallows the letter before each label on the Walloon cards of
+# July 2024 to June 2025 ("d e v a n c e", "û t d u g a z"), so neither is
+# needed.
+_OLDER_FEE_RE = re.compile(r"devancefixe(?:\(€/an\))?(\d+,\d{2})")
+_OLDER_PRICE_RE = re.compile(r"ûtdugaz(\d+,\d{2})")
 _OLDER_FORMULA_RE = re.compile(
     rf"ZTP RLP(?: M)?\s*\*\s*(\d+(?:,\d+)?)\s*([{SIGN_CHARS}])\s*(\d+(?:,\d+)?)"
 )

@@ -17,13 +17,15 @@
           "contract_start_date": "Contract start date (optional)",
           "tariff_card_date": "Tariff card month (optional)",
           "contract_end_date": "Contract end date (optional)",
-          "ytd_from_contract_start": "Bill the year-to-date from the contract start date"
+          "ytd_from_contract_start": "Bill the year-to-date from the contract start date",
+          "signed_on_card_date": "The \"Tariff card month\" field holds the day I signed"
         },
         "data_description": {
           "contract_start_date": "The date your supply under this contract started. Your rate is then read off the card of that month instead of today's, for every supplier that archives its past cards, and on fixed, dynamic and monthly-indexed contracts alike. If the tariff card you signed is named for a different month, give that month in the field below. The signing_card attribute on the current_price sensor names the card the entry ended up on. Leave blank to always use the current card.",
           "tariff_card_date": "Any date in the month of the tariff card your contract is on. A fixed or dynamic contract is priced at the card in force when you signed, and switching supplier takes about a month, so that card is often named for the month before your supply started. energie.be prints it in the product name (Elektriciteit dynamisch particulier online 06/26). Leave blank and the month your supply started is used, which is right when you signed and started in the same month. Months before the later of this month and the contract start date bill on their own month's card. Your year-to-date window and fees still count from the contract start date above.",
           "contract_end_date": "The date your contract ends. Exposed as a timestamp sensor so an automation can remind you to renew, and used by the rolling year cost to say how much of the year is still under this contract. It changes no billed rate.",
-          "ytd_from_contract_start": "By default the year-to-date cost counts from 1 January, whoever supplied you then. If a contract kept by a recorded supplier switch billed from its own start date, the year opens there instead. Tick this to start it at the contract start date above instead, so the figure covers only this contract. Fees are pro-rated over the same window, and the value drops the first time it applies. Only affects the contract's first calendar year; from the next 1 January the two are the same."
+          "ytd_from_contract_start": "By default the year-to-date cost counts from 1 January, whoever supplied you then. If a contract kept by a recorded supplier switch billed from its own start date, the year opens there instead. Tick this to start it at the contract start date above instead, so the figure covers only this contract. Fees are pro-rated over the same window, and the value drops the first time it applies. Only affects the contract's first calendar year; from the next 1 January the two are the same.",
+          "signed_on_card_date": "Only for a supplier that published more than one tariff card within a month: Bolt, whose fixed cards of March 2026 changed on the 14th. Tick it and give the day you signed in the tariff card month field above: the contract is priced on the card in force that day. Unticked, any date in that field gives the month's card. It changes nothing in a month with one card. While the month you signed in is still running, the contract is priced on that month's current card."
         }
       },
       "signed_rate": {
@@ -275,6 +277,7 @@
       "cannot_connect": "Could not reach ENTSO-E to verify the token. Check your network and try again.",
       "start_date_in_future": "The contract start date cannot be in the future.",
       "card_date_in_future": "The tariff card month cannot be in the future.",
+      "signing_day_needs_card_date": "Give the day you signed in the tariff card month field, or untick the box.",
       "card_month_unread": "This integration reads this product's tariff cards from {first_card} to {last_card} only, so it cannot price a contract signed in that month. If the card you signed is in that range, enter its month as the tariff card month: your order confirmation names it. Otherwise leave the start date and the tariff card month blank, and the contract is priced on its last card, {last_card}.",
       "end_before_start": "The contract end date must be after the start date.",
       "register_pair_incomplete": "Fill in both the day and the night register, or fill in the total sensor instead, or leave all of them empty. With one register of the pair and no total, the year-to-date cost cannot split your consumption and falls back to fees only.",
@@ -304,6 +307,7 @@
       "start_date_in_future": "[%key:component::be_electricity_prices::config::error::start_date_in_future%]",
       "start_date_before_switch": "The contract start date cannot be before the last supplier switch recorded on this entry.",
       "card_date_in_future": "[%key:component::be_electricity_prices::config::error::card_date_in_future%]",
+      "signing_day_needs_card_date": "[%key:component::be_electricity_prices::config::error::signing_day_needs_card_date%]",
       "card_month_unread": "This integration reads this product's tariff cards from {first_card} to {last_card} only, so it cannot price a contract signed in that month. If the card you signed is in that range, enter its month as the tariff card month: your order confirmation names it. Otherwise leave the start date and the tariff card month blank, and the contract is priced on its last card, {last_card}.",
       "card_date_of_other_contract": "This tariff card month belonged to the previous contract. Enter the month this contract was signed (the same month again if it still applies), or leave it blank to use the month of the start date.",
       "end_before_start": "[%key:component::be_electricity_prices::config::error::end_before_start%]",
@@ -409,13 +413,15 @@
           "contract_start_date": "[%key:component::be_electricity_prices::config::step::contract::data::contract_start_date%]",
           "tariff_card_date": "[%key:component::be_electricity_prices::config::step::contract::data::tariff_card_date%]",
           "contract_end_date": "[%key:component::be_electricity_prices::config::step::contract::data::contract_end_date%]",
-          "ytd_from_contract_start": "Bill the year-to-date from the contract start date"
+          "ytd_from_contract_start": "Bill the year-to-date from the contract start date",
+          "signed_on_card_date": "[%key:component::be_electricity_prices::config::step::contract::data::signed_on_card_date%]"
         },
         "data_description": {
           "contract_start_date": "[%key:component::be_electricity_prices::config::step::contract::data_description::contract_start_date%]",
           "tariff_card_date": "[%key:component::be_electricity_prices::config::step::contract::data_description::tariff_card_date%]",
           "contract_end_date": "[%key:component::be_electricity_prices::config::step::contract::data_description::contract_end_date%]",
-          "ytd_from_contract_start": "By default the year-to-date cost counts from 1 January, whoever supplied you then. If a contract kept by a recorded supplier switch billed from its own start date, the year opens there instead. Tick this to start it at the contract start date above instead, so the figure covers only this contract. Fees are pro-rated over the same window, and the value drops the first time it applies. Only affects the contract's first calendar year; from the next 1 January the two are the same."
+          "ytd_from_contract_start": "By default the year-to-date cost counts from 1 January, whoever supplied you then. If a contract kept by a recorded supplier switch billed from its own start date, the year opens there instead. Tick this to start it at the contract start date above instead, so the figure covers only this contract. Fees are pro-rated over the same window, and the value drops the first time it applies. Only affects the contract's first calendar year; from the next 1 January the two are the same.",
+          "signed_on_card_date": "[%key:component::be_electricity_prices::config::step::contract::data_description::signed_on_card_date%]"
         }
       },
       "signed_rate": {
@@ -658,7 +664,7 @@
       },
       "compare_all_result": {
         "title": "Ranked alternatives",
-        "description": "Every contract in the same family as yours (fixed or variable, spot-indexed, or time-of-use) available in your region, priced against your own settings. Your own contract carries a YOUR CONTRACT badge; every other row ends with the difference against it, a minus being money saved.\n\n{ranking}\n\nEstimates, not quotes. Each row prices a full year of your measured volumes (under the compensation regime with a feed-in meter holding less than a year of readings, the window measured, with a full year of fees) against a single published tariff card, so it says what a year at those prices would cost rather than what you will be billed. Nothing is saved; submit to close.",
+        "description": "Every contract in the same family as yours (fixed or variable, spot-indexed, or time-of-use) available in your region, priced against your own settings. Your own contract carries a YOUR CONTRACT badge; every other row ends with the difference against it, a minus being money saved.\n\n{ranking}\n\nEstimates, not quotes. Each row prices a full year of your measured volumes (under the compensation regime with a feed-in meter holding less than a year of readings, the window measured, with a full year of fees) against a single published tariff card, so it says what a year at those prices would cost rather than what you will be billed. A row's YTD figure, where shown, is your measured volumes this year so far, priced on that contract's card of each month. Nothing is saved; submit to close.",
         "data": {
           "with_ytd": "Also compute year-to-date (slower: fetches each past month's card)",
           "refresh": "Price it again now (takes about two minutes)"
@@ -850,7 +856,7 @@
     },
     "bill_cost": {
       "name": "Bill cost",
-      "description": "Price what the meters recorded over a closed run of days as the year-to-date cost prices it, to hold a supplier's bill against: each month on its own card, and a compensation net settled over the whole run. Returns the cost on the entry's VAT basis, whether every day was read and priced in full, the months no card of their own was found for, the months whose green energy cost could not be read just now, the meters the recorder could not read, and the walk's breakdown. Changes nothing.",
+      "description": "Price what the meters recorded over a closed run of days as the year-to-date cost prices it, to hold a supplier's bill against: each month on its own card, and a compensation net settled over the whole run. Returns the cost on the entry's VAT basis, whether every day was read and priced in full, the months no card of their own was found for, the months whose green energy cost could not be read just now, the months of the running year whose network tariff sheet could not be read just now, the month the contract was signed in when the days asked reach the months billed on its card and that card could not be read just now, the years whose own load or solar profile could not be read just now, weighted on another year's or on none, the meters the recorder could not read, and the walk's breakdown. Changes nothing.",
       "fields": {
         "entry_id": {
           "name": "Entry ID",
@@ -982,6 +988,10 @@
     "contract_withdrawn_no_spots": {
       "title": "{supplier} no longer sells {contract}",
       "description": "{supplier} stopped offering {contract} on {since}. This entry keeps pricing it on the last tariff card published for it, or, with a contract start date or a tariff card month, on the card of the month you signed, where that card can be read. That contract follows the day-ahead market, and this entry has no day-ahead prices: every month after the last card is billed at the figure that card prints, an earlier month's index, and a feed-in credit the card prints no figure for is not credited. To bill each month on its own index, add an ENTSO-E API key or tick 'Use keyless day-ahead prices (energy-charts, SMARD)' in 'Edit settings'. No new card will come for this product. If you are moved to another product, choose 'Record a supplier switch' in this entry's options, enter the first day of the new product, then select it. 'Edit settings' would price the whole year on the new product's cards, unless that day was 1 January of this year or earlier."
+    },
+    "feed_in_uncredited": {
+      "title": "{supplier} ({contract}): no feed-in credit without day-ahead prices",
+      "description": "This entry is on the injection tariff, and its feed-in credit is a formula on the day-ahead market with no figure printed to fall back on. This entry has no day-ahead prices, so no feed-in is credited and the costs leave it out. To credit it, add an ENTSO-E API key or tick 'Use keyless day-ahead prices (energy-charts, SMARD)' in 'Edit settings'."
     },
     "exclusive_night_rate_missing": {
       "title": "{supplier} ({contract}) does not publish an exclusive-night distribution rate",

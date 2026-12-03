@@ -30,15 +30,19 @@ are one window of the year-to-date bill (``_compute_current_year_cost``), so
 each month bills on its own card and a compensation net is settled over the
 whole window, as the meter readout that closes a bill settles it. A month no
 card of its own is found for bills on the current card, as the walk has it,
-and is named in the answer, which is then not covered. A cut at
-1 January, as the first contract year's walk makes, would net each side on
-its own.
+and is named in the answer, which is then not covered, as is a card or a
+network sheet the walk could not read just now and billed on another
+meanwhile, which the statistics backfill leaves out for a later run. A cut
+at 1 January, as the first contract year's walk makes, would net each side
+on its own.
 
 What the walk is handed is what the live tick hands it, for the days asked:
 the day-ahead those days need, held from the tick's prune while it runs, the
 sheets of each year they fall in, and the load and solar profiles. Those are
 keyed by (month, day, hour) without the year, so the window's are put
-together hour by hour, each from the curve of the year the hour falls in.
+together hour by hour, each from the curve of the year the hour falls in. A
+year whose own curve could not be had just now is weighted on the one held
+for another year, and named, not covered.
 
 Only the current contract is priced: days before the last recorded switch
 are refused rather than billed on the wrong supplier.
@@ -55,7 +59,11 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.json import JsonValueType
 
 from .backfill import _ensure_dynamic_spots
-from .backfill_window import _BACKFILL_FIRST_MONTH, ensure_year_sheets
+from .backfill_window import (
+    _BACKFILL_FIRST_MONTH,
+    ensure_year_sheets,
+    network_months_not_read,
+)
 from .bill_check import _months, has_own_card
 from .cohort import _cohort_legs
 from .const import CONF_SOLAR_REGIME, CONF_SUPPLIER, DOMAIN, SOLAR_REGIME_COMPENSATION
@@ -63,6 +71,7 @@ from .contract_periods import recorded_contracts
 from .energy_meters import noting_failed_reads
 from .fees import bills_capacity
 from .providers import get as get_extractor
+from .signing_card import signing_card_not_read
 from .snapshot_months import month_card
 from .spot_stats import (
     _energy_is_rlp_indexed,
@@ -81,6 +90,8 @@ if TYPE_CHECKING:
 MAX_DAYS = 731
 
 type Curve = dict[tuple[int, int, int], float]
+# A year's curve, and whether it is that year's own (``rlp_year_curve``).
+type YearCurve = Callable[[int], Awaitable[tuple[Curve | None, bool]]]
 
 
 def _invalid(key: str, **placeholders: str) -> ServiceValidationError:
@@ -146,6 +157,35 @@ async def window_curve(
         key = key_of(hour)
         if curve is not None and key in curve:
             out[key] = curve[key]
+    return out
+
+
+async def _profile(
+    curve_of: YearCurve,
+    start: date,
+    end: date,
+    key_of: Callable[[datetime], tuple[int, int, int]],
+    name: str,
+    stood_in: list[JsonValueType],
+) -> Curve | None:
+    """``window_curve`` on ``curve_of``, naming in ``stood_in`` each year the
+    curve held for another year stood in for, its own not had just now: its
+    hours were weighted on another calendar's weekdays. With no curve at all
+    for a year the window is not weighted, and the years without one are
+    named instead: what the walk needed it for was priced as metered."""
+    years: list[int] = []
+    missing: list[int] = []
+
+    async def curve_for(year: int) -> Curve | None:
+        curve, own = await curve_of(year)
+        if curve is None:
+            missing.append(year)
+        elif not own:
+            years.append(year)
+        return curve
+
+    out = await window_curve(curve_for, start, end, key_of)
+    stood_in.extend(f"{name} {year}" for year in (missing if out is None else years))
     return out
 
 
@@ -224,8 +264,11 @@ async def window_cost(
     # card, which is what it decided the profiles on.
     priced = coordinator._priced or snapshot
     allocating = entry.data.get(CONF_SOLAR_REGIME) == SOLAR_REGIME_COMPENSATION
+    extractor = get_extractor(entry.data[CONF_SUPPLIER])
     # The day-ahead of whole months, for a month mean the days are priced on.
     fetched_to = min(_month_end(end), today)
+    # The years another year's profile curve stood in for (``_profile``).
+    profiles: list[JsonValueType] = []
     coordinator._spot_prune_holds += 1
     try:
         spots, quarters = await _ensure_dynamic_spots(
@@ -239,15 +282,15 @@ async def window_cost(
             blend = _rlp_blend_for(priced.energy)
             await coordinator._ensure_rlp_weights(blend)
 
-            async def rlp_of(year: int) -> Curve | None:
-                return await coordinator.rlp_weights_for_year(year, blend)
+            async def rlp_of(year: int) -> tuple[Curve | None, bool]:
+                return await coordinator.rlp_year_curve(year, blend)
 
-            rlp = await window_curve(rlp_of, start, end, _local_key)
+            rlp = await _profile(rlp_of, start, end, _local_key, "load", profiles)
         spp = None
         if _spp_weighting_enabled(entry, priced):
             await coordinator._ensure_spp_weights()
-            spp = await window_curve(
-                coordinator.spp_weights_for_year, start, end, _utc_key
+            spp = await _profile(
+                coordinator.spp_year_curve, start, end, _utc_key, "solar", profiles
             )
         raw = coordinator._snapshot_raw
         await ensure_year_sheets(
@@ -260,7 +303,7 @@ async def window_cost(
             cost = await _compute_current_year_cost(
                 coordinator.hass,
                 coordinator._session,
-                get_extractor(entry.data[CONF_SUPPLIER]),
+                extractor,
                 snapshot,
                 entry,
                 historical_spots=own_day_ahead(entry.data, spots),
@@ -292,20 +335,43 @@ async def window_cost(
         for month in _months(start, end)
         if await _figures_not_read(coordinator, month)
     ]
+    # And those whose network sheet could not be read just now, billed on the
+    # figures typed or the card's own table meanwhile.
+    network: list[JsonValueType] = [
+        f"{month:%Y-%m}"
+        for month in await network_months_not_read(
+            coordinator._session, entry, start, end
+        )
+    ]
+    # And the month the contract was signed in, whose card every month bills
+    # off, where its read failed just now: the walk billed each month on its
+    # own card meanwhile, which the backfill leaves out for a later run.
+    signing = await signing_card_not_read(
+        coordinator.hass, coordinator._session, extractor, entry, end
+    )
     unread: list[JsonValueType] = [*sorted(failed)]
     return {
         "start": start.isoformat(),
         "end": end.isoformat(),
         "cost": None if cost is None else round(cost, 2),
         "covered": (
-            _covered(breakdown) and not stand_in and not not_read and not failed
+            _covered(breakdown)
+            and not stand_in
+            and not not_read
+            and not network
+            and signing is None
+            and not profiles
+            and not failed
         ),
         "days": (end - start).days + 1,
         "months_on_stand_in_card": stand_in,
         "months_not_read": not_read,
+        "network_months_not_read": network,
+        "signing_month_not_read": None if signing is None else f"{signing:%Y-%m}",
         "meters_not_read": unread,
         # Whether a compensation net was spread on the load profile, or an
         # RLP-indexed month weighted on it; else priced as metered.
         "load_profile": rlp is not None,
+        "profiles_not_read": profiles,
         "breakdown": {key: round(value, 4) for key, value in sorted(breakdown.items())},
     }

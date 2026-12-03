@@ -83,7 +83,8 @@ from .providers.base import (
     TaxOverlay,
 )
 from .quarter_indices import on_published_quarters, published_quarter_index
-from .signing_month import _parse_iso_date, _tariff_card_month
+from .signing_card import signing_card_cached, signing_day_card
+from .signing_month import _cohort_first_month, _parse_iso_date, _tariff_card_month
 from .snapshot_months import (
     _month_card_retrievable,
     _snapshot_for_month,
@@ -102,20 +103,6 @@ _LOGGER = logging.getLogger(__name__)
 # prices, about forty times a tick on a year to date, and the line is only
 # news when its answer changes.
 _LOGGED_SOURCE: dict[tuple[str, date | None, bool], str] = {}
-
-
-def _cohort_first_month(entry: ConfigEntry, card_month: date) -> date:
-    """First-of-month the signed formula bills from: the later of
-    ``card_month`` and the contract start date's month.
-
-    Neither alone will do. A switcher signs on the card of the month before
-    supply begins, so on June's card supplied from August, July was not on the
-    contract yet. A renewal re-signs a supply that began years ago onto this
-    month's card, so on August's card supplied since 2020, July was on the
-    terms it renewed, not a card published after it.
-    """
-    d = _parse_iso_date(entry.data.get(CONF_CONTRACT_START_DATE))
-    return card_month if d is None else max(card_month, date(d.year, d.month, 1))
 
 
 def ytd_window_start(entry: ConfigEntry, today: date) -> date:
@@ -172,6 +159,10 @@ class _CohortLegs(NamedTuple):
     # The month whose card that look-back could not read just now, so the
     # figure billed may move once it reads; None where every read worked.
     green_unread: date | None = None
+    # True where a rate the leg bills was filled from a card that carries the
+    # green energy cost in its energy row, so a card printing the cost beside
+    # its energy row bills none there (``taxes_on``).
+    green_in_rate: bool = False
 
     def energy_on(
         self, snapshot: SupplierSnapshot, delivery_month: date
@@ -216,8 +207,17 @@ class _CohortLegs(NamedTuple):
         """``snapshot``'s taxes beside the energy leg this cohort bills: with
         the green energy cost the leg leaves out (``green_cost``) where the
         card carries it in its energy row (``renewables_in_energy``) instead
-        of beside it."""
+        of beside it, and without the one the card prints beside it where the
+        leg's rate carries it already (``green_in_rate``)."""
         taxes, green = snapshot.taxes, self.green_cost
+        if self.green_in_rate and not taxes.renewables_in_energy:
+            return replace(
+                taxes,
+                flanders_renewables=0.0,
+                wallonia_renewables=0.0,
+                brussels_renewables=0.0,
+                renewables_in_energy=True,
+            )
         if green is None or not taxes.renewables_in_energy:
             return taxes
         return replace(
@@ -256,6 +256,8 @@ async def _cohort_legs(
     current_snapshot: SupplierSnapshot,
     month_snapshot: SupplierSnapshot | None = None,
     year_month: date | None = None,
+    *,
+    day_cached_only: bool = False,
 ) -> _CohortLegs:
     """Resolve the legs a contract actually bills at.
 
@@ -289,6 +291,11 @@ async def _cohort_legs(
     that keep none (TotalEnergies, Ecofix, Dots Energy). Asking the supplier's
     alone left those cohorts billed on each month's card. The month's own
     card fills in otherwise.
+
+    ``day_cached_only`` reads the card of the day the entry signed only where
+    the cache holds it (``signing_day_card``), the month's card standing in
+    meanwhile: the first tick runs inside config-entry setup, which must not
+    wait on a supplier reading several PDFs to find it.
 
     Both legs are ``None`` for a ``contract`` that isn't the entry's own (the
     OptionsFlow compare path walks an alternative contract with no signing
@@ -372,9 +379,22 @@ async def _cohort_legs(
     if start < this_month and _month_card_retrievable(
         extractor, start, now.date(), entry
     ):
-        snap_start = await month_card(
-            hass, session, extractor, contract, region, start, entry
+        # The card of the day signed, where the entry names it and the month
+        # had more than one; the month's own otherwise.
+        snap_start = await signing_day_card(
+            hass,
+            session,
+            extractor,
+            contract,
+            region,
+            start,
+            entry,
+            cached_only=day_cached_only,
         )
+        if snap_start is None:
+            snap_start = await month_card(
+                hass, session, extractor, contract, region, start, entry
+            )
         # None when no archive holds the signing month's card.
         if snap_start is not None:
             archived_snap = snap_start
@@ -575,10 +595,16 @@ async def _cohort_legs(
     )
     # The green energy cost goes beside the leg only where every rate it bills
     # leaves the cost out: read off the signing card, or typed. A rate left
-    # blank with no signing card is filled from the card it was laid onto,
-    # whose energy row from November 2026 carries the cost already.
+    # blank with no signing card is filled from the current card, whose energy
+    # row from November 2026 carries the cost already, so a month whose own
+    # card prints it beside bills none there either.
     beside = archived is not None or (
         manual is not None and _typed_every_billed_rate(entry, manual)
+    )
+    green_in_rate = (
+        manual is not None
+        and not beside
+        and current_snapshot.taxes.renewables_in_energy
     )
     green_cost, green_unread = (
         (None, None)
@@ -608,6 +634,7 @@ async def _cohort_legs(
         vat_rate=vat_rate,
         green_cost=green_cost,
         green_unread=green_unread,
+        green_in_rate=green_in_rate,
     )
 
 
@@ -672,7 +699,7 @@ async def signing_month_snapshot(
         return _signed_in(current_snapshot, start)
     if not _month_card_retrievable(extractor, start, now.date(), entry):
         return _signed_in(current_snapshot, start)
-    resolved = await month_card(
+    resolved = await signing_day_card(
         hass,
         session,
         extractor,
@@ -682,10 +709,23 @@ async def signing_month_snapshot(
         entry,
         cached_only=cached_only,
     )
-    if (
-        cached_only
-        and resolved is None
-        and not month_card_cached(hass, extractor.id, contract, region, start)
+    if resolved is None:
+        resolved = await month_card(
+            hass,
+            session,
+            extractor,
+            contract,
+            region,
+            start,
+            entry,
+            cached_only=cached_only,
+        )
+    if cached_only and (
+        (
+            resolved is None
+            and not month_card_cached(hass, extractor.id, contract, region, start)
+        )
+        or not signing_card_cached(hass, extractor, contract, region, start, entry)
     ):
         # The setup path forbids a fetch, so this is today's card standing in
         # for a month it is not the card of. That is the documented proxy and
@@ -703,7 +743,9 @@ async def signing_month_snapshot(
         # this month", which every warm tick answers off the current card
         # too. A supplier with no archive, a contract with no cohort month and
         # a signing month inside the running one all return above, so they
-        # keep reading the credit off the card they already had.
+        # keep reading the credit off the card they already had. Nor is a
+        # signing day not read yet answered by its month's card, which may be
+        # another version (``signing_card``).
         return without_welcome_credit(current_snapshot)
     return _signed_in(current_snapshot if resolved is None else resolved, start)
 
@@ -756,7 +798,10 @@ async def _effective_snapshot_for_month(
     delivery-month lookup (see :func:`_snapshot_for_month`). The cohort leg
     below is NOT gated by ``cached_only``: the signing month is what the live
     price table is already built from on the same tick, so its row is in the
-    cache by the time this runs.
+    cache by the time this runs. The card of the day the entry signed may not
+    be: the first tick takes it off the cache alone, and a walk run on that
+    tick would read it here. Setup's first tick defers its meter reads and
+    runs no walk, so in practice it is read in the background first.
 
     A month after the running one, read ahead for the year-end cost
     (:mod:`year_ahead`), has no card anywhere yet and bills on the card as it

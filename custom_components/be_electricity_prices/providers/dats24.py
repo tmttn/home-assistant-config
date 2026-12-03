@@ -78,9 +78,11 @@ from ..const import (
     FLUVIUS_AREA_LABELS_UPPER,
     REGION_FLANDERS,
     REGION_WALLONIA,
+    WELCOME_CREDIT_ANNIVERSARY,
 )
 from ._parse import SIGN_CHARS, excise_tier_bands, numeric_row, parse_sign, to_float
 from ._pdf import (
+    NUM_NO_THOUSANDS,
     fetch_pdf_text_layout,
     is_missing_card_error,
 )
@@ -229,6 +231,8 @@ async def fetch_for_month(
 
 def parse_snapshot(text: str, source_url: str, region: str) -> SupplierSnapshot:
     """Pure parser exposed for unit tests."""
+    valid_until = parse_valid_until(text)
+    welcome = _extract_welcome_credit(text)
     return SupplierSnapshot(
         supplier="dats24",
         contract=_CONTRACT_ID,
@@ -237,8 +241,21 @@ def parse_snapshot(text: str, source_url: str, region: str) -> SupplierSnapshot:
         taxes=_extract_taxes(text, region),
         source_url=source_url,
         publication_label=_extract_publication(text),
-        valid_until=parse_valid_until(text),
+        valid_until=valid_until,
         injection=_extract_injection(text, region),
+        welcome_credit_eur=welcome,
+        welcome_credit_kind=WELCOME_CREDIT_ANNIVERSARY,
+        # The korting is the offer of the month the card is valid for ("GELDIG
+        # VAN 1 JULI 2026 T.E.M 31 JULI 2026"), and it "geldt niet op aankopen
+        # gedaan vóór het begin van deze actie", so a card standing in for
+        # another signing month grants it to nobody (``cohort._signed_in``):
+        # the last card for a month after it, or for one whose card did not
+        # answer. Luminus's campaign is held to its card's month the same way.
+        welcome_credit_signing_month=(
+            valid_until.replace(day=1)
+            if welcome is not None and valid_until is not None
+            else None
+        ),
     )
 
 
@@ -600,6 +617,93 @@ def _extract_injection(text: str, region: str) -> InjectionRates | None:
         spp_indexed=factor is not None,
         formula=formula.group(0) if formula else "",
     )
+
+
+# ---- welcome credit ----------------------------------------------------------
+
+
+# Section "4. KORTING" of the cards of August 2024 to June 2025 and of
+# September 2025 to July 2026. It states the amount one of two ways:
+#
+#   "Je krijgt éénmalig € 50 korting als je als nieuwe klant elektriciteit
+#   afneemt" (August 2024, "als een nieuw contract" from September 2024)
+#   "Bij het afsluiten van een nieuwe afname elektriciteitscontract als
+#   nieuwe of bestaande klant (met uitsluiting van contract hernieuwingen)
+#   ontvang je een eenmalige korting van € 50" (from September 2025)
+#
+# and when it is paid one way: "Om van deze korting te genieten, moet je één
+# jaar onafgebroken klant blijven (verbruik hebben, from March 2025) ... De
+# korting wordt verrekend op de eerste afrekeningsfactuur na dat jaar". The
+# layout and the plain text break those lines in different places, so the
+# section is read with every blank run made one space.
+#
+# Read off the first heading alone, within _KORTING_SPAN characters of it, in
+# three searches of fixed words, each held to _KORTING_GAP characters after
+# the one before with no euro sign between, which keeps the amount the first
+# one after the heading. One pattern did all of it before: tried from every
+# heading it took 3,3 s over 100.000 crafted characters, and from the first
+# alone still 28 s over 1.615, retrying every year for each split of a blank
+# run and each length of the amount, on the event loop.
+_KORTING_HEADING_RE = re.compile(r"\bKORTING\s")
+_KORTING_SPAN = 2000
+_KORTING_GAP = 400
+_KORTING_AMOUNT_RE = re.compile(
+    r"[eé]{2}nmalige? (?:korting van )?€ ?" + NUM_NO_THOUSANDS
+)
+_KORTING_YEAR_RE = re.compile(r"[eé]{2}n jaar onafgebroken")
+_KORTING_PAID_RE = re.compile(r"\bna dat jaar\b")
+
+
+def _korting_step(
+    pattern: re.Pattern[str], section: str, start: int
+) -> re.Match[str] | None:
+    """``pattern``'s first match in ``section`` from ``start``, or None where
+    it starts more than _KORTING_GAP characters after ``start`` or past a
+    euro sign."""
+    found = pattern.search(section, start)
+    if (
+        found is None
+        or found.start() - start > _KORTING_GAP
+        or "€" in section[start : found.start()]
+    ):
+        return None
+    return found
+
+
+def _extract_welcome_credit(text: str) -> float | None:
+    """The one-off discount in EUR, paid on the settlement after a year of
+    uninterrupted supply, or ``None`` on a card that prints none: those of
+    April 2023 to July 2024 and of July and August 2025.
+
+    Optional, unlike the charges above: a card without the section grants
+    nothing, and a section that no longer says when it is paid is not read as
+    this lump.
+
+    The card attaches conditions nothing here can check, and all are assumed
+    to hold, as the other legs of the bill assume the ordinary case: a new
+    customer on the August 2024 card and a new contract on the later ones,
+    renewals excluded from September 2025, every invoice paid on time on the
+    cards up to February 2025, and DATS 24 may end the action early. It does
+    not apply on the social tariff, which the social tariff supplier prices,
+    never this card.
+
+    The households moved to EnergyVision on 1 September 2026 on the same
+    contract, so a lump whose anniversary falls after that is EnergyVision's
+    to pay; it is credited as the card states it.
+    """
+    heading = _KORTING_HEADING_RE.search(text)
+    if heading is None:
+        return None
+    section = " ".join(text[heading.end() : heading.end() + _KORTING_SPAN].split())
+    amount = _korting_step(_KORTING_AMOUNT_RE, section, 0)
+    if amount is None:
+        return None
+    year = _korting_step(_KORTING_YEAR_RE, section, amount.end())
+    if year is None:
+        return None
+    if _korting_step(_KORTING_PAID_RE, section, year.end()) is None:
+        return None
+    return to_float(amount.group(1))
 
 
 # ---- publication label -------------------------------------------------------

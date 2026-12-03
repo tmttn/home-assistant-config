@@ -88,10 +88,9 @@ from .pricing import DsoTariffMode, MeterType
 from .providers import get as get_extractor
 from .providers._rates import InjectionRates
 from .providers.base import SupplierSnapshot
-from .signing_month import _tariff_card_month
+from .signing_card import signing_card_not_read
 from .snapshot_months import (
     _snapshot_for_month,
-    month_card,
     month_card_failed,
     nearer_card_not_read,
 )
@@ -788,32 +787,28 @@ async def _months_not_read(
     area while a nearer card of its year could not be (``_with_nearest_area``),
     for one contract, as ``_stand_in_spans`` lists them.
 
-    All of them when the contract's signing month is one: its card is what
-    every month's energy is re-priced from (``_cohort_legs``) and the welcome
-    credit read off. The running month is never one, since the current card
-    is that month's card. And a month whose signed leg takes its green energy
-    cost off a card that could not be read (``_CohortLegs.green_unread``).
+    All of them when the contract's signing month is one
+    (``signing_card_not_read``): its card is what every month's energy is
+    re-priced from (``_cohort_legs``) and the welcome credit read off. The
+    running month is never one, since the current card is that month's card.
+    And a month whose signed leg takes its green energy cost off a card that
+    could not be read (``_CohortLegs.green_unread``).
     """
     extractor = get_extractor(entry.data[CONF_SUPPLIER])
     contract = entry.data[CONF_CONTRACT]
     region = entry.data.get(CONF_REGION, "")
     this_month = dt_util.now().date().replace(day=1)
 
-    signing = _tariff_card_month(entry)
-    if signing is not None and signing < this_month:
-        # Read as _cohort_legs reads it, for its energy and credit: a network
-        # area it lacks bills nothing, and looking for it fetched its year.
-        await month_card(hass, session, extractor, contract, region, signing, entry)
-        if month_card_failed(hass, extractor.id, contract, region, signing):
-            return [
-                (
-                    first,
-                    last,
-                    f"the {extractor.id} card of {signing:%Y-%m}, the month the"
-                    " contract was signed, could not be read",
-                    True,
-                )
-            ]
+    if signing := await signing_card_not_read(hass, session, extractor, entry, last):
+        return [
+            (
+                first,
+                last,
+                f"the {extractor.id} card of {signing:%Y-%m}, the month the"
+                " contract was signed, could not be read",
+                True,
+            )
+        ]
     dso = str(entry.data.get(CONF_DSO, ""))
     spans: list[tuple[date, date, str, bool]] = []
     month = first.replace(day=1)
@@ -861,26 +856,39 @@ async def _months_not_read(
                 )
             )
         month = following
-    # A custom entry taking its network off its region's sheet, and a withdrawn
-    # product past its last card's year, the running month included: a month
-    # of this year none of it was read for is priced on the figures typed or
-    # the card's own table, which a read that failed just now replaces once it
-    # works, so it is left out for a later run, as a card that failed is.
+    # Left out for a later run, as a card that failed is.
+    for month in await network_months_not_read(session, entry, first, last):
+        following = (month + timedelta(days=31)).replace(day=1)
+        spans.append(
+            (
+                max(first, month),
+                min(last, following - timedelta(days=1)),
+                f"the network sheet of {month.year} could not be read",
+                True,
+            )
+        )
+    return spans
+
+
+async def network_months_not_read(
+    session: aiohttp.ClientSession, entry: ConfigEntry, first: date, last: date
+) -> list[date]:
+    """The months of ``[first, last]`` whose network sheet could not be read
+    (``network_sheet_unread``), each year's asked first.
+
+    A custom entry taking its network off its region's sheet, and a withdrawn
+    product past its last card's year, the running month included: a month
+    of this year none of it was read for is priced on the figures typed or
+    the card's own table, which a read that failed just now replaces once it
+    works."""
+    months: list[date] = []
     month = first.replace(day=1)
     while month <= last:
-        following = (month + timedelta(days=31)).replace(day=1)
         await ensure_custom_network(session, entry.data, month.year)
         if network_sheet_unread(entry.data, month):
-            spans.append(
-                (
-                    max(first, month),
-                    min(last, following - timedelta(days=1)),
-                    f"the network sheet of {month.year} could not be read",
-                    True,
-                )
-            )
-        month = following
-    return spans
+            months.append(month)
+        month = (month + timedelta(days=31)).replace(day=1)
+    return months
 
 
 _COST_SENSOR_KEY = "current_year_cost"

@@ -69,7 +69,16 @@ from .const import (
     DEFAULT_CONVERSION_MODE,
     SUPPLIER_CUSTOM,
 )
-from .contract_periods import belgian_today, card_key_due, parse_date, signing_keys
+from .contract_periods import (
+    belgian_today,
+    card_key_due,
+    last_month_sold,
+    parse_date,
+    published_months,
+    signing_keys,
+    signing_keys_due,
+    switch_day,
+)
 from .coordinator_data import Conversion
 from .gas_meter import MeterKind
 from .month_cards import ArchiveUnavailable, MonthCardCache
@@ -243,13 +252,9 @@ class _InputsMixin:
         while f"{year}-{month:02d}" < current:
             months.append(f"{year}-{month:02d}")
             year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+        months = published_months(months, self.extractor, self.contract)
         due = belgian_today()
-        months += [
-            key
-            for key in signing_keys(self._data, self.extractor)
-            if card_key_due(key, due) and key not in months
-        ]
-        return months
+        return months + signing_keys_due(self._data, self.extractor, due, months)
 
     async def async_fill_month_cards(self, months: list[str]) -> None:
         if self.extractor.id == SUPPLIER_CUSTOM:
@@ -278,6 +283,12 @@ class _InputsMixin:
         if self.extractor.id == SUPPLIER_CUSTOM:
             # The typed card is every month's own.
             return self._snapshot
+        last = last_month_sold(self.extractor, self.contract)
+        if last is not None and month[:7] > last:
+            # No card was published after a withdrawn contract's last one,
+            # which bills the months after it, as for an earlier contract.
+            # A signing day's key ("2026-09-15") is held by its month.
+            month = last
         row = self._months.get(self.extractor.id, self.contract, self.region, month)
         return None if row is None else row.snapshot
 
@@ -364,7 +375,12 @@ class _InputsMixin:
         if period is None:
             return []
         due = belgian_today()
-        return [m for m in months_between(*period) if card_key_due(m, due)][-BILL_MONTHS:]
+        # The months before a switch recorded were billed on an earlier
+        # contract, which the check does not price.
+        switched = switch_day(self._data)
+        first = "" if switched is None else month_key(switched)
+        months = [m for m in months_between(*period) if card_key_due(m, due) and m >= first]
+        return published_months(months, self.extractor, self.contract)[-BILL_MONTHS:]
 
     def _bill_rates(self, month: str) -> MonthRates | str:
         """What ``month`` is billed on here, for the bill check: its own
@@ -394,4 +410,6 @@ class _InputsMixin:
         """The bill to check held against the rates priced here, or None
         without one."""
         attributes = self._bill_attributes()
-        return None if attributes is None else check_bill(attributes, self._bill_rates)
+        if attributes is None:
+            return None
+        return check_bill(attributes, self._bill_rates, switch_day(self._data))

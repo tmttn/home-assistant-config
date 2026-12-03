@@ -140,11 +140,29 @@ def signing_keys(data: Mapping[str, Any], extractor: SupplierExtractor) -> list[
     return [month]
 
 
+def signing_keys_due(
+    data: Mapping[str, Any], extractor: SupplierExtractor, due: date, asked: list[str]
+) -> list[str]:
+    """The keys of the card the contract was signed on (:func:`signing_keys`)
+    due on ``due`` (:func:`card_key_due`) and not among ``asked``: a read of
+    one that failed is asked again with the months."""
+    return [
+        key for key in signing_keys(data, extractor) if card_key_due(key, due) and key not in asked
+    ]
+
+
 def last_month_sold(extractor: SupplierExtractor, contract: str) -> str | None:
     """The month of a withdrawn contract's last card, that of the last day
     the supplier sold it, or None for a contract still sold."""
     withdrawn = next((c.withdrawn for c in extractor.contracts if c.id == contract), None)
     return None if withdrawn is None else month_key(withdrawn - timedelta(days=1))
+
+
+def published_months(months: list[str], extractor: SupplierExtractor, contract: str) -> list[str]:
+    """``months`` without those after a withdrawn contract's last card, for
+    which no card was published: its last one bills them."""
+    last = last_month_sold(extractor, contract)
+    return months if last is None else [month for month in months if month <= last]
 
 
 # Cards are Belgian, whatever zone Home Assistant keeps: a supplier dates its
@@ -547,15 +565,22 @@ class PeriodBilling:
             # as each month's own card.
             typed = build_custom_snapshot(period) if custom else None
 
+            last = last_month_sold(extractor, contract)
+
             def month_card(
                 month: str,
                 _e: str = extractor.id,
                 _c: str = contract,
                 _r: str = region,
                 _typed: SupplierSnapshot | None = typed,
+                _last: str | None = last,
             ) -> SupplierSnapshot | None:
                 if _typed is not None:
                     return _typed
+                if _last is not None and month[:7] > _last:
+                    # No card was published after a withdrawn contract's
+                    # last one, which is the card of every month after it.
+                    month = _last
                 row = self._months.get(_e, _c, _r, month)
                 return None if row is None else row.snapshot
 
@@ -565,12 +590,13 @@ class PeriodBilling:
             # A closed last month without its own card is billed on today's,
             # and named with the other months billed that way.
             end_on_current = end_card is None and month_key(end) < current
-            last = last_month_sold(extractor, contract)
             if end_card is None and last is not None:
                 # A contract no longer sold has no card of today's: its last
-                # one stands in, as it does for an entry on it.
+                # one is the card of the months after it, as it is for an
+                # entry on it, and stands in for an earlier month whose own
+                # card is not held, which is named so.
                 end_card = month_card(last)
-                end_on_current = True
+                end_on_current = end_on_current and month_key(end) < last
             elif end_card is None:
                 end_card = await self._current_card(
                     session, extractor, contract, region, today, use_archive
@@ -643,7 +669,9 @@ class PeriodBilling:
                 fallback = None
                 if not custom and not end_on_current:
                     if last is not None:
-                        fallback = None if last == month_key(end) else month_card(last)
+                        # From its last month on, the last card is the one
+                        # that failed.
+                        fallback = None if month_key(end) >= last else month_card(last)
                     elif month_key(end) < current:
                         fallback = await self._current_card(
                             session, extractor, contract, region, today, use_archive

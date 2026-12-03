@@ -60,6 +60,7 @@ from typing import Any, Final
 
 from .bill import IndexValue
 from .const import CONF_BILL_ENTITY, CONF_SUPPLIER, SUPPLIER_ENECO
+from .providers._parse import finite_number
 from .providers._resolve import effective_excise, tier_for, vat_factor
 from .providers.base import SupplierSnapshot
 from .running_costs import months_between
@@ -231,12 +232,6 @@ def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    return float(value) if math.isfinite(value) else None
-
-
 def _day(value: Any) -> date | None:
     try:
         return date.fromisoformat(_text(value))
@@ -253,11 +248,11 @@ def bill_period(attributes: Mapping[str, Any]) -> tuple[date, date] | None:
     return start, end
 
 
-def _check_line(raw: Any, rates_for: RatesFor) -> LineCheck:
+def _check_line(raw: Any, rates_for: RatesFor, since: date | None) -> LineCheck:
     line: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
     unit = line.get("unit")
     unit = unit if isinstance(unit, str) else None
-    billed = _number(line.get("unit_price"))
+    billed = finite_number(line.get("unit_price"))
     start, end = _day(line.get("start")), _day(line.get("end"))
 
     def result(status: str, priced: float | None = None, reason: str | None = None) -> LineCheck:
@@ -283,6 +278,8 @@ def _check_line(raw: Any, rates_for: RatesFor) -> LineCheck:
         return result(NOT_COMPARED, reason="a flat amount")
     if start is None or end is None or end < start:
         return result(NOT_COMPARED, reason="no period")
+    if since is not None and start < since:
+        return result(NOT_COMPARED, reason="billed under an earlier contract")
     rates: list[tuple[str, Rate]] = []
     for month in months_between(start, end):
         held = rates_for(month)
@@ -298,10 +295,14 @@ def _check_line(raw: Any, rates_for: RatesFor) -> LineCheck:
     return result(status, priced=round(first.value, 7))
 
 
-def check_bill(attributes: Mapping[str, Any], rates_for: RatesFor) -> BillCheck | None:
+def check_bill(
+    attributes: Mapping[str, Any], rates_for: RatesFor, since: date | None = None
+) -> BillCheck | None:
     """Every line of a bill as the Eneco integration's last bill sensor
     shows it (``attributes``), held against ``rates_for``; None for a
-    sensor showing no bill. Each month is asked for once."""
+    sensor showing no bill. Each month is asked for once. A line starting
+    before ``since``, the day the contract priced here took over at a
+    switch, was billed under an earlier contract and is not compared."""
     lines = attributes.get("lines")
     if not isinstance(lines, list) or not lines:
         return None
@@ -318,5 +319,5 @@ def check_bill(attributes: Mapping[str, Any], rates_for: RatesFor) -> BillCheck 
         issued=None if issued is None else issued.isoformat(),
         period_start=None if period is None else period[0].isoformat(),
         period_end=None if period is None else period[1].isoformat(),
-        lines=tuple(_check_line(line, cached) for line in lines),
+        lines=tuple(_check_line(line, cached, since) for line in lines),
     )

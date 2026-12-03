@@ -157,6 +157,16 @@ def is_missing_card_error(message: str) -> bool:
     return _WEB_PAGE_INSTEAD_OF_CARD.match(message) is not None
 
 
+def is_not_filed_error(message: str) -> bool:
+    """Whether an ExtractorError message says nothing is filed at the
+    address: a 404 or a 410. A walk over a supplier's uploads or versions
+    moves past such a name alone. A web page served in the card's place, a
+    card that does not read or one that does not parse may be a passing
+    fault, and a walk that moved past it would keep the card before it for
+    good."""
+    return message.startswith("HTTP ") and is_missing_card_error(message)
+
+
 # How much of an address, or of an error, a message shows. A link read off a
 # page can be as long as the page, and aiohttp's error for a malformed answer
 # quotes the whole chunk the server sent; a message reaches last_error, the
@@ -191,10 +201,22 @@ def error_text(err: BaseException) -> str:
     Naming the class is the smallest thing that stays informative: the
     caller's own prefix already says what was being attempted.
 
-    Cut like an address (:func:`shown_text`): aiohttp's error for a malformed
-    status or header line carries the chunk the server sent, as long as the
-    server makes it.
+    A ClientResponseError, TooManyRedirects among them, gives its class and
+    status alone: on an answer it could not parse, aiohttp quotes the
+    offending status line, header or chunk, which is the server's to choose.
+    A status of 0 is aiohttp's default, TooManyRedirects', and is left out.
+    A ServerDisconnectedError quotes a head cut short, reason phrase and
+    headers, and a ClientPayloadError the chunk of a body it could not
+    parse, so each is named alone. Anything else is cut like an address
+    (:func:`shown_text`).
     """
+    if isinstance(err, aiohttp.ClientResponseError) and err.status:
+        return f"{type(err).__name__} {err.status}"
+    if isinstance(
+        err,
+        aiohttp.ClientResponseError | aiohttp.ServerDisconnectedError | aiohttp.ClientPayloadError,
+    ):
+        return type(err).__name__
     return shown_text(str(err) or type(err).__name__)
 
 
@@ -214,7 +236,10 @@ async def guarded[T](label: str, call: Awaitable[T]) -> T:
         raise
     except Exception as err:
         name = type(err).__name__
-        message = f"{label}: {name}: {error_text(err)}" if str(err) else f"{label}: {name}"
+        # error_text names an error without a message, and some aiohttp
+        # errors, by their class already.
+        detail = error_text(err)
+        message = f"{label}: {detail}" if detail.startswith(name) else f"{label}: {name}: {detail}"
         _LOGGER.warning("%s", message)
         _LOGGER.debug("%s: traceback", label, exc_info=True)
         raise ExtractorError(message) from err

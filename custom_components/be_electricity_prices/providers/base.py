@@ -481,6 +481,17 @@ class SupplierSnapshot:
     # wait ("apres douze mois ininterrompus d'injection"), and outside its
     # ceiling, which the card states for the ristourne alone.
     welcome_credit_injection_eur_per_kwh: float | None = None
+    # How many contract years a pro-rata bonus above is credited over: one,
+    # unless the card grants it for the whole contract. Mega's residential
+    # Online Fixed cards say so from October 2026 and its Zen Fixed cards from
+    # November, "Le bonus est accorde, pendant toute la duree contractuelle,
+    # des la premiere facture d'acompte", where Zen Fixed's October card said
+    # "durant la premiere annee du contrat",
+    # and the term is the one the card opens on, "a duree determinee de 3
+    # ans". None for "a duree indeterminee", a contract with no end, which is
+    # how most Walloon cards open. Inert on the anniversary kind, which pays
+    # the bonus with its lump.
+    welcome_credit_injection_years: int | None = 1
     # The month a contract has to be SIGNED in to earn the credit, where the
     # card names one: Bolt's Plenty offer is for "un nouveau contrat Plenty
     # Fixe ... au cours du mois d'octobre 2026" and no other. None where the
@@ -581,6 +592,12 @@ class SupplierExtractor:
     # repository's card archive and falls back to the current snapshot as
     # a proxy.
     fetch_for_month: ArchivedSnapshotFetcher | None = None
+    # The card in force on one day, for a supplier that issued more than one
+    # card within a month: the signing card of a household that names the day
+    # it signed (``signing_card.py``). None for a month with one card, which
+    # the month's own card then answers, and a transient failure raises. None
+    # here where no month of the supplier has more than one card.
+    fetch_on_day: ArchivedSnapshotFetcher | None = None
     # Whether ``fetch_for_month`` settles a month-indexed month on the card
     # that follows it, and flags it provisional until that card is out
     # (Aspiravi, Belvus, Cociter, Eneco, EBEM, Elegant, Trevion, Mega and

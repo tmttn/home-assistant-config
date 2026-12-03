@@ -344,7 +344,9 @@ class BePricesCoordinator(
         # "entsoe+energy-charts" when it filled a day ENTSO-E left out.
         # Surfaced on current_price so a user can tell a fallback price from
         # a source-of-record one rather than having to trust it blindly.
-        self._spot_source: str = "entsoe"
+        # Empty until a curve is fetched: an entry that fetches none has no
+        # source to name.
+        self._spot_source = ""
         self._spot_cache_day: date | None = None
         self._spot_cache_includes_tomorrow = False
         # UTC-hour -> EUR/kWh spot prices for past hours, used to
@@ -373,6 +375,9 @@ class BePricesCoordinator(
         # cannot do without, because that tick is what the config flow's final
         # step is waiting on.
         self._year_spots_deferred = True
+        # And for the card of the day the entry signed, where it names one.
+        # See _schedule_signing_day.
+        self._signing_day_deferred = True
         # Same deal for the archived tariff cards the year-to-date walk bills
         # each past month with. See _fill_month_cards. Only where the costs can
         # run inside setup: a setup that defers its meter reads publishes the

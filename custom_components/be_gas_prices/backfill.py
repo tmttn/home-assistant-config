@@ -50,8 +50,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from . import network_sheet
 from .bill import month_key
-from .const import DOMAIN
+from .const import CONF_DSO, DOMAIN
+from .contract_periods import published_months
 from .coordinator import GasCoordinator
 from .pricing import PriceBreakdown
 
@@ -215,7 +217,19 @@ async def backfill_prices(
         {m for m in (month_key(dt_util.as_local(h).date()) for h in hours) if m < window}
     )
     if early:
-        await coordinator.async_fill_month_cards(early)
+        await coordinator.async_fill_month_cards(
+            published_months(early, coordinator.extractor, coordinator.contract)
+        )
+        # The tick reads this year's network sheet only, and a card taking
+        # its network off one prices its kWh on it.
+        if coordinator._snapshot is not None:
+            for year in sorted({int(month[:4]) for month in early}):
+                await network_sheet.ensure_network_sheet(
+                    coordinator._session,
+                    coordinator._snapshot,
+                    str(coordinator._data[CONF_DSO]),
+                    year,
+                )
     rows: dict[str, list[Any]] = {key: [] for key in present}
     prices: dict[str, tuple[PriceBreakdown, float | None] | None] = {}
     for n, hour in enumerate(hours, 1):

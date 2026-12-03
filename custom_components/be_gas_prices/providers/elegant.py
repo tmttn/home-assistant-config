@@ -91,6 +91,7 @@ from ._network import (
     T2_FIXED,
     T2_PROP,
     excise_bands,
+    printed_contribution,
     read_dsos,
     require_region,
 )
@@ -111,7 +112,7 @@ from ._pdf import (
     printed_vat_rate,
 )
 from ._rates import Contract, FixedRates, IndexedRates, TariffKind
-from ._validity import end_of_month, month_card
+from ._validity import day_card, end_of_month, month_card
 from .base import (
     CardNotListedError,
     DsoOverlay,
@@ -287,7 +288,11 @@ async def fetch_for_month(
     is a card that names another month. A transient failure raises so the
     month cache retries it.
     """
-    return await fetch_on_day(session, contract_id, region, year_month.replace(day=1))
+    contract = _CONTRACTS_BY_ID.get(contract_id)
+    if contract is None or region != REGION_FLANDERS:
+        return None
+    first = year_month.replace(day=1)
+    return await month_card(_read_on(session, contract, region, first), first)
 
 
 async def fetch_on_day(
@@ -297,11 +302,11 @@ async def fetch_on_day(
     day: date,
 ) -> SupplierSnapshot | None:
     """The card in force on ``day``, or None, as :func:`fetch_for_month`
-    gives the first day's."""
+    gives the first day's, but a failure that may pass raises (``day_card``)."""
     contract = _CONTRACTS_BY_ID.get(contract_id)
     if contract is None or region != REGION_FLANDERS:
         return None
-    return await month_card(_read_on(session, contract, region, day), day.replace(day=1))
+    return await day_card(_read_on(session, contract, region, day), day.replace(day=1))
 
 
 async def _read_on(
@@ -385,7 +390,7 @@ def parse_snapshot(
         dsos=_dsos(text),
         taxes=TaxOverlay(
             excise_bands=_excise(text),
-            energy_contribution=_energy_contribution(text),
+            energy_contribution=_energy_contribution(text, card_month),
             card_vat_rate=printed_vat_rate(text, _VAT_RE),
         ),
         source_url=source_url,
@@ -568,12 +573,13 @@ def _excise(text: str) -> tuple[tuple[float | None, float], ...]:
 _CONTRIBUTION_RE = re.compile(r"Energiebijdrage\s+(\d+,\d+)\s*c€/kWh")
 
 
-def _energy_contribution(text: str) -> float:
+def _energy_contribution(text: str, card_month: date) -> float:
     """Printed 0,00000 since August 2026, when the law zeroed it, and
-    0,10577 before. A card that drops the row follows the law, so a missing
-    row is zero."""
+    0,10577 before; only a card from before has to print it."""
     match = _CONTRIBUTION_RE.search(text)
-    return 0.0 if match is None else to_float(match.group(1)) / 100.0
+    return printed_contribution(
+        None if match is None else match.group(1), card_month, supplier="Elegant"
+    )
 
 
 EXTRACTOR = SupplierExtractor(

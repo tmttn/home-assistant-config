@@ -43,9 +43,10 @@ reads, with pypdf:
     "**€c7,67/kWh"; the Belvus layout puts the figure on the line above its
     "**".
   - the formula "(TTF_RLP x 1) + €15/MWh", excluding VAT, the index in EUR/MWh.
-    Evident Energie's December 2026 card states its term in c EUR/kWh,
-    "(TTF_RLP x 1) + €c1,3/kWh". The card states no VAT rate, so it is
-    grossed up at the residential rate.
+    The six brands' cards state the term in c EUR/kWh from December 2026,
+    "(TTF_RLP x 1) + €c1,3/kWh" on Evident Energie's; Belvus's still in
+    EUR/MWh. The card states no VAT rate, so it is grossed up at the
+    residential rate.
   - the excise bands and the energy contribution, VAT inclusive.
   - databeheer and transport, printed once for every Fluvius area: a lone
     "18,92 0,165" line out of a merged cell on the template, "€ 18,92/jaar"
@@ -93,7 +94,7 @@ from ..const import (
 )
 from ._network import T1_FIXED, T1_PROP, T2_FIXED, T2_PROP, dso_overlay, excise_bands
 from ._parse import fold_accents, in_tag, month_date, split_row, to_float
-from ._pdf import NL_MONTHS
+from ._pdf import MONTH_NAMES, NL_MONTHS
 from ._rates import IndexedRates
 from ._validity import end_of_month
 from .base import DsoOverlay, ExtractorError, SupplierSnapshot, TaxOverlay
@@ -119,7 +120,11 @@ def card_month(text: str, label: str) -> tuple[date, str]:
     match = _CARD_MONTH_RE.search(text)
     if match is None:
         raise ExtractorError(f"{label}: card month not found")
-    month = NL_MONTHS.index(match.group(2).lower()) + 1
+    # Unicode case folding also matches "ſ" for "s", which no month name
+    # then reads: a card month not found.
+    month = MONTH_NAMES.get(match.group(2).lower())
+    if month is None:
+        raise ExtractorError(f"{label}: card month not found")
     return date(int(match.group(3)), month, 1), product_key(match.group(1))
 
 
@@ -133,8 +138,8 @@ _FEE_END_RE = re.compile("[€\n]")
 _LAST_KNOWN_PRICE_RE = re.compile(
     r"\*\*\s*€c\s*(\d+,\d+)\s*/kWh|^(\d+,\d+)[ \t]*\n\*\*[ \t]*$", re.MULTILINE
 )
-# "(TTF_RLP x 1) + €13/MWh", or "(TTF_RLP x 1) + €c1,3/kWh" on Evident
-# Energie's card from December 2026.
+# "(TTF_RLP x 1) + €13/MWh", or "(TTF_RLP x 1) + €c1,3/kWh" on the six
+# brands' cards from December 2026.
 _FORMULA_RE = re.compile(
     r"\(\s*TTF_RLP\s*[x×]\s*(\d+(?:,\d+)?)\s*\)\s*\+\s*€\s*"
     r"(?:(\d+(?:,\d+)?)\s*/MWh|c\s*(\d+(?:,\d+)?)\s*/kWh)"

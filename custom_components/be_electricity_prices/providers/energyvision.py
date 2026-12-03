@@ -32,8 +32,9 @@ month (``EV-0726-...`` = July 2026) and Drupal adds a dedup suffix to a
 card uploaded again (the fixed card ships as ``EV-0726-GS3JV-nl_0.pdf``),
 so the plain name can be a draft. Since 30 October 2026 the tariefkaart
 listing links no card: its script
-(``/sites/default/files/ftp/tariefkaarten.min.js``) builds the names for
-the month and shows the newest upload that answers, else last month's
+(``/sites/default/files/ftp/tariefkaarten-new.min.js`` since 25 November
+2026, ``tariefkaarten.min.js`` before) builds the names for the month and
+shows the newest upload that answers, else last month's
 card, and the fetch finds the current card the same way. From 2 November
 2026 it asks the month's upload folder and the month before's ahead of
 ``inline-files`` (``_archive_card_urls``).
@@ -99,8 +100,10 @@ the model.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -559,6 +562,19 @@ async def discover(session: aiohttp.ClientSession) -> set[str]:
 # which were sold off ``inline-files``.
 _UPLOAD_FOLDERS_FROM = date(2026, 11, 1)
 
+# The listing's script names the file it shows for each month before those
+# it builds names for (October 2026). Where that file is not an upload of the
+# month's own name, the uploads of the name it gives are asked after the
+# month's own: GSVI3's January 2026 card answers under no other
+# ("EV-0126-GSVI3-nl%20PDF_2.pdf" there). Its May 2026 one,
+# "EV-0526-GSVI%26GSG-nl.pdf", prints the month's own card and then the gas
+# card, and the version of 8 May it lists beside GS1800V's May card is one
+# for households signing from that day: neither is asked. Nor are its names
+# for 2025, which are not checked to read.
+_LISTED: Mapping[tuple[str, str, date], str] = {
+    ("GSVI3", "nl", date(2026, 1, 1)): "EV-0126-GSVI3-nl PDF",
+}
+
 
 def _archive_card_urls(
     contract: _ContractDef, card: _CardDef, first: date
@@ -573,13 +589,20 @@ def _archive_card_urls(
     both is one uploaded again, and the August 2026 cards in the July folder
     are the drafts. From ``_UPLOAD_FOLDERS_FROM`` EnergyVision's cards are
     asked in the same two folders, then in ``inline-files``; before it, in
-    ``inline-files`` alone.
+    ``inline-files`` alone, then under the name the listing gives
+    (``_LISTED``) where it gives another.
     """
     stamp = f"{first.month:02d}{first.year % 100:02d}"
     name = contract.file_name.format(month=stamp, code=contract.code, token=card.token)
     inline = f"{card.site}/sites/default/files/inline-files/{name}"
     if not card.archive_by_upload_month and first < _UPLOAD_FOLDERS_FROM:
-        return (inline,)
+        listed = _LISTED.get((contract.code, card.token, first))
+        if listed is None:
+            return (inline,)
+        return (
+            inline,
+            f"{card.site}/sites/default/files/inline-files/{quote(listed)}.pdf",
+        )
     previous = date(first.year, first.month, 1) - timedelta(days=1)
     folders = tuple(
         f"{card.site}/sites/default/files/{folder:%Y-%m}/{name}"
@@ -599,9 +622,12 @@ async def _newest_upload(
     """The newest upload of the card filed at ``url`` and its
     Last-Modified, or None where none answers.
 
-    The listing's script takes the newest of the plain name, ``_0`` and
+    The listing's script took the newest of the plain name, ``_0`` and
     ``_1`` that answers and, past ``_1``, each next one for as long as it
-    answers; the same names are asked here in the same order. A failure
+    answers; the same names are asked here in the same order. Its version
+    of 25 November 2026 keeps that rule for group buys and walks a card up
+    from its plain name while each next upload answers, which finds the
+    same newest upload unless one between two others is missing. A failure
     other than a name that is not there raises, so a site that is down is
     not taken for a month without a card.
     """

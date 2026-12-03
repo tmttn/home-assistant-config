@@ -204,7 +204,10 @@ def _file_month(name: str) -> tuple[str, date] | None:
     if gas is None or month is None:
         return None
     tier = name[gas.end() : month.start()].strip()
-    return tier, date(int(month.group(2)), MONTH_NAMES[month.group(1).lower()], 1)
+    # Unicode case folding also matches "ſ" for "s", which no month name
+    # then reads.
+    number = MONTH_NAMES.get(month.group(1).lower())
+    return None if number is None else (tier, date(int(month.group(2)), number, 1))
 
 
 def _assets(rows: list[dict[str, Any]], contract: _ContractDef) -> list[_Asset]:
@@ -408,7 +411,7 @@ def _card_month(text: str, contract: _ContractDef) -> date:
 # The amount the subscription is lowered to is read with it: only a
 # subscription lowered to nothing is one waived.
 _FEE_WAIVER_RE = re.compile(
-    r"eerste\s+(\d+)\s+maanden\s+van\s+het\s+contract\s+ontvang\s+je\s+een\s+"
+    r"eerste\s+(\d{1,2})\s+maanden\s+van\s+het\s+contract\s+ontvang\s+je\s+een\s+"
     r"maandelijkse\s+korting\s+op\s+de\s+abonnementskosten\s*,\s*waardoor\s+deze\s+"
     r"worden\s+verlaagd\s+naar\s+€\s*(\d+,\d+)\s+per\s+maand"
 )

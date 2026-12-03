@@ -69,6 +69,7 @@ from ..const import (
     VAT_RATE_REDUCED,
 )
 from ._energiebe_overlays import _extract_dsos
+from ._energiebe_row import PriceRow, price_row
 from ._links import on_hosts
 from ._parse import (
     SIGN_CHARS,
@@ -223,27 +224,14 @@ _INJECTION_RE = re.compile(
 # the line under their column heads, and its formulas in three columns of
 # running text. pdfplumber's layout reading runs those columns together line
 # by line and breaks the formulas apart, so on that card they are read off
-# the plain reading, where each sentence is whole: ``fetch`` reads it when
-# the row is there. The feed-in value is signed, as _INJECTION_CURRENT_RE's,
-# and the blanks before its sign are taken whole: shared with those after it
-# when no sign is printed, a run of blanks was split between the two in every
-# way before the figure failed.
-_ROW_HEADS = (
-    r"Energieprijs\s+Vaste\s+vergoeding\s+Terugleveringsvergoeding\s+GSC\s+WKK"
-    r"[ \t]*\n\s*"
+# the plain reading, where each sentence is whole, and so is the price row
+# (``_energiebe_row.py``): ``fetch`` reads it when the layout reading shows
+# the row's heading line.
+_ROW_HEADS_RE = re.compile(
+    r"^Energieprijs[ \t]+Vaste[ \t]+vergoeding[ \t]+Terugleveringsvergoeding"
+    r"[ \t]+GSC[ \t]+WKK[ \t]*$",
+    re.MULTILINE,
 )
-_ROW_VALUE = r"\d+(?:[.,]\d+)?"
-_PRICE_ROW_RE = re.compile(
-    _ROW_HEADS + rf"{_NUM}\s+{_NUM}\s++([{SIGN_CHARS}]?)\s*{_NUM}\s+{_NUM}\s+{_NUM}"
-)
-# The row's two levies for the shared tax reader, which takes one pattern
-# per levy: GSC is the fourth value and WKK the fifth. On that row the
-# older _WKK_RE would read the energy price under its heading.
-_ROW_LEVY = (
-    _ROW_HEADS + rf"{_ROW_VALUE}\s+{_ROW_VALUE}\s+(?:[{SIGN_CHARS}]\s*)?{_ROW_VALUE}\s+"
-)
-_ROW_GSC_RE = re.compile(_ROW_LEVY + _NUM)
-_ROW_WKK_RE = re.compile(_ROW_LEVY + rf"{_ROW_VALUE}\s+{_NUM}")
 # That card's feed-in formula, by its own sentence: "injectievergoeding op
 # kwartierbasis volgens de formule: (1,01 x Belpex – 0,98)" on the dynamic
 # card, "terugleververgoeding volgens de formule: (0,60 x Belpex_SPP –
@@ -252,11 +240,15 @@ _ROW_WKK_RE = re.compile(_ROW_LEVY + rf"{_ROW_VALUE}\s+{_NUM}")
 # read up to the next word that could start one: a run of those words with no
 # formula after them was read to the next parenthesis again from each, and a
 # word stopped short leaves its formula to the next, which reads the same.
+# The December 2026 variable card drops the closing parenthesis, "(0,60 x
+# Belpex_SPP – 0,80 c€/kWh.", so the base may end the formula where its unit
+# follows on the same line.
 _INJECTION_WORD = r"(?:injectievergoeding|terugleververgoeding)"
 _INJECTION_SENTENCE_RE = re.compile(
     rf"{_INJECTION_WORD}(?:(?!{_INJECTION_WORD})[^()])*?"
     r"volgens\s+de\s+formule\s*:\s*"
-    rf"(\(\s*{_NUM}\s*x\s*Belpex(?P<spp>_SPP)?\s*([{SIGN_CHARS}])\s*{_NUM}\))",
+    rf"(\(\s*{_NUM}\s*x\s*Belpex(?P<spp>_SPP)?\s*([{SIGN_CHARS}])\s*{_NUM}"
+    r"(?:\)|(?=[ \t]+c€/kWh)))",
     re.IGNORECASE,
 )
 # The unit a formula is in, printed right after its closing parenthesis:
@@ -266,9 +258,10 @@ _INJECTION_SENTENCE_RE = re.compile(
 # after the slash, so whitespace inside it does not count. Restated in
 # EUR/MWh the formulas would parse clean with every base ten times too
 # large, so one stated in anything else, or in nothing, is refused. The
-# unit must follow the parenthesis itself: on the layout reading the price
+# unit must follow the parenthesis itself, or the base where the parenthesis
+# is missing (_INJECTION_SENTENCE_RE): on the layout reading the price
 # column's own "(c€/kWh)" heading is on the next line.
-_FORMULA_UNIT_RE = re.compile(r"(?<=\))\s*+([^\s/()]++\s*+/\s*+[kM]Wh)")
+_FORMULA_UNIT_RE = re.compile(r"(?<=[)\d])\s*+([^\s/()]++\s*+/\s*+[kM]Wh)")
 # The unit of the index the factor multiplies, given with the index value the
 # printed price is worked out at: "Weergegeven prijs gebaseerd op de VNR
 # methodologie: 15,09 c€/kWh." on the dynamic card, "op basis van de
@@ -281,6 +274,16 @@ _INDEX_UNIT_RE = re.compile(
     r"methodologie\)?\s*:\s*(?>\d+(?:[.,]\d+)?)\s*+"
     r"([^\s\d/]++(?:\s++[^\s\d/]++)?\s*+/\s*+[kM]Wh)"
 )
+# That index value itself, which an indexed card of the November 2026
+# template prints its price at: "(1,02 x Belpex + 0,34) c€/kWh. Weergegeven
+# prijs gebaseerd op de VNR methodologie: 16,86 c€/kWh." over 18,59 in the
+# price row of the December 2026 dynamic card, (1,02 x 16,86 + 0,34) x 1,06.
+# The index and the price are each rounded to the cent, so the November and
+# December dynamic and variable cards print it 0,001 to 0,008 c€/kWh off,
+# within _PRICE_TOLERANCE.
+_INDEX_VALUE_RE = re.compile(r"methodologie\)?\s*:\s*(\d+(?:[.,]\d+)?)")
+_INDEX_REACH = 200
+_PRICE_TOLERANCE = 0.02
 # The fixed card prints a rate where the other two print a formula. The column
 # label is identical on all three, so the rate alone cannot say which card this
 # is; _extract_fixed_energy pairs it with the wording below and with the
@@ -294,13 +297,6 @@ _VASTE_PRIJS_RE = re.compile(r"energieprijs\s+is\s+een\s+vaste\s+prijs", re.IGNO
 # the only statement of either's unit, and a price restated in €/kWh would
 # read a hundredth of itself, so only "c€/kWh" is taken.
 _UNIT_BELOW_RE = re.compile(r"[^\n]*\n[ \t]*\(([^()\n]{0,30})\)")
-# The units of the November 2026 price row, on the line under its values:
-# the price, the standing charge, the feed-in and the two levies, "c€/kWh
-# €/jaar c€/kWh c€/kWh c€/kWh", the last wrapped onto the line after on the
-# dynamic and variable cards. The standing charge's is held to "/jaar" alone,
-# as _FEE_RE holds it, so a render dropping its € leaves the card read.
-_ROW_UNITS = ("c€/kWh", "/jaar", "c€/kWh", "c€/kWh", "c€/kWh")
-_ROW_UNITS_REACH = 200
 
 
 def _require_unit_below(text: str, figure: re.Match[str], what: str) -> None:
@@ -310,19 +306,6 @@ def _require_unit_below(text: str, figure: re.Match[str], what: str) -> None:
     if unit != "c€/kWh":
         raise ExtractorError(
             f"energie.be: the {what} is in {unit!r}, expected 'c€/kWh'"
-        )
-
-
-def _require_row_units(text: str, row: re.Match[str]) -> None:
-    """Refuse the price row unless the lines under it state its units."""
-    lines = text[row.end() : row.end() + _ROW_UNITS_REACH].split("\n")[1:3]
-    units = " ".join(lines).split()[: len(_ROW_UNITS)]
-    if len(units) < len(_ROW_UNITS) or not all(
-        unit == want or (want == "/jaar" and unit.endswith(want))
-        for unit, want in zip(units, _ROW_UNITS, strict=True)
-    ):
-        raise ExtractorError(
-            f"energie.be: the price row is in {units!r}, expected {_ROW_UNITS!r}"
         )
 
 
@@ -361,6 +344,13 @@ _FEE_RE = re.compile(
     re.IGNORECASE,
 )
 _GSC_RE = re.compile(rf"\bGSC\b\s+{_NUM}")
+# GSC plus WKK, EUR/kWh: 1,56 or 1,59 c€/kWh on every archived card from
+# December 2025 to December 2026, and no Flemish card of any supplier prints
+# more than 2,25. Sized to refuse a feed-in figure read in place of either
+# levy: the December 2026 dynamic card's read as WKK gave 8,17, and on the
+# fixed and variable cards, whose archived feed-in figures run from 2,21 to
+# 4,83, the same misread gives 2,60 or more.
+_MAX_LEVY = 0.025
 _WKK_RE = re.compile(rf"\bWKK\b\s+{_NUM}")
 # Each levy's unit bracket runs to the next label with its bracket at most,
 # which reads the same unit and figure, and a footnote star with the blanks
@@ -564,7 +554,7 @@ async def fetch_for_month(
 async def _plain(session: aiohttp.ClientSession, url: str, text: str) -> str | None:
     """The plain reading of the card at ``url`` when ``text``, its layout
     reading, is of the November 2026 template, else None."""
-    if _PRICE_ROW_RE.search(_residential(text)) is None:
+    if _ROW_HEADS_RE.search(_residential(text)) is None:
         return None
     return await fetch_pdf_text(session, url)
 
@@ -577,26 +567,30 @@ def parse_snapshot(
     plain: str | None = None,
 ) -> SupplierSnapshot:
     """Parse a card from ``text``, its layout reading. A card of the November
-    2026 template also needs ``plain``, its plain reading, where its sentences
-    and formulas come out whole (see _PRICE_ROW_RE)."""
+    2026 template also needs ``plain``, its plain reading, where its price
+    row, sentences and formulas come out whole (see ``_energiebe_row.py``)."""
     section = _residential(text)
     variable = contract_id == _VARIABLE_ID
     fixed = contract_id == _FIXED_ID
-    row = _PRICE_ROW_RE.search(section)
-    formulas, levies = section, (_GSC_RE, _WKK_RE)
-    if row is not None:
+    row: PriceRow | None = None
+    formulas = section
+    if _ROW_HEADS_RE.search(section) is not None:
         if plain is None:
             raise ExtractorError("energie.be: card read without its plain text")
-        _require_row_units(section, row)
-        formulas, levies = _residential(plain), (_ROW_GSC_RE, _ROW_WKK_RE)
+        formulas = _residential(plain)
+        row = price_row(formulas)
     if fixed:
         energy: EnergyRates = _extract_fixed_energy(formulas, row)
     else:
-        fee = _yearly_fee(section) if row is None else to_float(row.group(2))
+        fee = _yearly_fee(section) if row is None else row.fee
+        indexed: DynamicRates | SpotMonthlyRates
         if variable:
-            energy = _extract_variable_energy(formulas, fee)
+            indexed = _extract_variable_energy(formulas, fee)
         else:
-            energy = _extract_energy(formulas, fee)
+            indexed = _extract_energy(formulas, fee)
+        if row is not None:
+            _require_printed_price(formulas, indexed, row.energy)
+        energy = indexed
     if row is None:
         injection = (
             _extract_monthly_injection(section)
@@ -604,12 +598,13 @@ def parse_snapshot(
             else _extract_injection(section)
         )
     elif variable or fixed:
-        indicative = parse_sign(row.group(3)) * to_float(row.group(4))
         injection = _extract_monthly_injection(
-            formulas, _INJECTION_SENTENCE_RE, indicative
+            formulas, _INJECTION_SENTENCE_RE, row.feed_in
         )
     else:
         injection = _extract_sentence_injection(formulas)
+    # Summed as the shared reader sums the levies it reads itself.
+    levy = None if row is None else row.gsc / 100.0 + row.wkk / 100.0
     # The card states no residential rate, so the dynamic and variable
     # formulas were grossed on an assumed one; the fixed rate is printed.
     card_vat, assumed_vat = vat_basis(None, energy)
@@ -619,7 +614,7 @@ def parse_snapshot(
         energy=energy,
         dsos=_extract_dsos(section),
         taxes=replace(
-            _extract_taxes(section, levies),
+            _extract_taxes(section, levy),
             card_vat_rate=card_vat,
             assumed_vat_rate=assumed_vat,
         ),
@@ -655,6 +650,30 @@ def _require_cents_per_kwh(text: str, formula: tuple[int, int], leg: str) -> Non
             raise ExtractorError(
                 f"energie.be: the {leg} formula's {what} is {unit!r}, expected 'c€/kWh'"
             )
+
+
+def _require_printed_price(
+    text: str, energy: DynamicRates | SpotMonthlyRates, printed: float
+) -> None:
+    """Refuse an indexed card whose price row is not its formula, as read,
+    at the index it names after the formula, in c€/kWh with VAT: a formula
+    or a row misread shows there."""
+    formula = _ENERGY_RE.search(text)
+    index = (
+        None
+        if formula is None
+        else _INDEX_VALUE_RE.search(text, formula.end(), formula.end() + _INDEX_REACH)
+    )
+    if index is None:
+        raise ExtractorError(
+            "energie.be: the index the energy price is shown at not found"
+        )
+    worked = energy.factor * to_float(index.group(1)) + energy.base * 100.0
+    if abs(worked - printed) > _PRICE_TOLERANCE:
+        raise ExtractorError(
+            f"energie.be: the printed energy price {printed} is not the formula's "
+            f"{worked:.2f} at the index it names"
+        )
 
 
 def _extract_energy(text: str, fee: float) -> DynamicRates:
@@ -728,7 +747,7 @@ def _extract_variable_energy(text: str, fee: float) -> SpotMonthlyRates:
     )
 
 
-def _extract_fixed_energy(text: str, row: re.Match[str] | None) -> FixedRates:
+def _extract_fixed_energy(text: str, row: PriceRow | None) -> FixedRates:
     """The fixed card's flat rate.
 
     One rate for every meter type: the card prints no peak / offpeak or
@@ -756,10 +775,7 @@ def _extract_fixed_energy(text: str, row: re.Match[str] | None) -> FixedRates:
             "energie.be: fixed contract card does not print a 'vaste prijs'"
         )
     if row is not None:
-        return FixedRates(
-            single=to_float(row.group(1)) / 100.0,
-            yearly_fixed_fee=to_float(row.group(2)),
-        )
+        return FixedRates(single=row.energy / 100.0, yearly_fixed_fee=row.fee)
     m = _FIXED_ENERGY_RE.search(text)
     if not m:
         raise ExtractorError("could not parse energie.be fixed energy price")
@@ -825,12 +841,17 @@ def _extract_monthly_injection(
     base_cents = parse_sign(formula.group(4)) * to_float(formula.group(5))
     rates: dict[str, object] = {
         "current": indicative / 100.0,
-        "formula": formula.group(1),
+        "formula": _closed(formula.group(1)),
     }
     rates["factor"] = factor_pdf
     rates["base"] = base_cents / 100.0
     rates["spp_indexed"] = True
     return InjectionRates(**rates)  # type: ignore[arg-type]
+
+
+def _closed(formula: str) -> str:
+    """``formula`` with the closing parenthesis a card left out put back."""
+    return formula if formula.endswith(")") else formula + ")"
 
 
 def _yearly_fee(text: str) -> float:
@@ -881,29 +902,38 @@ def _extract_sentence_injection(text: str) -> InjectionRates:
     return InjectionRates(
         factor=to_float(m.group(2)),
         base=parse_sign(m.group(4)) * to_float(m.group(5)) / 100.0,
-        formula=m.group(1),
+        formula=_closed(m.group(1)),
     )
 
 
-def _extract_taxes(
-    text: str, levies: tuple[re.Pattern[str], ...] = (_GSC_RE, _WKK_RE)
-) -> TaxOverlay:
-    """Every value on the card is VAT-inclusive.
+def _extract_taxes(text: str, levy: float | None = None) -> TaxOverlay:
+    """Every value on the card is VAT-inclusive. ``levy`` is GSC plus WKK,
+    EUR/kWh, where the caller read them off the price row; otherwise their
+    rows are read here.
 
     The contribution row was mandatory here while Frank and EnergyVision had
     already made it optional for the 2026-08-01 abolition, so energie.be would
     have gone offline the moment its card dropped the row the way theirs did.
     The shared helper holds that policy now.
+
+    GSC plus WKK above _MAX_LEVY is a misread, refused rather than billed.
     """
-    return regional_tax_overlay(
+    taxes = regional_tax_overlay(
         text,
         supplier="energie.be",
         region=REGION_FLANDERS,
         excise=(_EXCISE_RE,),
-        renewables=levies,
+        renewables=(_GSC_RE, _WKK_RE),
+        levy=levy,
         contribution=_CONTRIB_RE,
         fund=_FUND_RE,
     )
+    if taxes.flanders_renewables > _MAX_LEVY:
+        raise ExtractorError(
+            f"energie.be: GSC and WKK read as {taxes.flanders_renewables:.4f} "
+            f"EUR/kWh, above {_MAX_LEVY}"
+        )
+    return taxes
 
 
 # ---- EXTRACTOR ---------------------------------------------------------------
