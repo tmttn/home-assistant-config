@@ -1,7 +1,11 @@
 name: Auto-merge
 
+# pull_request, not pull_request_target: GitHub now blocks pull_request_target
+# on public repositories by default (runs end in startup_failure), and the job
+# below only acts on PRs from branches in this repository, which get a
+# write-scoped GITHUB_TOKEN under pull_request as well.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -32,9 +36,8 @@ jobs:
        github.event.pull_request.head.repo.full_name == github.repository &&
        !github.event.pull_request.draft)
     steps:
-      # Approve with the gh CLI rather than a third-party action: the
-      # floating hmarr/auto-approve-action@v4 tag disappeared (2026-12) and
-      # every run then failed at startup, leaving PRs stuck on review.
+      # Approve with the gh CLI rather than a third-party action, so no
+      # outside code runs in a job that holds a write-scoped token.
       - name: Approve
         run: gh pr review --approve "$PR_URL"
         env:
