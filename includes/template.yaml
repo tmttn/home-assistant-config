@@ -67,8 +67,7 @@
 # Per-room degree days: running daily average of max(0, target - current)
 # Samples every 15 min, resets at midnight. State = day's average deficit so far.
 # sample_date marks the day being averaged; not named last_reset, which HA reserves
-# for state_class: total sensors. The last_reset fallback carries the restored
-# pre-rename attribute over the deploy so the running day isn't lost.
+# for state_class: total sensors.
 - triggers:
     - trigger: time_pattern
       minutes: "/15"
@@ -80,7 +79,7 @@
         {% set current = state_attr('climate.living_room', 'current_temperature') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+        {% set day = this.attributes.get('sample_date', '') %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
         {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
@@ -93,7 +92,7 @@
         sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+          {% set day = this.attributes.get('sample_date', '') %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
           {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
@@ -104,7 +103,7 @@
         {% set current = state_attr('climate.kitchen', 'current_temperature') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+        {% set day = this.attributes.get('sample_date', '') %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
         {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
@@ -117,7 +116,7 @@
         sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+          {% set day = this.attributes.get('sample_date', '') %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
           {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
@@ -128,7 +127,7 @@
         {% set current = states('sensor.temperature_bedroom') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+        {% set day = this.attributes.get('sample_date', '') %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
         {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
@@ -141,7 +140,7 @@
         sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+          {% set day = this.attributes.get('sample_date', '') %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
           {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
@@ -152,7 +151,7 @@
         {% set current = states('sensor.temperature_guest_bedroom') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+        {% set day = this.attributes.get('sample_date', '') %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
         {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
@@ -165,7 +164,7 @@
         sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+          {% set day = this.attributes.get('sample_date', '') %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
           {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
@@ -176,7 +175,7 @@
         {% set current = states('sensor.temperature_bedroom_marthe') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+        {% set day = this.attributes.get('sample_date', '') %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
         {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
@@ -189,7 +188,7 @@
         sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+          {% set day = this.attributes.get('sample_date', '') %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
           {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
@@ -200,7 +199,7 @@
         {% set current = states('sensor.temperature_bathroom') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+        {% set day = this.attributes.get('sample_date', '') %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
         {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
@@ -213,7 +212,7 @@
         sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+          {% set day = this.attributes.get('sample_date', '') %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
           {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
@@ -224,7 +223,7 @@
         {% set current = state_attr('climate.storage', 'current_temperature') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+        {% set day = this.attributes.get('sample_date', '') %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
         {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
@@ -237,7 +236,7 @@
         sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+          {% set day = this.attributes.get('sample_date', '') %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
           {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
@@ -248,7 +247,7 @@
         {% set current = state_attr('climate.hall', 'current_temperature') | float(target) %}
         {% set deficit = [target - current, 0] | max %}
         {% set today = now().strftime('%Y-%m-%d') %}
-        {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+        {% set day = this.attributes.get('sample_date', '') %}
         {% set n = this.attributes.get('samples', 0) | int(0) %}
         {% if day != today or n == 0 %}
           {{ deficit | round(2) }}
@@ -261,7 +260,7 @@
         sample_date: "{{ now().strftime('%Y-%m-%d') }}"
         samples: >
           {% set today = now().strftime('%Y-%m-%d') %}
-          {% set day = this.attributes.get('sample_date', this.attributes.get('last_reset', '')) %}
+          {% set day = this.attributes.get('sample_date', '') %}
           {% set n = this.attributes.get('samples', 0) | int(0) %}
           {% if day != today or n == 0 %}1{% else %}{{ n + 1 }}{% endif %}
 
