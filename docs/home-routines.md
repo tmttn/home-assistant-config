@@ -14,8 +14,9 @@ also speaks on holiday weekdays.
 ## Climate: ventilation advice
 
 `automation.climate_ventilation_advice` compares indoor and outdoor absolute humidity (g/m³, Magnus formula). Outdoor
-temperature and humidity come from the hourly forecast, because the weather station's outdoor sensor is offline. It
-runs only when someone is home, sleep mode is off and it is 06:00–22:30. It has two cases:
+temperature and humidity come from the weather station (`sensor.bunderhome_weerstation_ws_2902c_temp` and
+`_humidity`). While either is unavailable, they come from the hourly forecast instead; the outdoor unit has been offline
+since about 2026-09-20. It runs only when someone is home, sleep mode is off and it is 06:00–22:30. It has two cases:
 
 - **After a shower.** `sensor.humidity_bathroom_above_baseline` (a template helper: bathroom humidity minus its
   24-hour median `sensor.humidity_bathroom_stats`) stays above 10 points for 3 min. The threshold is relative
