@@ -11,16 +11,31 @@ temperature: below 3 °C winter coat with hat and gloves, below 10 °C warm coat
 0.2 mm/h names the hour; gusts from 50 km/h add a wind warning. School holidays are not in the workday sensor, so it
 also speaks on holiday weekdays.
 
-## Climate: ventilation advice for bathroom and storage
+## Climate: ventilation advice
 
-Triggers when `sensor.multi_sensor_bathroom_humidity` stays above 70 % for 15 min or
-`sensor.multi_sensor_storage_humidity` above 65 % for 6 h. It compares indoor and outdoor absolute humidity (g/m³,
-Magnus formula; outdoor temperature and humidity from the hourly forecast, because the weather station's outdoor
-sensor is offline) and pushes "Ventileren helpt" or "Niet ventileren" (`notify.all_iphones`). Someone home,
-08:00–22:00, sleep mode off, at most once per 3 h.
+`automation.climate_ventilation_advice` compares indoor and outdoor absolute humidity (g/m³, Magnus formula). Outdoor
+temperature and humidity come from the weather station (`sensor.bunderhome_weerstation_ws_2902c_temp` and
+`_humidity`). While either is unavailable, they come from the hourly forecast instead; the outdoor unit has been offline
+since about 2026-09-20. It runs only when someone is home, sleep mode is off and it is 06:00–22:30. It has two cases:
 
-A freshness guard skips readings older than 2 hours: the Aqara multi-sensors drop off Zigbee without going
-`unavailable`, and MQTT then replays their last retained value after every restart.
+- **After a shower.** `sensor.humidity_bathroom_above_baseline` (a template helper: bathroom humidity minus its
+  24-hour median `sensor.humidity_bathroom_stats`) stays above 10 points for 3 min. The threshold is relative
+  because the bathroom sits around 70–76 % in winter and 50–55 % in summer, so a fixed 70 % either never resets or
+  never fires. The automation pushes "Ventileren helpt" or "Niet ventileren" (tag `ventilation_shower`). It fires
+  once per shower: the excess has to drop below 10 before it can fire again.
+- **Daily at 10:30.** It checks the bathroom (above 70 %), Marthe's bedroom (above 65 %) and the storage (above
+  70 %). It pushes "Even verluchten" (tag `ventilation_daily`) only when the outside air is at least 1 g/m³ drier
+  than a humid room. Otherwise it stays silent.
+
+The pushes that say ventilating helps carry a "Raam staat open" button (action `VENTILATION_WINDOW_OPEN`).
+`automation.climate_remind_to_close_the_window_after_ventilating` handles it. It starts `timer.ventilation_window`:
+10 min when it is below 5 °C outside, 15 min below 12 °C, otherwise 20 min. When the timer ends it pushes "Raam mag
+dicht" with the current humidity of the three rooms (tag `ventilation_window`). The timer has `restore: true`, so
+a restart in between still ends in the reminder.
+
+The old freshness guard is gone. Since 2026-11-30 the three Aqara sensors have Zigbee2MQTT availability, so a dead
+sensor reads `unavailable` and the numeric conditions fail instead of acting on a replayed value. The sensors were
+re-paired with fresh batteries on 2026-12-04.
 
 ## System: climate sensor stopped reporting
 
@@ -30,7 +45,8 @@ reported for 6 h. The flap monitor (`pyscript/flap_monitor.py`) only sees `unava
 On 2026-11-14 all three were found dead: Zigbee2MQTT last saw them on 2025-08-13 (bathroom), 2025-09-01 (storage)
 and 2025-09-13 (Marthe bedroom). Their HA values (57.18 %, 54.54 %, 56.87 %) are from then. Re-pair: permit join in
 Zigbee2MQTT, then hold the sensor's button about 5 s until the LED blinks. The old trend helpers
-(`binary_sensor.humidity_*_rising`, `sensor.humidity_*_derivative`) are unavailable for the same reason.
+(`binary_sensor.humidity_*_rising`, `sensor.humidity_*_derivative`) were unavailable for the same reason until all
+three were re-paired with fresh batteries on 2026-12-04.
 
 Since 2026-11-30 Zigbee2MQTT availability is enabled for these three devices only (`availability: true` per device;
 global availability stays off). A dead sensor now goes `unavailable` instead of replaying its 2025 values, and the
