@@ -26,7 +26,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "2.1.0";
+const VERSION = "2.1.1";
 
 const DEFAULTS = {
   solar: "sensor.sb3_0_1av_41_570_grid_power", // inverter AC output (power_production_now is the forecast)
@@ -237,6 +237,11 @@ const PANEL_STYLE = `
   .pfc { min-width: 0; }
   .pfc > * { display: block; }
   svg.flow { width: 100%; height: auto; display: block; overflow: visible; }
+  /* node icon layer: same box as svg.flow, positions in % of its viewBox; ha-icon as flex keeps it off a line box */
+  .flowbox { position: relative; }
+  .ficons { position: absolute; inset: 0; pointer-events: none; }
+  .fi { position: absolute; }
+  .fi ha-icon { display: flex; width: 100%; height: 100%; --mdc-icon-size: 100%; }
   .flow .wire { fill: none; stroke: var(--ep-line); stroke-width: 3; stroke-linecap: round; }
   .flow .dash { fill: none; stroke-width: 3; stroke-linecap: round; stroke-dasharray: 2 13; animation: run linear infinite; }
   .flow .dash.off { display: none; }
@@ -398,15 +403,23 @@ class EnergyPanelCard extends HTMLElement {
       <path class="wire" d="${d}"/>
       <path class="dash ${w > ACTIVE ? "" : "off"}" d="${d}" stroke="${color}"
         style="animation-duration:${speed(w)};${rev ? "animation-direction:reverse;" : ""}"/>`;
-    const node = (key, [x, y], r, color, value, label, entity, extra = "") => `
+    /* node icons go in an HTML layer over the SVG (.ficons), never in a <foreignObject>: WebKit (Safari, the HA apps)
+       paints ha-icon's position: relative ha-svg-icon there without the viewBox scaling, far from its node */
+    const VB = [420, 290];
+    const pct = (n) => `${Math.round(n * 1e6) / 1e4}%`;
+    const icons = [];
+    const node = (key, [x, y], r, color, value, label, entity, extra = "") => {
+      const s = 22;
+      icons.push(`<span class="fi" style="left:${pct((x - s / 2) / VB[0])};top:${pct((y - r + 21 - s / 2) / VB[1])};`
+        + `width:${pct(s / VB[0])};height:${pct(s / VB[1])};color:${color}"><ha-icon icon="${esc(key)}"></ha-icon></span>`);
+      return `
       <g class="node" data-entity="${esc(entity)}" role="button" aria-label="${esc(label)} ${esc(value)}">
         <circle class="halo" cx="${x}" cy="${y}" r="${r + 9}" fill="${color}"/>
         <circle class="ring" cx="${x}" cy="${y}" r="${r}" stroke="${color}"/>
-        <foreignObject x="${x - 12}" y="${y - r + 9}" width="24" height="24">
-          <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="${key}" style="color:${color};--mdc-icon-size:22px"></ha-icon></foreignObject>
         <text class="fv" x="${x}" y="${y + 9}">${esc(value)}</text>
         <text class="fk" x="${x}" y="${y + 25}">${esc(label)}</text>${extra}
       </g>`;
+    };
     const toHouse = (from) => {
       const [x1, y1] = from;
       const [x2, y2] = P.house;
@@ -418,7 +431,7 @@ class EnergyPanelCard extends HTMLElement {
     const rest = Math.max(f.house - f.car, 0);
     const split = f.car > ACTIVE
       ? `<text class="split" x="${P.house[0]}" y="${P.house[1] + 76}">huis ${esc(watts(h, rest))} · auto ${esc(watts(h, f.car))}</text>` : "";
-    return `<svg class="flow" viewBox="0 0 420 290" role="img" aria-label="Energiestroom">
+    const svg = `<svg class="flow" viewBox="0 0 ${VB.join(" ")}" role="img" aria-label="Energiestroom">
       ${wire(sunGrid, "var(--ep-sun)", f.exp)}
       ${wire(toHouse(P.sun), "var(--ep-sun)", f.sunToHouse)}
       ${wire(toHouse(P.grid), "var(--ep-grid)", f.imp)}
@@ -431,6 +444,7 @@ class EnergyPanelCard extends HTMLElement {
       ${node("mdi:car-electric", P.car, 36, "var(--ep-car)", watts(h, f.car), "Auto", this._e.car)}
       ${node("mdi:fire", P.gas, 36, "var(--ep-gas)", `${fmt(h, gasToday, 2)} m³`, "Gas vandaag", this._e.gas_today)}
     </svg>`;
+    return `<div class="flowbox">${svg}<div class="ficons" aria-hidden="true">${icons.join("")}</div></div>`;
   }
 
   /* config for the nested power-flow-card-plus; `flow:` in the card config is merged on top */
