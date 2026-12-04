@@ -61,8 +61,9 @@ attachment. Automations listed under both tables send a plain push on one branch
 | Car: ask Tanja to preheat the Tesla tomorrow | `notify.mobile_app_t_phone` | buttons, tag |
 | Climate: lower the heating when everyone has left | `notify.all_iphones` | buttons, tag |
 | Climate: restore the heating when someone comes home | `notify.all_iphones` | tag |
+| Climate: remind to close the window after ventilating | `notify.all_iphones` | tag |
 | Climate: turn off the heating at 23:30 | `notify.all_iphones` | buttons |
-| Climate: ventilation advice for bathroom and storage | `notify.all_iphones` | tag |
+| Climate: ventilation advice | `notify.all_iphones` | buttons, tag |
 | Climate: warning when heating on and back door open | `notify.all_iphones` | interruption level |
 | Climate: warning when heating on and living room door open | `notify.all_iphones` | interruption level |
 | Climate: warning when heating on and storage door open | `notify.all_iphones` | interruption level |
