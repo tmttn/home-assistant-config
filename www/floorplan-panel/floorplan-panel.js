@@ -50,7 +50,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.8.1";
+const VERSION = "1.9.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -316,8 +316,9 @@ function planIcon(vb, icon, x, y, size, cls) {
   return `<span class="pi ${cls}" style="${box}"><ha-icon icon="${esc(icon)}"></ha-icon></span>`;
 }
 
-/* a wall opening in plan notation: window, door (with swing), sliding door, garage door or gap (doorway, no door) */
-function openingSvg(o, cls) {
+/* a wall opening in plan notation: window, door (with swing), sliding door, garage door or gap (doorway, no door).
+   shut: draw a door closed (leaf across the opening, no swing) instead of swung open, for a contact that reads closed */
+function openingSvg(o, cls, shut = false) {
   const { a, b, c, t } = o;
   const w = b - a;
   const H = o.o === "h";
@@ -338,6 +339,8 @@ function openingSvg(o, cls) {
       const m = a + w * (w >= 300 ? 0.5 : 0.64);
       s += L(m, t * 0.22, m, t * 0.78, "glass");
     }
+  } else if (o.k === "door" && shut) {
+    s += L(a, t / 2, b, t / 2, "leaf");
   } else if (o.k === "door") {
     const hu = o.hinge === "a" ? a : b;
     const ou = o.hinge === "a" ? b : a;
@@ -468,6 +471,8 @@ const STYLE = `
   .plan .op.sensed.unknown .leaf { stroke: var(--fp-muted); stroke-dasharray: 6 6; }
   .plan .op.open .leaf, .plan .op.open .swing { stroke: var(--fp-alert); stroke-dasharray: none; stroke-width: 5; }
   .plan .op.open .cut { fill: color-mix(in srgb, var(--fp-alert) 35%, var(--fp-surface)); }
+  .plan .op.shut .leaf { stroke-width: 8; }
+  .plan .op.shut .cut { fill: color-mix(in srgb, var(--fp-move) 50%, var(--fp-surface)); }
   .plan .stair { fill: none; stroke: var(--fp-muted); stroke-width: 2; }
   .plan .tread { stroke: var(--fp-muted); stroke-width: 1.4; }
   .plan .sdot { fill: var(--fp-muted); }
@@ -1107,8 +1112,8 @@ class FloorplanPanelCard extends HTMLElement {
       if (!o.door) return openingSvg(o, "");
       const d = this._door(o.door);
       const st = d && h.states[d.entity];
-      const cls = !st || !["on", "off"].includes(st.state) || this._commLost(d.entity) ? " unknown" : st.state === "on" ? " open" : "";
-      return openingSvg(o, `sensed${cls}`);
+      const cls = !st || !["on", "off"].includes(st.state) || this._commLost(d.entity) ? "unknown" : st.state === "on" ? "open" : "shut";
+      return openingSvg(o, `sensed ${cls}`, cls === "shut");
     }).join("");
 
     const overlay = []; // HTML icons over the SVG, see planIcon()
