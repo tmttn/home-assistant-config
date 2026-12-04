@@ -50,7 +50,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.8.0";
+const VERSION = "1.8.1";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -303,6 +303,19 @@ const bbox = (p) => {
   return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
 };
 
+/*
+ * An icon on the plan, centred on (x, y) in plan units, as HTML laid over the SVG (see .picons), never inside a
+ * <foreignObject>: WebKit (Safari, the HA iOS/macOS apps) paints positioned content in a foreignObject without the
+ * viewBox scaling, and ha-icon's inner ha-svg-icon is position: relative, so the icons landed far from their circles.
+ * Percentages of the viewBox keep the icon on its spot at any width.
+ */
+function planIcon(vb, icon, x, y, size, cls) {
+  const pct = (n) => `${Math.round(n * 1e6) / 1e4}%`;
+  const box = `left:${pct((x - size / 2 - vb[0]) / vb[2])};top:${pct((y - size / 2 - vb[1]) / vb[3])};`
+    + `width:${pct(size / vb[2])};height:${pct(size / vb[3])}`;
+  return `<span class="pi ${cls}" style="${box}"><ha-icon icon="${esc(icon)}"></ha-icon></span>`;
+}
+
 /* a wall opening in plan notation: window, door (with swing), sliding door, garage door or gap (doorway, no door) */
 function openingSvg(o, cls) {
   const { a, b, c, t } = o;
@@ -477,14 +490,15 @@ const STYLE = `
   .plan .rtemp { fill: var(--fp-text); font-weight: 300; }
   .plan .rtemp.heat { fill: var(--fp-heat); font-weight: 400; }
   .plan .rsub { fill: var(--fp-muted); }
-  .plan .badge { color: var(--fp-muted); }
+  /* .badge colours both the circle on the plan and its icon in the overlay */
+  .badge { color: var(--fp-muted); }
   .plan .badge circle { fill: var(--fp-surface); stroke: currentColor; stroke-width: 3; }
-  .plan .badge.move { color: var(--fp-move); }
-  .plan .badge.door { color: var(--fp-alert); }
-  .plan .badge.batt { color: var(--fp-warn); }
-  .plan .badge.lit { color: var(--fp-lamp); }
-  .plan .badge.heat { color: var(--fp-heat); }
-  .plan .badge.media, .plan .badge.dev { color: var(--fp-sel); }
+  .badge.move { color: var(--fp-move); }
+  .badge.door { color: var(--fp-alert); }
+  .badge.batt { color: var(--fp-warn); }
+  .badge.lit { color: var(--fp-lamp); }
+  .badge.heat { color: var(--fp-heat); }
+  .badge.media, .badge.dev { color: var(--fp-sel); }
   .plan .badge.pulse circle { animation: fp-pulse 2.2s ease-in-out infinite; }
   .plan .room.vac { fill: var(--fp-floor); }
   .plan .room.vac.pick { fill: color-mix(in srgb, var(--fp-sel) 30%, var(--fp-surface)); }
@@ -492,7 +506,7 @@ const STYLE = `
   .plan .room.vac.no { fill: var(--fp-surface); cursor: default; }
   .plan .room.vac.no:hover { stroke: transparent; }
   .plan .rname.no { fill: var(--fp-muted); }
-  .plan .robot { color: var(--fp-sel); }
+  .plan .robot, .pi.robot { color: var(--fp-sel); }
   .plan .robot circle { fill: var(--fp-surface); stroke: currentColor; stroke-width: 4; }
   .plan .robot.busy circle { animation: fp-pulse 2.2s ease-in-out infinite; }
   .plan .vpath { fill: none; stroke: var(--fp-sel); stroke-width: 6; stroke-linecap: round; stroke-linejoin: round; opacity: 0.5; pointer-events: none; }
@@ -504,8 +518,14 @@ const STYLE = `
   .plan .lamp:hover .dot, .plan .lamp:focus-visible .dot { stroke: var(--fp-text); }
   .plan .lamp text { fill: var(--fp-muted); font-size: 24px; text-anchor: middle; }
   .plan .lamp.on text { fill: var(--fp-lamp); }
-  .plan .lamp ha-icon { color: var(--fp-muted); }
-  .plan .lamp.on ha-icon { color: var(--fp-lamp); }
+  .pi.lamp { color: var(--fp-muted); }
+  .pi.lamp.on { color: var(--fp-lamp); }
+  /* icon overlay: same box as the SVG (display: block, height from the viewBox), positions in % of the viewBox */
+  .planbox { position: relative; }
+  .picons { position: absolute; inset: 0; pointer-events: none; }
+  .pi { position: absolute; }
+  /* flex, not block: ha-svg-icon is inline-flex, and on a line box its vertical-align: middle drops a small icon */
+  .pi ha-icon { display: flex; width: 100%; height: 100%; --mdc-icon-size: 100%; }
   @keyframes fp-pulse { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: 0.2; } }
   @media (prefers-reduced-motion: reduce) { .plan .badge.pulse circle { animation: none; } }
 
@@ -1091,17 +1111,17 @@ class FloorplanPanelCard extends HTMLElement {
       return openingSvg(o, `sensed${cls}`);
     }).join("");
 
+    const overlay = []; // HTML icons over the SVG, see planIcon()
     const lamps = (this._mode === "vacuum" ? [] : floor.lamps || []).map((l) => {
       const cfg = this._lamps[l.key];
       if (!cfg?.entity) return "";
       const st = h.states[cfg.entity];
       const on = st?.state === "on";
       const name = cfg.name || l.label || l.key;
+      overlay.push(planIcon(vb, cfg.icon || "mdi:outdoor-lamp", l.x, l.y, 34, `lamp ${on ? "on" : ""}`));
       return `<g class="lamp ${on ? "on" : ""}" data-act="toggle" data-entity="${esc(cfg.entity)}" data-hold="${esc(cfg.entity)}"
         data-key="lamp-${esc(l.key)}" tabindex="0" role="button" aria-label="${esc(name)} ${on ? "aan" : "uit"}">
         <circle class="halo" cx="${l.x}" cy="${l.y}" r="66"/><circle class="dot" cx="${l.x}" cy="${l.y}" r="28"/>
-        <foreignObject x="${l.x - 17}" y="${l.y - 17}" width="34" height="34">
-          <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="${esc(cfg.icon || "mdi:outdoor-lamp")}" style="--mdc-icon-size:34px"></ha-icon></foreignObject>
         <text x="${l.x}" y="${l.y + (l.y < 0 ? -40 : 56)}">${esc(name)}</text></g>`;
     }).join("");
 
@@ -1110,9 +1130,9 @@ class FloorplanPanelCard extends HTMLElement {
          <text class="compass" x="${vb[0] + 20}" y="${vb[1] + vb[3] - 22}">${esc(plan.compass.bottom.toUpperCase())}</text>`
       : "";
 
-    const labels = floor.rooms.map((r) => this._roomLabel(r, status)).join("") + this._robotSvg(floor);
+    const labels = floor.rooms.map((r) => this._roomLabel(r, status, vb, overlay)).join("") + this._robotSvg(floor, vb, overlay);
 
-    return `<svg class="plan" viewBox="${vb.join(" ")}" role="group" aria-label="Grondplan ${esc(floor.name)}">
+    return `<div class="planbox"><svg class="plan" viewBox="${vb.join(" ")}" role="group" aria-label="Grondplan ${esc(floor.name)}">
       <defs>
         <radialGradient id="fp-lit" cx="0.5" cy="0.5" r="0.75">
           <stop offset="0" stop-color="var(--fp-lamp)" stop-opacity="0.5"/>
@@ -1126,7 +1146,7 @@ class FloorplanPanelCard extends HTMLElement {
       <g class="walls">${floor.walls.map((w) => `<rect x="${w[0]}" y="${w[1]}" width="${w[2]}" height="${w[3]}"/>`).join("")}</g>
       ${openings}${floor.over || ""}
       <g class="labels">${labels}</g>
-    </svg>`;
+    </svg><div class="picons" aria-hidden="true">${overlay.join("")}</div></div>`;
   }
 
   /* vacuum map mm -> plan cm via the floor's affine vacmap [a, b, c, d, e, f]: X = a*x + b*y + c, Y = d*x + e*y + f */
@@ -1159,7 +1179,7 @@ class FloorplanPanelCard extends HTMLElement {
   }
 
   /* live position from the map while a run is on, the charger while docked; without a vacmap, the dock room */
-  _robotSvg(floor) {
+  _robotSvg(floor, vb, overlay) {
     if (this._mode !== "vacuum" || !this._vac) return "";
     const st = this._hass.states[this._vac.entity];
     const busy = st && VAC_BUSY.has(st.state);
@@ -1178,9 +1198,8 @@ class FloorplanPanelCard extends HTMLElement {
       at = room.vac || [b.x2 - 70, b.y1 + 70];
     }
     const [x, y] = at.map((n) => Math.round(n));
-    return `<g class="robot ${busy ? "busy" : ""}"><circle cx="${x}" cy="${y}" r="38"/>
-      <foreignObject x="${x - 24}" y="${y - 24}" width="48" height="48">
-      <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="mdi:robot-vacuum" style="--mdc-icon-size:48px"></ha-icon></foreignObject></g>`;
+    overlay.push(planIcon(vb, "mdi:robot-vacuum", x, y, 48, "robot"));
+    return `<g class="robot ${busy ? "busy" : ""}"><circle cx="${x}" cy="${y}" r="38"/></g>`;
   }
 
   _vacPanel(floor, status) {
@@ -1283,7 +1302,7 @@ class FloorplanPanelCard extends HTMLElement {
 
   _label(room, s) { return room.label || s?.sp?.name || room.id; }
 
-  _roomLabel(room, status) {
+  _roomLabel(room, status, vb, overlay) {
     if (room.nolabel) return "";
     const h = this._hass;
     const id = this._spaceId(room);
@@ -1334,9 +1353,8 @@ class FloorplanPanelCard extends HTMLElement {
       const is = r * 1.25;
       shown.forEach(([cls, icon], i) => {
         const cx = x0 + i * (r * 2 + gapX);
-        out += `<g class="badge ${cls}"><circle cx="${cx}" cy="${icy}" r="${r}"/>
-          <foreignObject x="${cx - is / 2}" y="${icy - is / 2}" width="${is}" height="${is}">
-          <ha-icon xmlns="http://www.w3.org/1999/xhtml" icon="${icon}" style="--mdc-icon-size:${is}px"></ha-icon></foreignObject></g>`;
+        out += `<g class="badge ${cls}"><circle cx="${cx}" cy="${icy}" r="${r}"/></g>`;
+        overlay.push(planIcon(vb, icon, cx, icy, is, `badge ${cls}`));
       });
       cy = icy + r;
     }
