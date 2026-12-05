@@ -376,3 +376,61 @@ garage_door_pulse:
         entity_id: switch.garagepoort_relais
     note: 'Guard: never leave the push-button input closed if auto_off was lost (e.g.
       a Zigbee firmware reset).'
+garage_door_close_checked:
+  alias: Garagepoort sluiten en controleren
+  description: 'Sends ONE pulse to close the garage door when the contact says it
+    is open, then checks the contact for 60 s and pushes the result. Never sends a
+    second pulse: the Sommer opener runs in step mode (open-stop-close-stop) and its
+    first move after a power cut is always OPEN, so a retry could reverse the door.
+    Mode single, so a push answer and the departure close can never pulse twice.'
+  icon: mdi:garage-alert-variant
+  mode: single
+  max_exceeded: silent
+  fields:
+    reason:
+      name: Reden
+      description: departure (iedereen is weg) or push (knop in een melding)
+      required: false
+      default: push
+      selector:
+        select:
+          options:
+          - departure
+          - push
+  sequence:
+  - condition: state
+    entity_id: binary_sensor.garagepoort_contact
+    state: 'on'
+    note: Only pulse when the contact positively reports open; unknown or closed means
+      a pulse could open the door.
+  - action: script.garage_door_pulse
+  - wait_template: '{{ is_state(''binary_sensor.garagepoort_contact'', ''off'') }}'
+    timeout: 00:01:00
+    continue_on_timeout: true
+  - if:
+    - condition: template
+      value_template: '{{ wait.completed }}'
+    then:
+    - action: notify.all_iphones
+      data:
+        title: Garagepoort is dicht
+        message: '{{ ''Iedereen is weg, dus de garagepoort is automatisch dichtgedaan.''
+          if reason == ''departure'' else ''De garagepoort is dichtgedaan.'' }}'
+        data:
+          tag: garage_door_result
+    else:
+    - action: notify.all_iphones
+      data:
+        title: Garagepoort sloot niet
+        message: De poort kreeg één sluitpuls maar staat na een minuut nog open. Kijk
+          even na wat er misloopt.
+        data:
+          tag: garage_door_result
+          push:
+            interruption-level: time-sensitive
+          actions:
+          - action: GARAGE_DOOR_CLOSE
+            title: Opnieuw proberen
+            activationMode: background
+            authenticationRequired: true
+            destructive: true
