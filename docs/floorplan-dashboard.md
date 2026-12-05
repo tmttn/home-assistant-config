@@ -16,6 +16,7 @@ names, room labels and the compass come from the plan resource (below) and are D
 | Batteries | Every battery sensor is placed in the room matching its area (no list to maintain). At or below `battery_threshold` (20 %) the room gets an amber badge and the overview lists it under "Batterijen vervangen"; area `outside` shows on the ground floor. `BATTERY_EXCLUDE` skips the car |
 | Offline sensors | A battery counts as "Offline" (to replace) when its sensor is `unavailable` (Zigbee2MQTT with availability on) or its device's `*_info` sensor reports `commStatus: error` (Ring via ring-mqtt, since 1.7.0: the Ring cloud keeps serving a dead sensor's last level and door state). Such a door is drawn dashed, listed as "Offline · N dagen geleden" and raises no open-door alert |
 | Outside | Terrace, porch and garden lamps sit around the house and toggle on tap |
+| Garage door | Since 1.10.0 the plan's garage opening is a control, as is "Garagepoort" in the side panel. The first tap turns it red ("Tik opnieuw"); a second tap within 3 s runs `script.garage_door_pulse`, one pulse on the opener (open, stop, close, stop in turn). Overview and mobile have the same two-tap button. No door state until the contact sensor is paired |
 | Side panel | Floor overview (rooms with a light toggle, "Alles uit", open doors, outside lamps) or, after tapping a room, its heating (−/+ target), light group, zones, scenes, activity, doors, media and devices |
 
 Long-press a room for the more-info of its light group (or thermostat).
@@ -41,7 +42,7 @@ rooms:
   vd_sk3: bedroom_marthe   # small back bedroom
 ```
 
-`spaces:`, `doors:` and `lamps:` override the defaults in the JS the same way (see the header comment).
+`spaces:`, `doors:`, `lamps:` and `garage:` override the defaults in the JS the same way (see the header comment).
 
 ## Changing the card
 

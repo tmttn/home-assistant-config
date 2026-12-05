@@ -17,6 +17,7 @@
  *   spaces: { kitchen: { climate: climate.x } }  # shallow merge per space
  *   doors: { front: binary_sensor.x }            # door key in the plan -> contact sensor
  *   lamps: { terrace: light.x }                  # outside lamp key in the plan -> light
+ *   garage: { script: script.x }                 # shallow merge onto GARAGE, false disables
  *   mode: vacuum                                 # mode shown first: home | vacuum (lights/climate = home)
  *   modes: [vacuum]                              # modes offered (default all; one mode hides the switch)
  *   floors: [gv]                                 # floors offered as tabs (default all)
@@ -50,7 +51,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.9.0";
+const VERSION = "1.10.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -168,6 +169,9 @@ const LAMPS = {
   porch: { entity: "light.porch_light", name: "Portiek", icon: "mdi:coach-lamp" },
   garden: { entity: "light.front_garden_light", name: "Tuin", icon: "mdi:post-lamp" },
 };
+
+/* the plan's garage opening (k: "garage") is a control: two taps run this script, one pulse on the opener */
+const GARAGE = { script: "script.garage_door_pulse", name: "Garagepoort", icon: "mdi:garage-variant" };
 
 /* robot vacuum: map segments per space (from the map extractor's rooms), status and maintenance entities */
 const VACUUM = {
@@ -467,6 +471,12 @@ const STYLE = `
   .plan .leaf { stroke: var(--fp-wall); stroke-width: 3.5; }
   .plan .swing { fill: none; stroke: var(--fp-muted); stroke-width: 1.6; stroke-dasharray: 7 6; }
   .plan .garage { stroke: var(--fp-muted); stroke-width: 5; stroke-dasharray: 18 8; }
+  .plan .gdoor { cursor: pointer; outline: none; }
+  .plan .gdoor .hit { fill: transparent; }
+  .plan .gdoor .garage { stroke: var(--fp-text); stroke-width: 9; }
+  .plan .gdoor:hover .hit, .plan .gdoor:focus-visible .hit { fill: var(--fp-quiet-hover); }
+  .plan .gdoor.armed .garage { stroke: var(--fp-alert); stroke-dasharray: none; }
+  .plan .gdoor.armed .hit { fill: color-mix(in srgb, var(--fp-alert) 18%, transparent); }
   .plan .op.sensed .leaf { stroke: var(--fp-move); }
   .plan .op.sensed.unknown .leaf { stroke: var(--fp-muted); stroke-dasharray: 6 6; }
   .plan .op.open .leaf, .plan .op.open .swing { stroke: var(--fp-alert); stroke-dasharray: none; stroke-width: 5; }
@@ -594,6 +604,8 @@ const STYLE = `
   .r.alert ha-icon, .r.alert .v { color: var(--fp-alert); }
   .r.ok ha-icon { color: var(--fp-move); }
   .r.warn ha-icon, .r.warn .v { color: var(--fp-warn); }
+  .r.armed { background: var(--fp-alert); color: #fff; border-radius: 8px; padding-left: 8px; padding-right: 8px; }
+  .r.armed ha-icon, .r.armed .v { color: #fff; }
   .rr { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--fp-line); }
   .rows > .rr:first-child { border-top: 0; }
   .rr .go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 8px 2px; }
@@ -662,6 +674,7 @@ class FloorplanPanelCard extends HTMLElement {
     this._timers = {};
     this._compact = false;
     this._held = false;
+    this._armed = null; // two-tap confirm: key of the control waiting for its second tap
     this._onPlan = () => this._render();
     this._onLocation = () => { if (this._urlState()) this._render(); };
     const root = this.shadowRoot;
@@ -700,6 +713,7 @@ class FloorplanPanelCard extends HTMLElement {
     this._spaces = spaces;
     this._doors = doors;
     this._lamps = lamps;
+    this._garage = c.garage === false ? null : { ...GARAGE, ...(c.garage || {}) };
     this._roomMap = c.rooms || {};
     this._vac = c.vacuum === false ? null : { ...VACUUM, ...(c.vacuum || {}) };
     this._modes = [...new Set((c.modes || MODES).map(modeOf))].filter((m) => MODES.includes(m) && (m !== "vacuum" || this._vac));
@@ -776,6 +790,7 @@ class FloorplanPanelCard extends HTMLElement {
     window.removeEventListener("location-changed", this._onLocation);
     clearInterval(this._tick);
     clearTimeout(this._missingTimer);
+    clearTimeout(this._armTimer);
     this._ro?.disconnect();
   }
 
@@ -924,6 +939,15 @@ class FloorplanPanelCard extends HTMLElement {
 
   _act(d) {
     const h = this._hass;
+    // two-tap controls (the garage door): the first tap arms for 3 s, the second runs; a stray tap moves nothing
+    if (d.confirm) {
+      const armed = this._armed === d.confirm;
+      clearTimeout(this._armTimer);
+      this._armed = armed ? null : d.confirm;
+      if (!armed) this._armTimer = setTimeout(() => { this._armed = null; this._render(); }, 3000);
+      this._render();
+      if (!armed) return;
+    }
     switch (d.act) {
       case "floor": this._floor = d.floor; this._sel = null; this._render(); break;
       case "mode": this._mode = d.mode; this._render(); break;
@@ -1109,6 +1133,17 @@ class FloorplanPanelCard extends HTMLElement {
       .map((r) => `<polygon class="glow" points="${r.p.map((q) => q.join(",")).join(" ")}" fill="url(#fp-lit)"/>`).join("");
 
     const openings = (floor.openings || []).map((o) => {
+      if (o.k === "garage" && this._garageOn(floor)) {
+        // a wider invisible hit area over the door line, so it is easy to tap on a phone
+        const pad = 60;
+        const hit = o.o === "h"
+          ? `<rect class="hit" x="${o.a}" y="${o.c - pad}" width="${o.b - o.a}" height="${o.t + 2 * pad}"/>`
+          : `<rect class="hit" x="${o.c - pad}" y="${o.a}" width="${o.t + 2 * pad}" height="${o.b - o.a}"/>`;
+        const armed = this._armed === "garage";
+        return `<g class="gdoor ${armed ? "armed" : ""}" data-act="run" data-entity="${esc(this._garage.script)}" data-confirm="garage"
+          data-key="garage-plan" tabindex="0" role="button" aria-label="${esc(this._garage.name)}${armed ? ": tik opnieuw" : ""}">
+          ${openingSvg(o, "")}${hit}<title>${esc(this._garage.name)}</title></g>`;
+      }
       if (!o.door) return openingSvg(o, "");
       const d = this._door(o.door);
       const st = d && h.states[d.entity];
@@ -1468,9 +1503,24 @@ class FloorplanPanelCard extends HTMLElement {
         data-key="alloff"><ha-icon icon="mdi:lightbulb-group-off-outline"></ha-icon>Alles uit</button>` : ""}</div>
         <div class="rows">${rows.join("")}</div></div>` : ""}
       ${doorRows ? `<div><div class="lbl">Deuren</div><div class="rows">${doorRows}</div></div>` : ""}
+      ${this._garageOn(floor) ? `<div><div class="lbl">Poort</div><div class="rows">${this._garageRow()}</div></div>` : ""}
       ${battRows ? `<div><div class="lbl">Batterijen vervangen<span class="aside">≤ ${esc(fmt(h, this._battMax, 0))}%</span></div><div class="rows">${battRows}</div></div>` : ""}
       ${lamps ? `<div><div class="lbl">Buiten</div><div class="pills">${lamps}</div></div>` : ""}
-      <div class="note">Tik een kamer aan voor verlichting en verwarming. Lang indrukken opent de lichtgroep.</div>`;
+      <div class="note">Tik een kamer aan voor verlichting en verwarming. Lang indrukken opent de lichtgroep.${this._garageOn(floor)
+        ? " De garagepoort beweegt na twee tikken, op het plan of hierboven." : ""}</div>`;
+  }
+
+  /* the floor has a garage opening and the control is on (never in vacuum mode, where a tap picks rooms) */
+  _garageOn(floor) {
+    return !!this._garage?.script && this._mode !== "vacuum" && (floor.openings || []).some((o) => o.k === "garage");
+  }
+
+  _garageRow() {
+    const g = this._garage;
+    const armed = this._armed === "garage";
+    return `<button class="r ${armed ? "armed" : ""}" data-act="run" data-entity="${esc(g.script)}" data-confirm="garage" data-key="garage-row">
+      <ha-icon icon="${esc(g.icon)}"></ha-icon><span class="k">${esc(g.name)}</span>
+      <span class="v">${armed ? "Tik opnieuw om te bewegen" : "Openen of sluiten"}</span></button>`;
   }
 
   _doorRow(d) {
@@ -1571,6 +1621,7 @@ class FloorplanPanelCard extends HTMLElement {
         <ha-icon icon="mdi:motion-sensor"></ha-icon><span class="k">Activiteit</span><span class="v">${esc(v)}</span></button>`);
     }
     s.doors.forEach((d) => rows.push(this._doorRow(d)));
+    if (this._garageOn(floor)) rows.push(this._garageRow());
     s.media.forEach((m) => {
       let v = m.st ? stateText(h, m.st) : "Niet bereikbaar";
       const title = m.st?.attributes?.media_title;
