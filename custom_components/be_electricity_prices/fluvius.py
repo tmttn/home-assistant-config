@@ -67,6 +67,7 @@ restart while fluvius.be does not answer bills the figures last read.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
 from collections.abc import Awaitable, Callable, Hashable, Mapping
@@ -89,7 +90,13 @@ from .const import (
     VREG_CAPACITY_FLOOR_KW,
 )
 from .providers._parse import to_float
-from .providers._pdf import USER_AGENT, checked_request, fetch_text, read_capped
+from .providers._pdf import (
+    _TEXT_MEMO,
+    USER_AGENT,
+    checked_request,
+    fetch_text,
+    read_capped,
+)
 from .synergrid import WorkbookZip, _resolve_sheet_path, _shared_strings, sheet_rows
 
 _LOGGER = logging.getLogger(__name__)
@@ -133,7 +140,9 @@ _LISTING_TTL_S: Final = 300
 # What reading a sheet may inflate, counted on the bytes read rather than
 # the sizes the zip states (synergrid's WorkbookZip). Measured on 6 November
 # 2026 over the sheets held from 2023 to 2026: about 25 KB zipped, of which
-# the read inflates 39 to 43 KB.
+# the read inflates 39 to 43 KB. A sheet that may not inflate past it is no
+# bigger zipped, so its download is held to it too: a text memo keeps the
+# workbook whole, whether or not it parses.
 _MAX_UNPACKED_BYTES: Final = 1024 * 1024
 # Sized on the slip it catches, a factor of ten or a column read as a rate,
 # not on what the tariff ought to be.
@@ -704,11 +713,21 @@ async def _fetch_workbook(
     if sheet is None:
         return None
     url = _SITE + sheet.group(1)
+    # Kept in the text memo where one is open, in base64 under its address,
+    # beside the pages that link it: the card archive names what a parse
+    # read off the memo among a row's sources, and the row's replay reads
+    # its own workbooks back from there with no network.
+    memo = _TEXT_MEMO.get()
+    if memo is not None and url in memo:
+        return base64.b64decode(memo[url], validate=True)
     async with checked_request(
         session, url, timeout=_TIMEOUT, headers={"User-Agent": USER_AGENT}
     ) as resp:
         resp.raise_for_status()
-        return await read_capped(resp, url)
+        payload = await read_capped(resp, url, _MAX_UNPACKED_BYTES)
+    if memo is not None:
+        memo[url] = base64.b64encode(payload).decode("ascii")
+    return payload
 
 
 def _rows(payload: bytes) -> list[dict[str, str]]:
