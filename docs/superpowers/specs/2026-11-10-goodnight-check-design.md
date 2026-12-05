@@ -21,6 +21,7 @@ bedroom lights off 5 s after selecting the mode, with a 4 s transition.
 | Check | Source | Line in the push | Button |
 | --- | --- | --- | --- |
 | Doors open | `binary_sensor.openclose_{front,back,storage,living_room}_door` | 🚪 Open: Voordeur, … | — |
+| Garage door open | `binary_sensor.garagepoort_contact` | listed as "Garagepoort" in 🚪 Open | Garage dicht → `GARAGE_DOOR_CLOSE` (handled by "Garage: close the door from the push": one checked pulse, result push) |
 | Tesla unlocked (home only) | `lock.bizzylectric_doors` | 🔓 Tesla niet op slot | Op slot → `lock.lock` |
 | Tesla windows open (home only) | `binary_sensor.bizzylectric_windows`, `cover.bizzylectric_windows` | 🪟 Tesla-ramen open | Ramen dicht → `cover.close_cover` |
 | Tesla trunk open (home only) | `cover.bizzylectric_trunk` | 🚗 Tesla-koffer open | Koffer dicht → `cover.close_cover` |
@@ -55,4 +56,5 @@ still leaves a trace, so a silent night can be checked afterwards.
 
 One push to `notify.all` (both phones), title "Welterusten-check 🌙", one line per finding, tag
 `goodnight_check`. Buttons only appear for findings they can fix. Action ids are prefixed
-`GOODNIGHT_` and handled by the companion automation (`mode: queued`).
+`GOODNIGHT_` and handled by the companion automation (`mode: queued`). The one exception is the garage button: it reuses `GARAGE_DOOR_CLOSE` so the
+same safe close path (`script.garage_door_close_checked`) handles it.
