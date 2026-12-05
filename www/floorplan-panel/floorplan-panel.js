@@ -51,7 +51,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.11.0";
+const VERSION = "1.12.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -171,7 +171,7 @@ const LAMPS = {
 };
 
 /* the plan's garage opening (k: "garage") is a control: two taps run this script, one pulse on the opener;
-   the contact on the door's top panel colours the opening and the row when the door is open */
+   the contact on the door's top panel colours the opening and the row like the sensed doors: green shut, red open */
 const GARAGE = {
   script: "script.garage_door_pulse", contact: "binary_sensor.garagepoort_contact",
   name: "Garagepoort", icon: "mdi:garage-variant", icon_open: "mdi:garage-open-variant",
@@ -479,7 +479,11 @@ const STYLE = `
   .plan .gdoor .hit { fill: transparent; }
   .plan .gdoor .garage { stroke: var(--fp-text); stroke-width: 9; }
   .plan .gdoor:hover .hit, .plan .gdoor:focus-visible .hit { fill: var(--fp-quiet-hover); }
+  /* contact known: shut = solid green line, open = red, still dashed (the door is overhead); armed below wins */
+  .plan .gdoor.shut .garage { stroke: var(--fp-move); stroke-dasharray: none; }
+  .plan .gdoor.shut .cut { fill: color-mix(in srgb, var(--fp-move) 50%, var(--fp-surface)); }
   .plan .gdoor.open .garage { stroke: var(--fp-alert); }
+  .plan .gdoor.open .cut { fill: color-mix(in srgb, var(--fp-alert) 35%, var(--fp-surface)); }
   .plan .gdoor.armed .garage { stroke: var(--fp-alert); stroke-dasharray: none; }
   .plan .gdoor.armed .hit { fill: color-mix(in srgb, var(--fp-alert) 18%, transparent); }
   .plan .op.sensed .leaf { stroke: var(--fp-move); }
@@ -1146,8 +1150,8 @@ class FloorplanPanelCard extends HTMLElement {
           ? `<rect class="hit" x="${o.a}" y="${o.c - pad}" width="${o.b - o.a}" height="${o.t + 2 * pad}"/>`
           : `<rect class="hit" x="${o.c - pad}" y="${o.a}" width="${o.t + 2 * pad}" height="${o.b - o.a}"/>`;
         const armed = this._armed === "garage";
-        const open = this._garageState().open;
-        return `<g class="gdoor ${armed ? "armed" : ""} ${open ? "open" : ""}" data-act="run" data-entity="${esc(this._garage.script)}" data-confirm="garage"
+        const g = this._garageState();
+        return `<g class="gdoor ${armed ? "armed" : ""} ${g.known ? (g.open ? "open" : "shut") : ""}" data-act="run" data-entity="${esc(this._garage.script)}" data-confirm="garage"
           data-key="garage-plan" tabindex="0" role="button" aria-label="${esc(this._garage.name)}${armed ? ": tik opnieuw" : ""}">
           ${openingSvg(o, "")}${hit}<title>${esc(this._garage.name)}</title></g>`;
       }
@@ -1534,7 +1538,7 @@ class FloorplanPanelCard extends HTMLElement {
     const armed = this._armed === "garage";
     const d = this._garageState();
     const v = armed ? "Tik opnieuw om te bewegen" : d.known ? `${d.open ? "Open" : "Dicht"} · ${ago(d.since)}` : "Openen of sluiten";
-    return `<button class="r ${armed ? "armed" : d.open ? "alert" : ""}" data-act="run" data-entity="${esc(g.script)}" data-confirm="garage" data-key="garage-row">
+    return `<button class="r ${armed ? "armed" : d.open ? "alert" : d.known ? "ok" : ""}" data-act="run" data-entity="${esc(g.script)}" data-confirm="garage" data-key="garage-row">
       <ha-icon icon="${esc(d.open ? g.icon_open : g.icon)}"></ha-icon><span class="k">${esc(g.name)}</span>
       <span class="v">${esc(v)}</span></button>`;
   }
