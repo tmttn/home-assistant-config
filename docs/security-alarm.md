@@ -20,6 +20,13 @@ the automations below work alongside it.
 - When a Ring door contact (`binary_sensor.openclose_*`) is open, it does not
   try to arm (Ring rejects it, and bypass is set to "Never"); it pushes which
   doors are open instead.
+- The garage door contact (`binary_sensor.garagepoort_contact`) is not a Ring
+  sensor, so it never blocks arming. When Ring confirmed arming and the garage
+  door is still open, it pushes "Garagepoort staat open" (time-sensitive, tag
+  `garage_door`) with a "Sluit de poort" button (`GARAGE_DOOR_CLOSE`). On
+  departure "Garage: close the door when everyone has left" already tried after
+  2 minutes, so this only shows when that close failed; at night it backs up the
+  goodnight check.
 - After the arm call it waits up to 90 seconds for Ring to report `arming`,
   `armed_away` or `armed_home`. If Ring doesn't report one, it pushes a failure
   (time-sensitive), for example when ring-mqtt is briefly `unavailable`.
