@@ -2,7 +2,9 @@
  * house-panel: bespoke cards for the Overview dashboard.
  *
  *   custom:house-rooms-card    rooms with temperature, light zones and a warm glow when lit
- *   custom:house-actions-card  home actions, sleep mode, heating schemes, mode toggles
+ *   custom:house-actions-card  home actions, sleep mode, heating schemes, mode toggles. A button with
+ *                              `confirm: <text>` needs two taps: the first shows the text for 3 s, the
+ *                              second runs it (the garage door, so a stray tap moves nothing)
  *   custom:house-status-card   quiet label/value rows (security, energy, devices, schedule)
  *
  * Text is Dutch with nl-BE number and date formats, whatever language HA itself uses.
@@ -16,7 +18,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 
 const STYLE = `
   :host {
@@ -241,6 +243,14 @@ class HousePanelBase extends HTMLElement {
     const el = ev.composedPath().find((n) => n.dataset?.act);
     if (!el) return;
     const d = el.dataset;
+    if (d.confirm) {
+      const armed = this._armed === d.confirm;
+      clearTimeout(this._armTimer);
+      this._armed = armed ? null : d.confirm;
+      if (!armed) this._armTimer = setTimeout(() => { this._armed = null; this._render(); }, 3000);
+      this._render();
+      if (!armed) return;
+    }
     switch (d.act) {
       case "toggle": this._hass.callService("homeassistant", "toggle", { entity_id: d.entity }); break;
       case "all": {
@@ -437,6 +447,8 @@ const ACTIONS_STYLE = `
   }
   .btn:hover { background: var(--hp-quiet-hover); }
   .btn.wide { grid-column: 1 / -1; }
+  .btn span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .btn.armed { background: var(--hp-alert); color: #fff; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .label { font-size: 13px; font-weight: 500; color: var(--hp-muted); flex: none; }
   .stack { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
@@ -470,9 +482,11 @@ class HouseActionsCard extends HousePanelBase {
   _button(b, wide) {
     const data = { ...(b.data || {}) };
     if (b.target) data.entity_id = b.target;
-    return `<button class="btn ${wide ? "wide" : ""}" data-act="run" data-service="${esc(b.service)}"
-        data-data='${esc(JSON.stringify(data))}'>
-      <ha-icon icon="${esc(b.icon)}" style="color:${esc(b.color || "var(--hp-muted)")}"></ha-icon>${esc(b.name)}</button>`;
+    const armed = !!b.confirm && this._armed === b.name;
+    return `<button class="btn ${wide ? "wide" : ""} ${armed ? "armed" : ""}" data-act="run" data-service="${esc(b.service)}"
+        data-data='${esc(JSON.stringify(data))}' ${b.confirm ? `data-confirm="${esc(b.name)}"` : ""}>
+      <ha-icon icon="${esc(b.icon)}" style="color:${armed ? "inherit" : esc(b.color || "var(--hp-muted)")}"></ha-icon>
+      <span>${esc(armed ? b.confirm : b.name)}</span></button>`;
   }
 
   _render() {

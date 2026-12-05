@@ -2,7 +2,7 @@
  * mobile-panel: one bespoke card that is the whole phone dashboard.
  *
  *   custom:mobile-panel-card   five tabs behind a bottom tab bar:
- *     Home      greeting, people, what needs attention, live numbers, home actions, lights on, cameras
+ *     Home      greeting, people, what needs attention, live numbers, home actions, garage door, lights on, cameras
  *     Rooms     every room with light zones, scenes and a thermostat stepper; curtain, vacuum, washer
  *     Security  alarm modes, doors, motion, cameras, device batteries
  *     Energy    live use / solar / grid, a 12-hour chart, today and this month, prices
@@ -23,7 +23,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.1.0";
+const VERSION = "1.2.0";
 
 const E = {
   weather: "weather.home",
@@ -42,6 +42,7 @@ const E = {
   vacuum_water: "binary_sensor.robot_vacuum_water_shortage",
   curtain: "cover.curtain_controller_curtain",
   espresso: "switch.espresso_machine",
+  garage: "script.garage_door_pulse", // one pulse on the opener: open, stop, close, stop in turn
   // energy
   grid: "sensor.p1_meter_active_power", // W, + import / − export
   solar: "sensor.sb3_0_1av_41_570_grid_power", // W, inverter AC output (power_production_now is a forecast)
@@ -949,12 +950,17 @@ class MobilePanelCard extends HTMLElement {
         <button data-act="run" data-service="script.turn_on" data-data='${esc(JSON.stringify({ entity_id: "script.reset_adaptive_lighting" }))}'>Herstel</button></div>`
       : "";
     const offArmed = this._armed === "everything-off";
+    const garageArmed = this._armed === "garage";
     const actionsCard = `<div class="card stack">
       <div class="actions">${acts}</div>
       <div class="lbl">Slaapstand</div><div class="seg">${sleepSeg}</div>
       <div class="lbl">Modi</div><div class="pills">${modes}</div>
       <div class="lbl">Verwarming</div><div class="pills">${heat}</div>
       ${manual}
+      <button class="ctl2 ${garageArmed ? "confirm" : ""}" data-act="run" ${this._confirmAttrs("garage")} data-service="script.turn_on"
+        data-data='${esc(JSON.stringify({ entity_id: e.garage }))}'>
+        <ha-icon icon="mdi:garage-variant"></ha-icon><span class="t">Garagepoort<small>${garageArmed
+          ? "Tik opnieuw om de poort te bewegen" : "Openen of sluiten"}</small></span></button>
       <button class="wide ${offArmed ? "armed" : ""}" data-act="run" ${this._confirmAttrs("everything-off")} data-service="script.turn_on"
         data-data='${esc(JSON.stringify({ entity_id: "script.turn_off_everything_non_automatic" }))}'>
         <ha-icon icon="mdi:power"></ha-icon>${offArmed ? "Tik opnieuw om alles uit te zetten" : "Alles uit"}</button>
