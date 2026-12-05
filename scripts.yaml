@@ -19,7 +19,8 @@ start_spotify_playlist_of_nearest_person:
     data:
       media_player:
         entity_id: '{{ entity_id }}'
-      spotify_uri: 'spotify:playlist:{{ states("sensor.favorite_playlist_of_nearest_person") }}'
+      spotify_uri: spotify:playlist:{{ states("sensor.favorite_playlist_of_nearest_person")
+        }}
       data:
         random: true
         shuffle: true
@@ -200,13 +201,12 @@ reset_adaptive_lighting:
   mode: single
 color_loop_bathroom:
   alias: Color loop bathroom
-  description: >-
-    Cycle the bathroom lights through the colour wheel, one full turn per
-    minute. Turn the script on to start the loop. It stops when the script is turned
-    off or the bathroom lights are switched off. When it stops, the UI automation
+  description: 'Cycle the bathroom lights through the colour wheel, one full turn
+    per minute. Turn the script on to start the loop. It stops when the script is
+    turned off or the bathroom lights are switched off. When it stops, the UI automation
     "Light: color loop bathroom restore" hands the lights back to Adaptive Lighting
     (a cancelled script cannot run cleanup steps itself). Replaces the old time_pattern
-    automation that fired every second.
+    automation that fired every second.'
   icon: mdi:looks
   mode: single
   max_exceeded: silent
@@ -350,3 +350,29 @@ washing_machine_remote_start:
           note: The machine no longer accepts a remote start.
   mode: single
   icon: mdi:washing-machine
+garage_door_pulse:
+  alias: Garagepoort bedienen
+  description: 'One pulse on the Sommer opener''s push-button input (step mode: open-stop-close-stop).
+    The Shelly releases the relay itself after 1 s (auto_off); the guard turns it
+    off if that did not happen. mode single drops repeated taps while a pulse runs.'
+  icon: mdi:garage-variant
+  mode: single
+  max_exceeded: silent
+  sequence:
+  - action: switch.turn_on
+    target:
+      entity_id: switch.garagepoort_relais
+    note: 'Plain ON: on_time is ignored on Shelly fw 2.2.0, the device''s auto_off
+      (1 s) ends the pulse.'
+  - delay:
+      seconds: 2
+  - if:
+    - condition: state
+      entity_id: switch.garagepoort_relais
+      state: 'on'
+    then:
+    - action: switch.turn_off
+      target:
+        entity_id: switch.garagepoort_relais
+    note: 'Guard: never leave the push-button input closed if auto_off was lost (e.g.
+      a Zigbee firmware reset).'
