@@ -4,7 +4,9 @@
  *   custom:house-rooms-card    rooms with temperature, light zones and a warm glow when lit
  *   custom:house-actions-card  home actions, sleep mode, heating schemes, mode toggles. A button with
  *                              `confirm: <text>` needs two taps: the first shows the text for 3 s, the
- *                              second runs it (the garage door, so a stray tap moves nothing)
+ *                              second runs it (the garage door, so a stray tap moves nothing). A button
+ *                              with `entity` follows that entity: `states: { <state>: { name, icon,
+ *                              color } }` overrides the button per state (garage door: open / closed)
  *   custom:house-status-card   quiet label/value rows (security, energy, devices, schedule)
  *
  * Text is Dutch with nl-BE number and date formats, whatever language HA itself uses.
@@ -18,7 +20,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.5.0";
+const VERSION = "1.6.0";
 
 const STYLE = `
   :host {
@@ -475,6 +477,7 @@ class HouseActionsCard extends HousePanelBase {
     return [
       ...(c.selects || []).map((s) => s.entity),
       ...(c.toggles || []).map((t) => t.entity),
+      ...[...(c.buttons || []), ...(c.wide || [])].map((b) => b.entity).filter(Boolean),
       ...((c.manual && c.manual.switches) || []),
     ];
   }
@@ -482,11 +485,13 @@ class HouseActionsCard extends HousePanelBase {
   _button(b, wide) {
     const data = { ...(b.data || {}) };
     if (b.target) data.entity_id = b.target;
+    // the arm key stays b.name, so a state change between the two taps keeps the button armed
     const armed = !!b.confirm && this._armed === b.name;
+    const look = { ...b, ...((b.entity && b.states?.[this._hass.states[b.entity]?.state]) || {}) };
     return `<button class="btn ${wide ? "wide" : ""} ${armed ? "armed" : ""}" data-act="run" data-service="${esc(b.service)}"
         data-data='${esc(JSON.stringify(data))}' ${b.confirm ? `data-confirm="${esc(b.name)}"` : ""}>
-      <ha-icon icon="${esc(b.icon)}" style="color:${armed ? "inherit" : esc(b.color || "var(--hp-muted)")}"></ha-icon>
-      <span>${esc(armed ? b.confirm : b.name)}</span></button>`;
+      <ha-icon icon="${esc(look.icon)}" style="color:${armed ? "inherit" : esc(look.color || "var(--hp-muted)")}"></ha-icon>
+      <span>${esc(armed ? b.confirm : look.name)}</span></button>`;
   }
 
   _render() {
