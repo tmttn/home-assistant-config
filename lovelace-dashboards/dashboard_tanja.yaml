@@ -122,6 +122,16 @@ views:
         type: custom:button-card
       mode: horizontal
       type: custom:stack-in-card
+    - entity: cover.garage_door
+      features:
+      - type: cover-open-close
+      features_position: inline
+      icon: mdi:garage-variant
+      name: Garagepoort
+      tap_action:
+        action: more-info
+      type: tile
+      vertical: false
   - cards:
     - heading: Verlichting & planning
       type: heading
