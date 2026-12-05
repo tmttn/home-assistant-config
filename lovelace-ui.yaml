@@ -1,13 +1,4 @@
 ---
-#-
-#  _                _                            _
-# | | _____   _____| | __ _  ___ ___       _   _(_)
-# | |/ _ \ \ / / _ \ |/ _` |/ __/ _ \_____| | | | |
-# | | (_) \ V /  __/ | (_| | (_|  __/_____| |_| | |
-# |_|\___/ \_/ \___|_|\__,_|\___\___|      \__,_|_|
-#
-#
-#- from github.com/tmttn/home-assistant-config
 background: var(--background-image)
 decluttering_templates:
   automation_template:
@@ -221,9 +212,17 @@ views:
         target: script.leaving
       - color: '#6fa8dc'
         confirm: Tik opnieuw
+        entity: cover.garage_door
         icon: mdi:garage-variant
         name: Garagepoort
         service: script.turn_on
+        states:
+          closed:
+            name: Poort openen
+          open:
+            color: var(--hp-alert)
+            icon: mdi:garage-open-variant
+            name: Poort sluiten
         target: script.garage_door_pulse
       - color: var(--hp-alert)
         icon: mdi:power
@@ -294,6 +293,8 @@ views:
             - Woonkamerdeur
           - - binary_sensor.openclose_storage_door
             - Bergingsdeur
+          - - binary_sensor.garagepoort_contact
+            - Garagepoort
           name: Deuren
           type: doors
         title: Beveiliging
