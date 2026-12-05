@@ -23,7 +23,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 
 const E = {
   weather: "weather.home",
@@ -43,6 +43,7 @@ const E = {
   curtain: "cover.curtain_controller_curtain",
   espresso: "switch.espresso_machine",
   garage: "script.garage_door_pulse", // one pulse on the opener: open, stop, close, stop in turn
+  garage_door: "cover.garage_door", // open / closed from the door's contact; the button above still pulses
   // energy
   grid: "sensor.p1_meter_active_power", // W, + import / − export
   solar: "sensor.sb3_0_1av_41_570_grid_power", // W, inverter AC output (power_production_now is a forecast)
@@ -88,11 +89,13 @@ const BINS = [
   ["Restafval", "sensor.limburg_net_restafval"],
 ];
 
+/* [contact, name, optional [open icon, closed icon]] */
 const DOORS = [
   ["binary_sensor.openclose_front_door", "Voordeur"],
   ["binary_sensor.openclose_back_door", "Achterdeur"],
   ["binary_sensor.openclose_living_room_door", "Woonkamerdeur"],
   ["binary_sensor.openclose_storage_door", "Bergingsdeur"],
+  ["binary_sensor.garagepoort_contact", "Garagepoort", ["mdi:garage-open-variant", "mdi:garage-variant"]],
 ];
 
 const MOTION = [
@@ -114,6 +117,7 @@ const BATTERIES = [
   ["sensor.front_door_battery_level_2", "Deurcamera"],
   ["sensor.front_garden_battery", "Tuincamera"],
   ["sensor.porch_battery", "Portiekcamera"],
+  ["sensor.garagepoort_contact_battery", "Garagepoort"],
 ];
 
 const ACTIONS = [
@@ -655,7 +659,7 @@ class MobilePanelCard extends HTMLElement {
     switch (this._tab) {
       case "home":
         return [...base, e.weather, e.outside, e.inside, ...e.people, e.grid, e.solar, e.car_range, e.car_power,
-          e.sleep, e.guest, e.vacation, e.auto_temp, ...this._roomIds(), ...e.cost_today,
+          e.sleep, e.guest, e.vacation, e.auto_temp, e.garage_door, ...this._roomIds(), ...e.cost_today,
           "switch.adaptive_lighting_default", "switch.adaptive_lighting_half_and_full", "switch.adaptive_lighting_half_and_dim",
           ...CAMERAS.map((c) => c.snapshot)];
       case "rooms":
@@ -797,9 +801,10 @@ class MobilePanelCard extends HTMLElement {
     const out = [];
     const alarm = h.states[e.alarm]?.state;
     if (alarm === "triggered") out.push({ tone: "var(--mp-alert)", icon: "mdi:shield-alert", text: "Alarm gaat af", tab: "security", sec: true });
-    const open = DOORS.filter(([id]) => isOn(h.states[id])).map(([id, n]) => ({ n, since: h.states[id].last_changed }));
+    const open = DOORS.filter(([id]) => isOn(h.states[id]))
+      .map(([id, n, icons]) => ({ n, since: h.states[id].last_changed, icon: icons?.[0] || "mdi:door-open" }));
     if (open.length) {
-      out.push({ tone: "var(--mp-alert)", icon: "mdi:door-open", sec: true, tab: "security",
+      out.push({ tone: "var(--mp-alert)", icon: open.length === 1 ? open[0].icon : "mdi:door-open", sec: true, tab: "security",
         text: open.length === 1 ? `${open[0].n} open` : `${open.length} deuren open`,
         sub: open.length === 1 ? `Geopend ${relTime(h, open[0].since)}` : open.map((o) => o.n).join(", ") });
     }
@@ -951,6 +956,11 @@ class MobilePanelCard extends HTMLElement {
       : "";
     const offArmed = this._armed === "everything-off";
     const garageArmed = this._armed === "garage";
+    const gd = h.states[e.garage_door];
+    const gdOpen = gd?.state === "open";
+    const gdLine = gdOpen || gd?.state === "closed"
+      ? `${gdOpen ? "Open" : "Dicht"} · ${relTime(h, gd.last_changed)} · tik om te ${gdOpen ? "sluiten" : "openen"}`
+      : "Openen of sluiten";
     const actionsCard = `<div class="card stack">
       <div class="actions">${acts}</div>
       <div class="lbl">Slaapstand</div><div class="seg">${sleepSeg}</div>
@@ -959,8 +969,8 @@ class MobilePanelCard extends HTMLElement {
       ${manual}
       <button class="ctl2 ${garageArmed ? "confirm" : ""}" data-act="run" ${this._confirmAttrs("garage")} data-service="script.turn_on"
         data-data='${esc(JSON.stringify({ entity_id: e.garage }))}'>
-        <ha-icon icon="mdi:garage-variant"></ha-icon><span class="t">Garagepoort<small>${garageArmed
-          ? "Tik opnieuw om de poort te bewegen" : "Openen of sluiten"}</small></span></button>
+        <ha-icon icon="${gdOpen ? "mdi:garage-open-variant" : "mdi:garage-variant"}"></ha-icon><span class="t">Garagepoort<small>${garageArmed
+          ? "Tik opnieuw om de poort te bewegen" : esc(gdLine)}</small></span></button>
       <button class="wide ${offArmed ? "armed" : ""}" data-act="run" ${this._confirmAttrs("everything-off")} data-service="script.turn_on"
         data-data='${esc(JSON.stringify({ entity_id: "script.turn_off_everything_non_automatic" }))}'>
         <ha-icon icon="mdi:power"></ha-icon>${offArmed ? "Tik opnieuw om alles uit te zetten" : "Alles uit"}</button>
@@ -1116,11 +1126,11 @@ class MobilePanelCard extends HTMLElement {
       </div>
       <div class="note">Uitschakelen opent het klavier voor de code.</div></div>`;
 
-    const doors = DOORS.map(([id, n]) => {
+    const doors = DOORS.map(([id, n, icons = ["mdi:door-open", "mdi:door-closed"]]) => {
       const s = h.states[id];
       const open = isOn(s);
       return `<button class="r ${open ? "alert" : ""}" data-act="more-info" data-entity="${esc(id)}">
-        <ha-icon icon="${open ? "mdi:door-open" : "mdi:door-closed"}"></ha-icon><span class="k">${esc(n)}</span>
+        <ha-icon icon="${icons[open ? 0 : 1]}"></ha-icon><span class="k">${esc(n)}</span>
         <span class="v">${bad(s) ? "—" : `<b>${open ? "Open" : "Dicht"}</b> · ${esc(relTime(h, s.last_changed))}`}</span></button>`;
     }).join("");
     const motion = MOTION.map(([id, n]) => {

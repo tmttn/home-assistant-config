@@ -17,7 +17,7 @@
  *   spaces: { kitchen: { climate: climate.x } }  # shallow merge per space
  *   doors: { front: binary_sensor.x }            # door key in the plan -> contact sensor
  *   lamps: { terrace: light.x }                  # outside lamp key in the plan -> light
- *   garage: { script: script.x }                 # shallow merge onto GARAGE, false disables
+ *   garage: { script: script.x, contact: x }     # shallow merge onto GARAGE, false disables
  *   mode: vacuum                                 # mode shown first: home | vacuum (lights/climate = home)
  *   modes: [vacuum]                              # modes offered (default all; one mode hides the switch)
  *   floors: [gv]                                 # floors offered as tabs (default all)
@@ -51,7 +51,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.10.0";
+const VERSION = "1.11.0";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -170,8 +170,12 @@ const LAMPS = {
   garden: { entity: "light.front_garden_light", name: "Tuin", icon: "mdi:post-lamp" },
 };
 
-/* the plan's garage opening (k: "garage") is a control: two taps run this script, one pulse on the opener */
-const GARAGE = { script: "script.garage_door_pulse", name: "Garagepoort", icon: "mdi:garage-variant" };
+/* the plan's garage opening (k: "garage") is a control: two taps run this script, one pulse on the opener;
+   the contact on the door's top panel colours the opening and the row when the door is open */
+const GARAGE = {
+  script: "script.garage_door_pulse", contact: "binary_sensor.garagepoort_contact",
+  name: "Garagepoort", icon: "mdi:garage-variant", icon_open: "mdi:garage-open-variant",
+};
 
 /* robot vacuum: map segments per space (from the map extractor's rooms), status and maintenance entities */
 const VACUUM = {
@@ -475,6 +479,7 @@ const STYLE = `
   .plan .gdoor .hit { fill: transparent; }
   .plan .gdoor .garage { stroke: var(--fp-text); stroke-width: 9; }
   .plan .gdoor:hover .hit, .plan .gdoor:focus-visible .hit { fill: var(--fp-quiet-hover); }
+  .plan .gdoor.open .garage { stroke: var(--fp-alert); }
   .plan .gdoor.armed .garage { stroke: var(--fp-alert); stroke-dasharray: none; }
   .plan .gdoor.armed .hit { fill: color-mix(in srgb, var(--fp-alert) 18%, transparent); }
   .plan .op.sensed .leaf { stroke: var(--fp-move); }
@@ -817,6 +822,7 @@ class FloorplanPanelCard extends HTMLElement {
     }
     Object.values(this._doors).forEach((d) => add(d.entity));
     Object.values(this._lamps).forEach((l) => add(l.entity));
+    add(this._garage?.contact);
     if (this._vac) {
       const v = this._vac;
       [v.entity, v.battery, ...Object.values(v.last || {}), ...Object.values(v.current || {}),
@@ -1140,7 +1146,8 @@ class FloorplanPanelCard extends HTMLElement {
           ? `<rect class="hit" x="${o.a}" y="${o.c - pad}" width="${o.b - o.a}" height="${o.t + 2 * pad}"/>`
           : `<rect class="hit" x="${o.c - pad}" y="${o.a}" width="${o.t + 2 * pad}" height="${o.b - o.a}"/>`;
         const armed = this._armed === "garage";
-        return `<g class="gdoor ${armed ? "armed" : ""}" data-act="run" data-entity="${esc(this._garage.script)}" data-confirm="garage"
+        const open = this._garageState().open;
+        return `<g class="gdoor ${armed ? "armed" : ""} ${open ? "open" : ""}" data-act="run" data-entity="${esc(this._garage.script)}" data-confirm="garage"
           data-key="garage-plan" tabindex="0" role="button" aria-label="${esc(this._garage.name)}${armed ? ": tik opnieuw" : ""}">
           ${openingSvg(o, "")}${hit}<title>${esc(this._garage.name)}</title></g>`;
       }
@@ -1515,12 +1522,21 @@ class FloorplanPanelCard extends HTMLElement {
     return !!this._garage?.script && this._mode !== "vacuum" && (floor.openings || []).some((o) => o.k === "garage");
   }
 
+  /* the door's contact: known (on/off and the sensor reachable), open, and since when */
+  _garageState() {
+    const st = this._garage?.contact && this._hass.states[this._garage.contact];
+    const known = !!st && ["on", "off"].includes(st.state) && !this._commLost(st.entity_id);
+    return { known, open: known && st.state === "on", since: st?.last_changed };
+  }
+
   _garageRow() {
     const g = this._garage;
     const armed = this._armed === "garage";
-    return `<button class="r ${armed ? "armed" : ""}" data-act="run" data-entity="${esc(g.script)}" data-confirm="garage" data-key="garage-row">
-      <ha-icon icon="${esc(g.icon)}"></ha-icon><span class="k">${esc(g.name)}</span>
-      <span class="v">${armed ? "Tik opnieuw om te bewegen" : "Openen of sluiten"}</span></button>`;
+    const d = this._garageState();
+    const v = armed ? "Tik opnieuw om te bewegen" : d.known ? `${d.open ? "Open" : "Dicht"} · ${ago(d.since)}` : "Openen of sluiten";
+    return `<button class="r ${armed ? "armed" : d.open ? "alert" : ""}" data-act="run" data-entity="${esc(g.script)}" data-confirm="garage" data-key="garage-row">
+      <ha-icon icon="${esc(d.open ? g.icon_open : g.icon)}"></ha-icon><span class="k">${esc(g.name)}</span>
+      <span class="v">${esc(v)}</span></button>`;
   }
 
   _doorRow(d) {
