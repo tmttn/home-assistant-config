@@ -2,11 +2,16 @@
 
 A device that briefly goes unavailable over and over (weak wifi, failing
 power supply) breaks the automations that use it without ever being down
-long enough to notice. This counts each entity's drops to unavailable in a
-sliding window and sends one push when an entity reaches the threshold.
+long enough to notice. This counts each entity's drops to unavailable (or to
+Miele's `not_connected`, see CLOUD_PLATFORMS) in a sliding window and sends
+one push when an entity reaches the threshold.
 
 All entities of one device usually drop together, so alerts are collected
-for BATCH_DELAY_S seconds and sent as one message.
+for BATCH_DELAY_S seconds and sent as one message with one line per device.
+Once a device has alerted, its other entities stay quiet for COOLDOWN_S.
+
+Needs `hass_is_global: true` in the pyscript config: the entity and device
+registries tell which integration and device an entity belongs to.
 
 Counts live in memory: a restart or pyscript reload starts them from zero,
 which only delays an alert. Drops during the first STARTUP_GRACE_S seconds
@@ -17,13 +22,16 @@ import time
 
 sys.path.append("/config/pyscript")
 
-from python_modules.flap_detector import FlapDetector
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+
+from python_modules.flap_detector import Cooldown, FlapDetector, format_alert_lines
 
 # Notify entity (notify.send_message): the push is title + message only.
 NOTIFY_ENTITY = "notify.bizzyphone"
 THRESHOLD = 5  # drops to unavailable ...
 WINDOW_S = 3600  # ... within this many seconds
-COOLDOWN_S = 12 * 3600  # at most one alert per entity per 12 hours
+COOLDOWN_S = 12 * 3600  # at most one alert per device per 12 hours
 BATCH_DELAY_S = 120
 STARTUP_GRACE_S = 300
 IGNORED_DOMAINS = {
@@ -36,26 +44,41 @@ IGNORED_DOMAINS = {
     "update",
     "zone",
 }
-# Entities that drop to unavailable whenever a cloud API call fails, while the
-# device itself stays connected. Alerting on them says nothing about the
-# device's wifi or power.
-IGNORED_ENTITIES = {
-    # Miele polls filling levels from its cloud every 60 s; each timeout marks
-    # them unavailable. The washer's other entities use a push stream.
-    "sensor.washing_machine_twindos_1_level",
-    "sensor.washing_machine_twindos_2_level",
+# Integrations that mark all their entities unavailable whenever a call to
+# their cloud API fails (timeouts, HTTP 500), while the device itself stays
+# connected. Their `unavailable` says nothing about the device's wifi or power.
+CLOUD_PLATFORMS = {
+    # Miele: the washer's status sensor stays available and reports
+    # `not_connected` when the washer really loses its connection; that state
+    # is counted as a drop below.
+    "miele",
 }
+# States that mean the device itself is offline (counted like `unavailable`).
+OFFLINE_STATE = "not_connected"
 
 detector = FlapDetector(THRESHOLD, WINDOW_S, COOLDOWN_S)
+device_cooldown = Cooldown(COOLDOWN_S)
 loaded_at = time.monotonic()
 pending = {}
 flush_scheduled = False
 
 
+def registry_info(entity_id):
+    """(integration, group key, group name): the group is the entity's device."""
+    entry = er.async_get(hass).async_get(entity_id)
+    if entry is None:
+        return None, entity_id, None
+    device = dr.async_get(hass).async_get(entry.device_id) if entry.device_id else None
+    if device is None:
+        return entry.platform, entity_id, None
+    return entry.platform, device.id, device.name_by_user or device.name
+
+
 @event_trigger(
     "state_changed",
-    "new_state is not None and new_state.state == 'unavailable'"
-    " and old_state is not None and old_state.state != 'unavailable'",
+    "new_state is not None and old_state is not None"
+    " and new_state.state in ('unavailable', 'not_connected')"
+    " and old_state.state not in ('unavailable', 'not_connected')",
 )
 def flap_monitor_record(entity_id=None, new_state=None, **kwargs):
     global flush_scheduled
@@ -64,12 +87,15 @@ def flap_monitor_record(entity_id=None, new_state=None, **kwargs):
         return
     if entity_id.split(".", 1)[0] in IGNORED_DOMAINS:
         return
-    if entity_id in IGNORED_ENTITIES:
+    platform, group, group_name = registry_info(entity_id)
+    if new_state.state != OFFLINE_STATE and platform in CLOUD_PLATFORMS:
         return
     if not detector.record(entity_id, now):
         return
+    if device_cooldown.active(group, now):
+        return
     name = new_state.attributes.get("friendly_name", entity_id)
-    pending[entity_id] = (name, detector.count(entity_id, now))
+    pending[entity_id] = (group, group_name or name, name, detector.count(entity_id, now))
     if flush_scheduled:
         return
     flush_scheduled = True
@@ -81,10 +107,12 @@ def flap_monitor_record(entity_id=None, new_state=None, **kwargs):
 def flap_monitor_flush():
     if not pending:
         return
-    items = sorted(pending.items())
+    alerts = list(pending.values())
     pending.clear()
-    window_min = WINDOW_S // 60
-    lines = [f"- {name} ({count}× in {window_min} min)" for _, (name, count) in items]
+    now = time.monotonic()
+    for group, _, _, _ in alerts:
+        device_cooldown.start(group, now)
+    lines = format_alert_lines(alerts, WINDOW_S // 60)
     service.call(
         "notify",
         "send_message",

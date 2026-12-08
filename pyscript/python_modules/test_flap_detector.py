@@ -1,7 +1,7 @@
 """Run with: python3 -m pytest pyscript/python_modules/test_flap_detector.py"""
 import pytest
 
-from flap_detector import FlapDetector
+from flap_detector import Cooldown, FlapDetector, format_alert_lines
 
 
 def make():
@@ -44,3 +44,34 @@ def test_entities_are_counted_separately():
 def test_rejects_threshold_below_one():
     with pytest.raises(ValueError):
         FlapDetector(threshold=0, window_s=1, cooldown_s=1)
+
+
+def test_cooldown_is_per_key_and_expires():
+    c = Cooldown(60)
+    assert c.active("dev", 0) is False
+    c.start("dev", 0)
+    assert c.active("dev", 59) is True
+    assert c.active("other", 59) is False
+    assert c.active("dev", 60) is False
+
+
+def test_alert_lines_group_entities_of_one_device():
+    alerts = [
+        ("dev-washer", "Wasmachine", "Wasmachine Deur", 5),
+        ("dev-washer", "Wasmachine", "Wasmachine Aan/uit", 6),
+        ("dev-washer", "Wasmachine", "Wasmachine Probleem", 5),
+    ]
+    assert format_alert_lines(alerts, 60) == [
+        "- Wasmachine (3 entiteiten, 6× in 60 min)",
+    ]
+
+
+def test_alert_lines_name_a_single_entity_and_sort_by_name():
+    alerts = [
+        ("dev-z", "Zolder", "Zolder Temperatuur", 5),
+        ("sensor.x", "Garage contact", "Garage contact", 7),
+    ]
+    assert format_alert_lines(alerts, 60) == [
+        "- Garage contact (7× in 60 min)",
+        "- Zolder Temperatuur (5× in 60 min)",
+    ]
