@@ -11,6 +11,15 @@ The car runs on the core **Teslemetry** integration (since 2026-11-10). It repla
 - Subscription: Teslemetry **Access** plan, ~€32/year per vehicle. Includes streaming
   (Fleet Telemetry, no cost per update) and 500 command credits/month (command = 1, wake = 20).
   Extra credits: €2.70 per 2000, never expire. Usage is visible in the Teslemetry console.
+- Credits ran out on 2026-12-08 at 22:21, four weeks into the plan (~500 used; 1–3 December alone
+  ~235, three wakes included). The amps follow changed the amps almost every minute: it reacted to the
+  P1 meter's momentary power, so house-load noise flipped the cap between 8 and 9 A, one credit per flip.
+  Without credits every command fails (`Insufficient credits. Balance: 0`): the car keeps charging at its
+  last amps and smart charging can no longer slow, pause or stop it. That night a grid session kept 12 A
+  while 9 A fitted and set a new peak (4.8 → 5.0 kW). `sensor.teslemetry_command_credits` shows only the
+  bought balance (it read 0 for weeks while the monthly allowance lasted), so it cannot warn ahead;
+  **Energy: EV charging not responding** pushes once commands stop working. Since then the amps follow
+  smooths, holds a dead band and settles 90 s after each change (see below).
 - The Teslemetry virtual key must be paired with the car (`https://tesla.com/_ak/teslemetry.com`,
   opened on the phone with the Tesla app). Without it, commands such as charge current fail.
 - Data streams, so no polling-interval changes are needed. The integration never wakes a
@@ -72,6 +81,8 @@ logging in again; the old automation configs are in the ha-mcp `edits` backups o
 | `input_number.ev_solar_stop_surplus` | A solar session stops once `sensor.ev_solar_surplus` stays below this for 10 min (default 200 W). |
 | `sensor.capacity_peak_this_month` | Template helper (since 2026-12-01): this month's capacity-tariff peak in W, i.e. `sensor.p1_meter_peak_demand_current_month` with the 2.5 kW minimum. During a month's first 15 min, and while the P1 value has not changed since the month started, only the minimum counts (the meter still shows last month's peak then). Single source for every cap below and the peak pushes; see [Capacity tariff](#capacity-tariff). |
 | `sensor.ev_peak_safe_charging_amps` | Template helper: highest amps that keep grid import under `sensor.capacity_peak_this_month` minus 300 W, capped at the charger's max. House load = grid minus `sensor.bizzylectric_charger_current` × 230 W while charging. |
+| `sensor.p1_meter_active_power_1_min_average` | Statistics helper (since 2026-12-08): 1-min time-weighted average (`average_linear`) of `sensor.p1_meter_active_power`. The amps follow and the quarter projection read it, so a 5-second P1 spike no longer moves the amps. |
+| `sensor.p1_quarter_projected_demand` | Template helper (since 2026-12-08): where this quarter-hour's average import ends if the last minute's grid power holds = `sensor.p1_meter_active_average_demand` + 1-min grid power (export counts as 0) × remaining seconds / 900. See [Capacity tariff](#capacity-tariff). |
 
 ## Automations
 
@@ -121,7 +132,26 @@ logging in again; the old automation configs are in the ha-mcp `edits` backups o
     morning target only when it raises the stop level (target > minimum) or the deadline started the
     session, and never the solar forecast (by day the session stops at the minimum whatever the sun).
   - Ends on unplug, `complete`, car leaving home.
-- **Energy: EV charging amps follow** — every minute in solar/grid/boost sessions: amps += (target − grid) / 230 W; down at once, up ≤3 A/min, never above the charger max. Target 0 W rounded to the nearest amp (solar, since 2026-11-28; was −100 W rounded down, which left up to ~330 W export) or the peak cap rounded down (grid, boost). Each change is one Teslemetry command credit.
+- **Energy: EV charging amps follow** — every minute in solar/grid/boost sessions: amps += (target − grid) / 230 W,
+  up ≤3 A/min, never below 5 A or above the charger max. Target 0 W rounded to the nearest amp (solar, since
+  2026-11-28; was −100 W rounded down, which left up to ~330 W export) or the peak cap (grid, boost).
+  Each change is one Teslemetry command credit, so since 2026-12-08 (after the credits ran out, see above):
+  - grid = `sensor.p1_meter_active_power_1_min_average`, not the momentary P1 value;
+  - no change within 90 s of the previous one (the average still holds the old amps);
+  - grid/boost dead band: down at once, up only with ≥ 2 A headroom and then by headroom − 1, so the
+    amps no longer flip 8 ↔ 9 A on house-load noise;
+  - down steps start from the actual current (`sensor.bizzylectric_charger_current`), and no up step while
+    the car draws more than 1 A less than it is set to (it limits itself, e.g. near the charge limit);
+  - quarter budget (grid/boost): the target drops below the cap when this quarter already used more than its
+    share, so that the quarter still ends under it: target = min(cap, (cap − average so far) × 900 / remaining s),
+    between 10 s and 13 min into the quarter.
+- **Energy: EV charging not responding** (since 2026-12-08) — push (`notify.all_iphones`, tag `ev_not_responding`,
+  time-sensitive, passive in sleep mode) when, during a solar/grid/boost session at home, the car has drawn more
+  than `sensor.ev_peak_safe_charging_amps` for 5 min. The amps follow lowers within ~2 min and the 5/6 A guard pauses
+  within 2, so 5 min over means Teslemetry refuses commands (credits used up) or cannot reach the car. Advises pausing
+  in the Tesla app (that costs no credits). Uses the actual current, so a car drawing less than it is set to never
+  triggers it. Max one push per 3 h.
+- **Energy: average demand too high** — the capacity-peak push; see [Capacity tariff](#capacity-tariff).
 - **Energy: EV charging amps too high** — push (`notify.all_iphones`) when the car charges at home above `sensor.ev_peak_safe_charging_amps` for 3 min while charging natively (`idle`), with a button to lower to the peak-safe amps or to pause. Boost no longer pushes here: it pauses itself. Max one push per 30 min.
 - **Energy: EV charging amps too high actions** — handles `EV_LOWER_AMPS` / `EV_PAUSE_CHARGING`.
 - **Energy: grid export too high** — skips its nag while smart charging can absorb the surplus.
@@ -185,6 +215,32 @@ At the start of a month the cap drops to 2.2 kW, so with ~300–600 W night load
 A solar session is not guarded: at the 5 A floor it tops up from the grid until the surplus has been
 below 200 W for 10 min.
 Native charging (smart charging off, session `idle`) is not steered; it only gets the amps-too-high push.
+
+### Peak warning
+
+`sensor.p1_meter_active_average_demand` is the energy imported so far this quarter divided by 15 min
+(it climbs from ~0 at each boundary; at 22:47:51 on 2026-12-08, 171 s in at a steady 5283 W, it read
+1002 W = 5283 × 171 / 900). It therefore only crosses the peak once the new peak is certain: the old
+warning fired at 22:44:19 for the quarter that ended at 22:45. The meter resets it about 1 s before the
+boundary (22:44:59 on HA's clock).
+
+**Energy: average demand too high** (rewritten 2026-12-08) warns on `sensor.p1_quarter_projected_demand`
+instead: above `sensor.capacity_peak_this_month` for 2 min, re-checked 3 min into every quarter, above a
+4 kW floor (quiet first days of the month), someone home, no vacation. At most one push per quarter, to the
+nearest phone, critical (passive in sleep mode). Before pushing it asks whether the car alone is the excess:
+the projection without the car for the rest of the quarter = average so far + (1-min grid − car current × 230 W)
+× remaining / 900, at least 100 W under the peak.
+
+- Car is the excess, session solar/grid/boost → **no push**: the amps follow and the 5/6 A guard slow or pause
+  the car; **Energy: EV charging not responding** pushes if they cannot.
+- Car is the excess, session `idle` (native charging) → push "vertragen of pauzeren houdt het onder de piek"
+  with **Verlaag naar N A** / **Pauzeer laden** (`EV_LOWER_AMPS` / `EV_PAUSE_CHARGING`, handled by
+  *Energy: EV charging amps too high actions*).
+- House load alone is too much → push "verminder het verbruik", with "ook zonder de auto" when the car charges.
+
+Replay of 2026-12-08: from 22:31:39 the house drew ~2.5 kW next to the car's 12 A (peak-safe 9 A), so
+the projection passed 4.8 kW around 22:32 while the house alone stayed at ~2.7 kW. The new rules keep the
+peak push silent and send *not responding* at ~22:36:40, eight minutes before the quarter closed.
 
 ## Car comfort and reminders
 
