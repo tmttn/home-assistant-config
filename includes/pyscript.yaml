@@ -9,3 +9,5 @@
 #
 #- from github.com/tmttn/home-assistant-config
 allow_all_imports: true
+# flap_monitor.py reads the entity and device registries through `hass`.
+hass_is_global: true

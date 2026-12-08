@@ -6,6 +6,22 @@ pyscript. `pyscript/flap_monitor.py` feeds it state changes.
 from collections import deque
 
 
+class Cooldown:
+    """Remembers per key when it last alerted, to hold back repeat alerts."""
+
+    def __init__(self, seconds):
+        self.seconds = seconds
+        self._last = {}
+
+    def active(self, key, now):
+        """True while `key` alerted less than `seconds` before `now`."""
+        last = self._last.get(key)
+        return last is not None and now - last < self.seconds
+
+    def start(self, key, now):
+        self._last[key] = now
+
+
 class FlapDetector:
     """Counts drops to unavailable per entity in a sliding time window.
 
@@ -19,9 +35,8 @@ class FlapDetector:
             raise ValueError("threshold must be at least 1")
         self.threshold = threshold
         self.window_s = window_s
-        self.cooldown_s = cooldown_s
+        self._cooldown = Cooldown(cooldown_s)
         self._drops = {}
-        self._last_alert = {}
 
     def _prune(self, drops, now):
         while drops and now - drops[0] > self.window_s:
@@ -34,10 +49,9 @@ class FlapDetector:
         self._prune(drops, now)
         if len(drops) < self.threshold:
             return False
-        last = self._last_alert.get(entity_id)
-        if last is not None and now - last < self.cooldown_s:
+        if self._cooldown.active(entity_id, now):
             return False
-        self._last_alert[entity_id] = now
+        self._cooldown.start(entity_id, now)
         return True
 
     def count(self, entity_id, now):
@@ -47,3 +61,28 @@ class FlapDetector:
             return 0
         self._prune(drops, now)
         return len(drops)
+
+
+def format_alert_lines(alerts, window_min):
+    """One push line per device, sorted by name.
+
+    `alerts` holds a (group_key, group_name, entity_name, count) tuple per
+    flapping entity; entities of one device share a group_key. A device with
+    several flapping entities gets one line with their number and the highest
+    count, so a device that drops as a whole does not fill the push.
+    """
+    groups = {}
+    for key, group_name, entity_name, count in alerts:
+        group = groups.setdefault(key, {"name": group_name, "entities": [], "count": 0})
+        group["entities"].append(entity_name)
+        group["count"] = max(group["count"], count)
+    lines = []
+    for group in groups.values():
+        if len(group["entities"]) == 1:
+            label = group["entities"][0]
+            detail = f"{group['count']}× in {window_min} min"
+        else:
+            label = group["name"]
+            detail = f"{len(group['entities'])} entiteiten, {group['count']}× in {window_min} min"
+        lines.append((label, f"- {label} ({detail})"))
+    return [line for _, line in sorted(lines)]
