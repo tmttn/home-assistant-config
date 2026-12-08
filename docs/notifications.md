@@ -69,9 +69,10 @@ attachment. Automations listed under both tables send a plain push on one branch
 | Climate: warning when heating on and storage door open | `notify.all_iphones` | interruption level |
 | Doorbell: the doorbell has been pressed | `notify.all_iphones` | camera snapshot, interruption level |
 | Energy: EV charging amps too high | `notify.all_iphones` | buttons, tag |
+| Energy: EV charging not responding | `notify.all_iphones` | interruption level, tag |
 | Energy: EV plug reminder | `notify.all_iphones` | tag |
 | Energy: EV smart charging | `notify.all_iphones` | buttons, tag |
-| Energy: average demand too high | `sensor.nearest_iphone_notify` | interruption level |
+| Energy: average demand too high | `sensor.nearest_iphone_notify` | buttons (native charging only), interruption level |
 | Energy: grid export too high | `sensor.nearest_iphone_notify` | interruption level |
 | Energy: weekly house report | `notify.all_iphones` | tag |
 | Leaving: ask to turn off everything | `notify.all_iphones` | buttons |
