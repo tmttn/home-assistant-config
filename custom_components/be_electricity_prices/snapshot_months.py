@@ -77,8 +77,6 @@ from .snapshot_areas import _search_end, _short_of, _with_nearest_area
 from .snapshot_codec import (
     _SNAPSHOT_SCHEMA_VERSION,
     _archived_snapshot_from_dict,
-    _snapshot_from_dict,
-    _snapshot_to_dict,
 )
 from .snapshot_feed_in import reference_failed, stand_in_for_month
 from .snapshot_resolve import _resolve_snapshot
@@ -138,165 +136,6 @@ def archived_months_present(
         if cache.get(key) is not None or after_last_card(supplier, contract, month):
             out.add((month.year, month.month))
     return out
-
-
-def monthly_rows_to_store(
-    hass: HomeAssistant,
-    supplier: str,
-    contract: str,
-    region: str,
-    months: Sequence[date],
-) -> dict[str, dict[str, Any]]:
-    """Serialise this contract's SETTLED per-month archive rows for the Store.
-
-    The per-month cache lives in memory, so every Home Assistant restart used
-    to re-fetch one archived card per elapsed month. That is one PDF apiece,
-    about 25 s each for Frank Energie on a Raspberry Pi, and it is what issue
-    #88 spent its bootstrap budget on. A closed month's card is a historical
-    fact, so writing it to disk retires that cost for good rather than merely
-    moving it off the setup path.
-
-    The running month's card is never written: it can still be corrected,
-    and it is asked for again on every read anyway. A closed month's row
-    that is still provisional, waiting on the index the next card prints or
-    parsed by the archive under the schema before the running one, is
-    written marked ``_provisional`` and restored as provisional, so it is
-    asked again on its TTL exactly as in memory and never served as settled.
-    Left out, a restart in the day after a schema bump had no card for those
-    months, and its first tick, which reads the meters but may not fetch,
-    billed them on the current card until the fill landed.
-
-    A CLOSED month that came back with no card is written too, as a marker
-    carrying the instant it was asked. Establishing that costs the same
-    download and parse as a card does: Frank Energie publishes nothing for
-    March 2026 and spends 24 s saying so, and dropping the marker made every
-    restart pay it again, for ever. It is not a permanent answer: a supplier
-    publishing in arrears turns "not out yet" into a real card days later, so
-    the marker expires on the same ``_MONTHLY_PROVISIONAL_TTL`` it does in
-    memory, which the restore applies.
-
-    ``months`` bounds the write to the calendar year so far plus the signing
-    month, so a blob does not accumulate every month an entry has ever
-    walked (about 5 KB per row).
-    """
-    today = dt_util.now().date()
-    running = (today.year, today.month)
-    cache = _monthly_snapshots(hass)
-    stamped = _monthly_fetched_at(hass)
-    out: dict[str, dict[str, Any]] = {}
-    for month in months:
-        month_id = f"{month.year:04d}-{month.month:02d}"
-        cache_key = (supplier, contract, region, month_id)
-        if cache_key not in cache:
-            continue
-        snap = cache[cache_key]
-        stamp = stamped.get(cache_key)
-        if snap is None:
-            # Written on its stamp alone, so a marker with no stamp, which
-            # nothing writes today, is skipped rather than restored as
-            # ageless. Never for the running month: that one is re-asked on
-            # every tick anyway, and nor once that month has closed, since
-            # it is asked again on the first read after the close.
-            if (
-                stamp is None
-                or (month.year, month.month) >= running
-                or _asked_while_it_ran(stamp, month, today)
-            ):
-                continue
-            out[month_id] = {"_cached_at": stamp.isoformat(), "_absent": True}
-            if cache_key in _monthly_archive_skipped(hass):
-                # Established without asking the archive, which an entry
-                # restoring this marker may be allowed to ask.
-                out[month_id]["_archive_skipped"] = True
-            continue
-        if (month.year, month.month) >= running:
-            continue
-        if snap.provisional and (
-            stamp is None or _asked_while_it_ran(stamp, month, today)
-        ):
-            # Like the marker above: a row asked while its month ran answers
-            # for the running month and is asked again once it has closed.
-            continue
-        out[month_id] = _snapshot_to_dict(snap, stamp or dt_util.utcnow())
-        if snap.provisional:
-            out[month_id]["_provisional"] = True
-    return out
-
-
-def restore_monthly_rows(
-    hass: HomeAssistant,
-    supplier: str,
-    contract: str,
-    region: str,
-    rows: dict[str, Any],
-) -> int:
-    """Seed the per-month archive cache from a stored blob, returning the
-    number of months restored.
-
-    A row already in the cache is left alone: this process fetched it, which
-    outranks what the last one wrote. A row that no longer parses, or that was
-    written under an older snapshot schema, is dropped rather than migrated,
-    the same healing gate the live snapshot uses, so a parser fix reaches
-    these months as soon as ``_SNAPSHOT_SCHEMA_VERSION`` moves. And a row for
-    what is now the running month is dropped too: the file may be older than
-    the clock is, and the running month's card must be re-asked whatever the
-    disk says. A row written as provisional comes back provisional, with the
-    time it was cached, so the month cache asks for it again on its TTL.
-    """
-    today = dt_util.now().date()
-    cache = _monthly_snapshots(hass)
-    stamped = _monthly_fetched_at(hass)
-    restored = 0
-    for month_id, data in rows.items():
-        if not isinstance(month_id, str) or not isinstance(data, dict):
-            continue
-        try:
-            month = date(int(month_id[:4]), int(month_id[5:7]), 1)
-        except ValueError:
-            continue
-        cache_key = (supplier, contract, region, month_id)
-        if cache_key in cache:
-            continue
-        if data.get("_absent"):
-            # "The archive had nothing when asked", and asking again is what
-            # it costs to find out. Honour it only while the in-memory rule
-            # would have, so a card published in arrears is still picked up a
-            # day later rather than never.
-            try:
-                stamp = datetime.fromisoformat(data["_cached_at"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if dt_util.utcnow() - stamp >= _MONTHLY_PROVISIONAL_TTL:
-                continue
-            if _asked_while_it_ran(stamp, month, today):
-                continue
-            if (month.year, month.month) >= (today.year, today.month):
-                # A marker for the running month is never written, but a blob
-                # written before midnight on the 1st carries one for what has
-                # since become the running month.
-                continue
-            cache[cache_key] = None
-            stamped[cache_key] = stamp
-            if data.get("_archive_skipped") is True:
-                _monthly_archive_skipped(hass).add(cache_key)
-            restored += 1
-            continue
-        try:
-            snap = _snapshot_from_dict(data)
-        except (KeyError, ValueError, TypeError) as err:
-            _LOGGER.debug("discarding stored archive row %s: %s", month_id, err)
-            continue
-        if (month.year, month.month) >= (today.year, today.month):
-            continue
-        if data.get("_provisional") is True:
-            snap = replace(snap, provisional=True)
-        cache[cache_key] = snap
-        try:
-            stamped[cache_key] = datetime.fromisoformat(data["_cached_at"])
-        except (KeyError, TypeError, ValueError):
-            stamped[cache_key] = dt_util.utcnow()
-        restored += 1
-    return restored
 
 
 def _row_read_by_ocr(row: dict[str, Any]) -> bool:
@@ -517,6 +356,8 @@ def _archive_allowed(entry: ConfigEntry | None) -> bool:
 
 def _card_archive_may_hold(
     extractor: SupplierExtractor,
+    contract: str,
+    region: str,
     year_month: date,
     today: date,
     entry: ConfigEntry | None,
@@ -528,31 +369,39 @@ def _card_archive_may_hold(
     with no entry in hand (the shared cache's own bookkeeping) keeps the
     default. Only a closed month: the running month's card is the one being
     served live, which is what the current snapshot holds, and the
-    repository's copy of it is a day behind at best. And a supplier with no
-    archive of its own has nothing in the project's archive from before
-    ``CARD_ARCHIVE_FIRST_MONTH``: a backfill only mirrors a supplier's own
-    archive, so asking for an earlier month is a 404 a day for nothing.
+    repository's copy of it is a day behind at best. And before
+    ``CARD_ARCHIVE_FIRST_MONTH`` the project's archive holds only what a
+    backfill mirrored from a supplier's own archive, so an earlier month is
+    asked only where that archive covers the contract and the month
+    (``SupplierExtractor.month_fetcher``): any other is a 404 a day for
+    nothing.
     """
     if not _archive_allowed(entry):
         return False
     month = (year_month.year, year_month.month)
-    if month >= (today.year, today.month):
-        return False
-    return extractor.fetch_for_month is not None or month >= CARD_ARCHIVE_FIRST_MONTH
+    return month < (today.year, today.month) and (
+        month >= CARD_ARCHIVE_FIRST_MONTH
+        or extractor.month_fetcher(contract, region, year_month) is not None
+    )
 
 
 def _month_card_retrievable(
     extractor: SupplierExtractor,
+    contract: str,
+    region: str,
     year_month: date,
     today: date,
     entry: ConfigEntry | None,
 ) -> bool:
     """Whether ``_snapshot_for_month`` may find the month's own card rather
-    than hand back the current one as its proxy: from the supplier's archive,
-    or from the repository's, which holds every supplier's cards from
-    ``CARD_ARCHIVE_FIRST_MONTH`` whether or not the supplier keeps one."""
-    return extractor.fetch_for_month is not None or _card_archive_may_hold(
-        extractor, year_month, today, entry
+    than hand back the current one as its proxy: from the supplier's archive
+    where it covers the contract and the month, or from the repository's,
+    which holds every supplier's cards from ``CARD_ARCHIVE_FIRST_MONTH``
+    whether or not the supplier keeps one."""
+    return extractor.month_fetcher(
+        contract, region, year_month
+    ) is not None or _card_archive_may_hold(
+        extractor, contract, region, year_month, today, entry
     )
 
 
@@ -817,7 +666,10 @@ async def _month_row(
     fetched_at = _monthly_fetched_at(hass)
     skipped = _monthly_archive_skipped(hass)
     today = dt_util.now().date()
-    may_ask_archive = _card_archive_may_hold(extractor, year_month, today, entry)
+    fetch_for_month = extractor.month_fetcher(contract, region, year_month)
+    may_ask_archive = _card_archive_may_hold(
+        extractor, contract, region, year_month, today, entry
+    )
 
     def unasked(row: SupplierSnapshot | None) -> bool:
         """A "no card" another entry cached without asking the archive this
@@ -930,24 +782,22 @@ async def _month_row(
         if archived is not None:
             snap = archived.snapshot
             if (
-                extractor.fetch_for_month is not None
+                fetch_for_month is not None
                 and extractor.settles_on_next_card
                 and extractor.settle_month is None
                 and _awaits_settlement(archived)
             ):
                 snap = await _settled_by_supplier(
                     session,
-                    extractor.fetch_for_month,
+                    fetch_for_month,
                     contract,
                     region,
                     year_month,
                     snap,
                 )
-        if snap is None and extractor.fetch_for_month is not None:
+        if snap is None and fetch_for_month is not None:
             try:
-                snap = await extractor.fetch_for_month(
-                    session, contract, region, year_month
-                )
+                snap = await fetch_for_month(session, contract, region, year_month)
             except Exception as err:  # per-month fetch must never break the year loop
                 _LOGGER.debug(
                     "fetch_for_month failed for %s/%s/%s/%s: %s",
@@ -991,7 +841,9 @@ async def _month_row(
             if (
                 snap is None
                 and not may_ask_archive
-                and _card_archive_may_hold(extractor, year_month, today, None)
+                and _card_archive_may_hold(
+                    extractor, contract, region, year_month, today, None
+                )
             ):
                 skipped.add(cache_key)
             else:

@@ -42,6 +42,7 @@ from __future__ import annotations
 import re
 from dataclasses import fields, replace
 from datetime import date
+from statistics import median
 
 from ._parse import LINE_BREAK, SIGN_CHARS, parse_sign, to_float
 from ._pdf import vat_multiplier
@@ -300,6 +301,11 @@ def _read_energy(
 # Read from the start of the digits: tried from each digit of a long run, the
 # run was read again from every one.
 _DOT_DECIMAL_RE = re.compile(r"(?<!\d)\d+\.\d+")
+# Every number in it, a decimal comma or none at all included, for the cards
+# no dot-decimal reading pairs: February 2026's printed "0,1099 *" and
+# "+ 1,98", May's and July's a base of "+ 2". Read from the start of the
+# digits, as above.
+_MONTH_FORMULA_NUMBER_RE = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)?")
 
 
 def _consumption_month_formula(text: str) -> list[tuple[float, float]] | None:
@@ -322,14 +328,30 @@ def _consumption_month_formula(text: str) -> list[tuple[float, float]] | None:
     index = text.find("BELPEXM_RLP")
     if index < 0:
         return None
-    line_start = text.rfind("\n", 0, text.rfind("\n", 0, index)) + 1
+    line_start = text.rfind("\n", 0, index) + 1
+    previous_start = text.rfind("\n", 0, max(0, line_start - 1)) + 1
     # The formula can be the last thing on the page (Impact keeps it on one
     # line), and a missing newline after it is the end of the text, not a
     # layout this cannot read.
     after = text.find("\n", index)
     line_end = text.find("\n", after + 1) if after >= 0 else -1
-    block = re.sub(r"\s+", " ", text[line_start : line_end if line_end >= 0 else None])
-    numbers = [float(n) for n in _DOT_DECIMAL_RE.findall(block)]
+    end = line_end if line_end >= 0 else None
+    block = re.sub(r"\s+", " ", text[previous_start:end])
+    pairs = _month_formula_pairs([float(n) for n in _DOT_DECIMAL_RE.findall(block)])
+    if pairs is not None:
+        return pairs
+
+    # Older Flemish myComfort cards also print decimal commas and whole-cent
+    # bases. Include the preceding line only when it holds factors, so the
+    # fee and green contribution row cannot be mistaken for coefficients.
+    if re.search(r"\d\s*\*", text[previous_start:line_start]):
+        line_start = previous_start
+    return _month_formula_pairs(
+        [to_float(n) for n in _MONTH_FORMULA_NUMBER_RE.findall(text[line_start:end])]
+    )
+
+
+def _month_formula_pairs(numbers: list[float]) -> list[tuple[float, float]] | None:
     factors = [n for n in numbers if n < 1.0]
     bases = [n for n in numbers if n >= 1.0]
     if len(factors) != len(bases) or not factors:
@@ -909,3 +931,45 @@ def in_french(text: str) -> str:
     for pattern, french in _DUTCH_LABELS:
         text = re.sub(pattern, french, text)
     return _DUTCH_MONTH_RE.sub(lambda m: _DUTCH_MONTHS[m.group(1)], text)
+
+
+def _printed_energy_index(energy: EnergyRates) -> float | None:
+    """The index a card's month-indexed rates are printed at, solved off
+    their own formulas, or ``None`` for a leg without one.
+
+    The median of the columns, Impact having one: on some cards they solve a
+    few tenths of a EUR/MWh apart, far more than the hundredth of a cent each
+    rate is rounded to (myDrive and myEssential in Wallonia, October 2026:
+    164,26 to 164,72 across the columns), so no single one sets the month.
+    """
+    if not (isinstance(energy, VariableRates) and energy.month_indexed):
+        return None
+    indices = [
+        (rate - base) / factor
+        for rate, factor, base in (
+            (energy.current, energy.formula_factor, energy.formula_base),
+            (energy.peak, energy.formula_factor_peak, energy.formula_base_peak),
+            (
+                energy.offpeak,
+                energy.formula_factor_offpeak,
+                energy.formula_base_offpeak,
+            ),
+            (
+                energy.exclusive_night,
+                energy.formula_factor_exclusive_night,
+                energy.formula_base_exclusive_night,
+            ),
+        )
+        if rate is not None and factor and base is not None
+    ]
+    return median(indices) if indices else None
+
+
+def _printed_injection_index(injection: InjectionRates | None) -> float | None:
+    """The Belpex_M a card's feed-in rate is printed at, or ``None``."""
+    if injection is None or not injection.month_indexed:
+        return None
+    factor, base, rate = injection.factor, injection.base, injection.current
+    if not factor or base is None or rate is None:
+        return None
+    return (rate - base) / factor
