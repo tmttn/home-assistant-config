@@ -19,7 +19,8 @@ The car runs on the core **Teslemetry** integration (since 2026-11-10). It repla
   while 9 A fitted and set a new peak (4.8 → 5.0 kW). `sensor.teslemetry_command_credits` shows only the
   bought balance (it read 0 for weeks while the monthly allowance lasted), so it cannot warn ahead;
   **Energy: EV charging not responding** pushes once commands stop working. Since then the amps follow
-  smooths, holds a dead band and settles 90 s after each change (see below).
+  smooths, holds a dead band and settles 90 s after each change (see below). Extra credits were
+  bought on 2026-12-09 (balance 3999 after the first command at 00:16).
 - The Teslemetry virtual key must be paired with the car (`https://tesla.com/_ak/teslemetry.com`,
   opened on the phone with the Tesla app). Without it, commands such as charge current fail.
 - Data streams, so no polling-interval changes are needed. The integration never wakes a
@@ -151,8 +152,14 @@ logging in again; the old automation configs are in the ha-mcp `edits` backups o
   within 2, so 5 min over means Teslemetry refuses commands (credits used up) or cannot reach the car. Advises pausing
   in the Tesla app (that costs no credits). Uses the actual current, so a car drawing less than it is set to never
   triggers it. Max one push per 3 h.
+  The trigger is a template (`charger current > peak-safe amps`, for 5 min), not `numeric_state` with
+  `above: sensor.ev_peak_safe_charging_amps`: a `numeric_state` trigger only re-evaluates when its own entity
+  changes, never when the threshold entity does. On 2026-12-08 23:27–23:37 the house load dropped the peak-safe
+  amps to 6–7 A under a steady 12 A, and the first version (numeric_state) stayed silent.
 - **Energy: average demand too high** — the capacity-peak push; see [Capacity tariff](#capacity-tariff).
 - **Energy: EV charging amps too high** — push (`notify.all_iphones`) when the car charges at home above `sensor.ev_peak_safe_charging_amps` for 3 min while charging natively (`idle`), with a button to lower to the peak-safe amps or to pause. Boost no longer pushes here: it pauses itself. Max one push per 30 min.
+  Template trigger since 2026-12-09 for the same reason: the old `numeric_state` trigger on the set amps missed
+  house load rising under unchanged amps.
 - **Energy: EV charging amps too high actions** — handles `EV_LOWER_AMPS` / `EV_PAUSE_CHARGING`.
 - **Energy: grid export too high** — skips its nag while smart charging can absorb the surplus.
 
