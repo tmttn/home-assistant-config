@@ -48,13 +48,15 @@
               "tariff_card_date": "Datum der Tarifkarte",
               "contract_end_date": "Vertragsende",
               "ytd_from_contract_start": "Die Kosten dieses Jahres ab Vertragsbeginn zählen",
-              "signed_rate": "Die Zahlen meines Vertrags eingeben"
+              "signed_rate": "Die Zahlen meines Vertrags eingeben",
+              "remove_dates": "Datum der Tarifkarte und Vertragsende entfernen"
             },
             "data_description": {
               "tariff_card_date": "Der Tag Ihrer Unterschrift, wenn Ihre Karte nicht die des Monats des Lieferbeginns ist. Elegant gibt seine feste Karte innerhalb des Monats neu heraus, die festen Tarifkarten von Bolt und OCTA+ änderten sich Mitte März 2026, die variablen Tarifkarten von Bolt am 22. Juni 2026 und die von EnergyVision am 2. März und 10. November 2026: der Tag bestimmt dann, welche. Eine Verlängerung bei TotalEnergies folgt der Karte von drei Monaten zuvor: geben Sie einen Tag dieses Monats an.",
               "contract_end_date": "Dient nur einer Erinnerung an die Verlängerung.",
               "ytd_from_contract_start": "Aus: die laufenden Kosten und der Verbrauch dieses Jahres beginnen am 1. Januar. Ein: sie beginnen mit dem Vertragsbeginn, wenn dieser später liegt.",
-              "signed_rate": "Für einen Vertrag, dessen Preis von der Karte des Lieferanten abweicht oder dessen Karte nicht zu finden ist. Der nächste Schritt fragt danach."
+              "signed_rate": "Für einen Vertrag, dessen Preis von der Karte des Lieferanten abweicht oder dessen Karte nicht zu finden ist. Der nächste Schritt fragt danach.",
+              "remove_dates": "Ein Datumsfeld lässt sich nicht leeren: Schalten Sie dies ein, um beide Daten beim Speichern zu entfernen."
             }
           }
         }
@@ -78,11 +80,11 @@
           "daily_compare": "Alle Verträge täglich vergleichen"
         },
         "data_description": {
-          "annual_consumption_kwh": "In kWh, von Ihrer letzten Jahresrechnung. Wird verwendet, bis Ihr Gaszähler ein volles Jahr an Messwerten hat.",
+          "annual_consumption_kwh": "In kWh, von Ihrer letzten Jahresrechnung, ohne Tausendertrennzeichen: 11280, nicht 11.280. Wird verwendet, bis Ihr Gaszähler ein volles Jahr an Messwerten hat.",
           "caliber": "Steht auf Ihrem Gaszähler; die meisten Haushalte haben einen G4 oder G6. Er bestimmt eine Brüsseler Abgabe.",
           "gas_meter": "Der Sensor, der Ihren Gasverbrauch zählt, in m³ oder kWh. Leer lassen, um den aus dem Energie-Dashboard zu verwenden.",
           "conversion_factor": "Wie viele kWh ein m³ Gas wert ist, steht auf Ihrer Rechnung (etwa 11 bis 12, zum Beispiel 11,6). Leer lassen, wenn Sie ihn nicht haben: Sie wählen dann Ihre Gasübernahmestation.",
-          "card_archive": "Tarifkarten aus dem Archiv dieses Projekts auf GitHub holen, wenn die des Lieferanten nicht lesbar sind oder nicht mehr veröffentlicht werden. Nur Lieferant, Vertrag, Region und Monat werden gesendet. Liest außerdem einmal täglich den MwSt.-Satz, auf den sich die archivierten Karten einigen, für die Preise, die eine Karte ohne Satz angibt, und die aus einem Vertrag übernommenen Zahlen, die föderalen Abgaben, die das Archiv für die Monate aufbewahrt hat, die das Gesetz und der Tarif des FÖD Finanzen nicht mehr nennen, sowie für einen eigenen Eintrag, der sein Netz aus dem Tarifblatt seines Netzbetreibers übernimmt, das Netz, das das Archiv für einen Monat aufbewahrt hat, den das Blatt nicht mehr nennt. Ausgeschaltet kontaktiert die Integration GitHub nicht und behält die Tabellen, die sie zuletzt gelesen hat, als die Option an war; ein MwSt.-Satz, den eine Karte nicht angibt, ist sonst 6 %.",
+          "card_archive": "Tarifkarten aus dem Archiv dieses Projekts auf GitHub holen, wenn die des Lieferanten nicht lesbar sind oder nicht mehr veröffentlicht werden. Nur Lieferant, Vertrag, Region und Monat werden gesendet. Liest außerdem einmal täglich den MwSt.-Satz, auf den sich die archivierten Karten einigen, für die Preise, die eine Karte ohne Satz angibt, und die aus einem Vertrag übernommenen Zahlen, die föderalen Abgaben, die das Archiv für die Monate aufbewahrt hat, die das Gesetz und der Tarif des FÖD Finanzen nicht mehr nennen, sowie für einen eigenen Eintrag, der sein Netz aus dem Tarifblatt seines Netzbetreibers übernimmt, oder einen eingestellten Vertrag, der nach dem Jahr seiner letzten Karte abgerechnet wird, das Netz, das das Archiv für einen Monat aufbewahrt hat, den das Blatt nicht mehr nennt. Ausgeschaltet kontaktiert die Integration GitHub nicht und behält die Tabellen, die sie zuletzt gelesen hat, als die Option an war; ein MwSt.-Satz, den eine Karte nicht angibt, ist sonst 6 %.",
           "daily_compare": "Einmal täglich alle Verträge Ihrer Region vergleichen und die größte Ersparnis als Sensor anzeigen."
         }
       },
@@ -144,6 +146,7 @@
       "stations_unavailable": "Die Liste der Übernahmestationen konnte bei Atrias nicht gelesen werden; geben Sie stattdessen den Faktor von Ihrer Rechnung ein.",
       "invalid_factor": "Geben Sie den Faktor so ein, wie er auf Ihrer Rechnung steht: eine Zahl von 9 bis 13, zum Beispiel 11,6.",
       "invalid_number": "Geben Sie eine Zahl mit Dezimalkomma oder -punkt ein, zum Beispiel 8,25. Sie kann weder negativ noch höher sein als das, was eine Karte angibt.",
+      "volume_too_small": "Ein Haushalt verbraucht mindestens 100 kWh im Jahr. Geben Sie die kWh ohne Tausendertrennzeichen ein: 11.280 wird als 11,28 kWh gelesen, geben Sie 11280 ein.",
       "card_archive_needed": "Ein Vertrag dieses Jahres ist bei einem Lieferanten, der seine Karten als Bilder veröffentlicht, die nur das Kartenarchiv des Projekts liest: schalten Sie diese Option ein."
     }
   },
@@ -195,13 +198,15 @@
               "tariff_card_date": "Datum der Tarifkarte",
               "contract_end_date": "Vertragsende",
               "ytd_from_contract_start": "Die Kosten dieses Jahres ab Vertragsbeginn zählen",
-              "signed_rate": "Die Zahlen meines Vertrags eingeben"
+              "signed_rate": "Die Zahlen meines Vertrags eingeben",
+              "remove_dates": "Datum der Tarifkarte und Vertragsende entfernen"
             },
             "data_description": {
               "tariff_card_date": "Der Tag Ihrer Unterschrift, wenn Ihre Karte nicht die des Monats des Lieferbeginns ist. Elegant gibt seine feste Karte innerhalb des Monats neu heraus, die festen Tarifkarten von Bolt und OCTA+ änderten sich Mitte März 2026, die variablen Tarifkarten von Bolt am 22. Juni 2026 und die von EnergyVision am 2. März und 10. November 2026: der Tag bestimmt dann, welche. Eine Verlängerung bei TotalEnergies folgt der Karte von drei Monaten zuvor: geben Sie einen Tag dieses Monats an.",
               "contract_end_date": "Dient nur einer Erinnerung an die Verlängerung.",
               "ytd_from_contract_start": "Aus: die laufenden Kosten und der Verbrauch dieses Jahres beginnen am 1. Januar. Ein: sie beginnen mit dem Vertragsbeginn, wenn dieser später liegt.",
-              "signed_rate": "Für einen Vertrag, dessen Preis von der Karte des Lieferanten abweicht oder dessen Karte nicht zu finden ist. Der nächste Schritt fragt danach."
+              "signed_rate": "Für einen Vertrag, dessen Preis von der Karte des Lieferanten abweicht oder dessen Karte nicht zu finden ist. Der nächste Schritt fragt danach.",
+              "remove_dates": "Ein Datumsfeld lässt sich nicht leeren: Schalten Sie dies ein, um beide Daten beim Speichern zu entfernen."
             }
           }
         }
@@ -225,11 +230,11 @@
           "daily_compare": "Alle Verträge täglich vergleichen"
         },
         "data_description": {
-          "annual_consumption_kwh": "In kWh, von Ihrer letzten Jahresrechnung. Wird verwendet, bis Ihr Gaszähler ein volles Jahr an Messwerten hat.",
+          "annual_consumption_kwh": "In kWh, von Ihrer letzten Jahresrechnung, ohne Tausendertrennzeichen: 11280, nicht 11.280. Wird verwendet, bis Ihr Gaszähler ein volles Jahr an Messwerten hat.",
           "caliber": "Steht auf Ihrem Gaszähler; die meisten Haushalte haben einen G4 oder G6. Er bestimmt eine Brüsseler Abgabe.",
           "gas_meter": "Der Sensor, der Ihren Gasverbrauch zählt, in m³ oder kWh. Leer lassen, um den aus dem Energie-Dashboard zu verwenden.",
           "conversion_factor": "Wie viele kWh ein m³ Gas wert ist, steht auf Ihrer Rechnung (etwa 11 bis 12, zum Beispiel 11,6). Leer lassen, wenn Sie ihn nicht haben: Sie wählen dann Ihre Gasübernahmestation.",
-          "card_archive": "Tarifkarten aus dem Archiv dieses Projekts auf GitHub holen, wenn die des Lieferanten nicht lesbar sind oder nicht mehr veröffentlicht werden. Nur Lieferant, Vertrag, Region und Monat werden gesendet. Liest außerdem einmal täglich den MwSt.-Satz, auf den sich die archivierten Karten einigen, für die Preise, die eine Karte ohne Satz angibt, und die aus einem Vertrag übernommenen Zahlen, die föderalen Abgaben, die das Archiv für die Monate aufbewahrt hat, die das Gesetz und der Tarif des FÖD Finanzen nicht mehr nennen, sowie für einen eigenen Eintrag, der sein Netz aus dem Tarifblatt seines Netzbetreibers übernimmt, das Netz, das das Archiv für einen Monat aufbewahrt hat, den das Blatt nicht mehr nennt. Ausgeschaltet kontaktiert die Integration GitHub nicht und behält die Tabellen, die sie zuletzt gelesen hat, als die Option an war; ein MwSt.-Satz, den eine Karte nicht angibt, ist sonst 6 %.",
+          "card_archive": "Tarifkarten aus dem Archiv dieses Projekts auf GitHub holen, wenn die des Lieferanten nicht lesbar sind oder nicht mehr veröffentlicht werden. Nur Lieferant, Vertrag, Region und Monat werden gesendet. Liest außerdem einmal täglich den MwSt.-Satz, auf den sich die archivierten Karten einigen, für die Preise, die eine Karte ohne Satz angibt, und die aus einem Vertrag übernommenen Zahlen, die föderalen Abgaben, die das Archiv für die Monate aufbewahrt hat, die das Gesetz und der Tarif des FÖD Finanzen nicht mehr nennen, sowie für einen eigenen Eintrag, der sein Netz aus dem Tarifblatt seines Netzbetreibers übernimmt, oder einen eingestellten Vertrag, der nach dem Jahr seiner letzten Karte abgerechnet wird, das Netz, das das Archiv für einen Monat aufbewahrt hat, den das Blatt nicht mehr nennt. Ausgeschaltet kontaktiert die Integration GitHub nicht und behält die Tabellen, die sie zuletzt gelesen hat, als die Option an war; ein MwSt.-Satz, den eine Karte nicht angibt, ist sonst 6 %.",
           "daily_compare": "Einmal täglich alle Verträge Ihrer Region vergleichen und die größte Ersparnis als Sensor anzeigen."
         }
       },
@@ -273,15 +278,15 @@
       },
       "compare_result": {
         "title": "Angebot",
-        "description": "Ein Jahr mit {annual_kwh} kWh nach jeder Karte in ihrer heutigen Fassung, alle Kosten inbegriffen; Ihr eigener Vertrag nach der Karte und den Zahlen, nach denen Ihr Eintrag ihn abrechnet, sobald der Eintrag seine Karte hat. Ein indexierter Vertrag wird zu seinem Indexwert dieses Monats berechnet oder, solange sein Lieferant diesen nicht veröffentlicht hat, zu dem des Vormonats, auf dem die meisten Karten beruhen; sonst zum Preis auf seiner Karte. Ein ~ markiert einen Preis, den der Monat noch verändern kann. OCR markiert eine als Bilder veröffentlichte Karte, berechnet nach der Lesung des Kartenarchivs.\n\n{table}"
+        "description": "Ein Jahr mit {annual_kwh} kWh nach jeder Karte in ihrer heutigen Fassung, alle Kosten inbegriffen; Ihr eigener Vertrag nach der Karte und den Zahlen, nach denen Ihr Eintrag ihn abrechnet, sobald der Eintrag seine Karte hat. Ein indexierter Vertrag wird zu seinem Indexwert dieses Monats berechnet oder, solange sein Lieferant diesen nicht veröffentlicht hat, zu dem des Vormonats, auf dem die meisten Karten beruhen, oder bei einem vierteljährlich veröffentlichten Index zu dem dieses oder des Vorquartals; sonst zum Preis auf seiner Karte. Ihr eigener Vertrag, auf einen anderen Index als den seiner Karte abgeschlossen, wird zum letzten Wert dieses Index berechnet, wie Ihre Kosten. Ein ~ markiert einen Preis, den der Monat noch verändern kann. OCR markiert eine als Bilder veröffentlichte Karte, berechnet nach der Lesung des Kartenarchivs. Ein † markiert ein Produkt, das nicht mehr verkauft wird.\n\n{table}"
       },
       "compare_all_result": {
         "title": "Alle Verträge, geordnet",
-        "description": "Ein Jahr mit {annual_kwh} kWh nach jeder in Ihrer Region verkauften Karte in ihrer heutigen Fassung, die günstigste zuerst, Ihr Vertrag fett und, sobald Ihr Eintrag seine Karte hat, nach der Karte und den Zahlen berechnet, nach denen der Eintrag ihn abrechnet. Ein indexierter Vertrag wird zu seinem Indexwert dieses Monats berechnet oder, solange sein Lieferant diesen nicht veröffentlicht hat, zu dem des Vormonats, auf dem die meisten Karten beruhen; sonst zum Preis auf seiner Karte. Ein ~ markiert einen Preis, den der Monat noch verändern kann. OCR markiert eine als Bilder veröffentlichte Karte, berechnet nach der Lesung des Kartenarchivs. In der Zeit nicht erreicht: {skipped}.\n\n{table}"
+        "description": "Ein Jahr mit {annual_kwh} kWh nach jeder in Ihrer Region verkauften Karte in ihrer heutigen Fassung, die günstigste zuerst, Ihr Vertrag fett und, sobald Ihr Eintrag seine Karte hat, nach der Karte und den Zahlen berechnet, nach denen der Eintrag ihn abrechnet. Ein indexierter Vertrag wird zu seinem Indexwert dieses Monats berechnet oder, solange sein Lieferant diesen nicht veröffentlicht hat, zu dem des Vormonats, auf dem die meisten Karten beruhen, oder bei einem vierteljährlich veröffentlichten Index zu dem dieses oder des Vorquartals; sonst zum Preis auf seiner Karte. Ihr eigener Vertrag, auf einen anderen Index als den seiner Karte abgeschlossen, wird zum letzten Wert dieses Index berechnet, wie Ihre Kosten. Ein ~ markiert einen Preis, den der Monat noch verändern kann. OCR markiert eine als Bilder veröffentlichte Karte, berechnet nach der Lesung des Kartenarchivs. Ein † markiert ein Produkt, das nicht mehr verkauft wird. In der Zeit nicht erreicht: {skipped}.\n\n{table}"
       },
       "compare_all_stored": {
         "title": "Alle Verträge, geordnet",
-        "description": "Die tägliche Rangliste vom {day}: ein Jahr mit {annual_kwh} kWh nach jeder in Ihrer Region verkauften Karte, die günstigste zuerst, Ihr Vertrag fett, berechnet wie im vollständigen Vergleich. Ein ~ markiert einen Preis, den der Monat noch verändern kann, OCR eine als Bilder veröffentlichte Karte, berechnet nach der Lesung des Kartenarchivs. Ein Vertrag, der nicht berechnet werden konnte, fehlt. Setzen Sie das Häkchen, um jetzt jeden Vertrag neu zu berechnen, was etwa zwei Minuten dauert.\n\n{table}",
+        "description": "Die tägliche Rangliste vom {day}: ein Jahr mit {annual_kwh} kWh nach jeder in Ihrer Region verkauften Karte, die günstigste zuerst, Ihr Vertrag fett, berechnet wie im vollständigen Vergleich. Ein ~ markiert einen Preis, den der Monat noch verändern kann, OCR eine als Bilder veröffentlichte Karte, berechnet nach der Lesung des Kartenarchivs, und ein † ein Produkt, das nicht mehr verkauft wird. Ein Vertrag, der nicht berechnet werden konnte, fehlt. Setzen Sie das Häkchen, um jetzt jeden Vertrag neu zu berechnen, was etwa zwei Minuten dauert.\n\n{table}",
         "data": {
           "price_again": "Jetzt jeden Vertrag neu berechnen"
         }
@@ -352,6 +357,7 @@
       "stations_unavailable": "Die Liste der Übernahmestationen konnte bei Atrias nicht gelesen werden; geben Sie stattdessen den Faktor von Ihrer Rechnung ein.",
       "invalid_factor": "Geben Sie den Faktor so ein, wie er auf Ihrer Rechnung steht: eine Zahl von 9 bis 13, zum Beispiel 11,6.",
       "invalid_number": "Geben Sie eine Zahl mit Dezimalkomma oder -punkt ein, zum Beispiel 8,25. Sie kann weder negativ noch höher sein als das, was eine Karte angibt.",
+      "volume_too_small": "Ein Haushalt verbraucht mindestens 100 kWh im Jahr. Geben Sie die kWh ohne Tausendertrennzeichen ein: 11.280 wird als 11,28 kWh gelesen, geben Sie 11280 ein.",
       "switch_date_invalid": "Der neue Vertrag muss nach dem 1. Januar, nach dem Beginn des aktuellen Vertrags und nach dem zuletzt erfassten Wechsel beginnen, spätestens heute. Ein Vertrag, der am 1. Januar begann, wird unter „Einstellungen bearbeiten“ eingetragen.",
       "card_archive_needed": "Ein Vertrag dieses Jahres ist bei einem Lieferanten, der seine Karten als Bilder veröffentlicht, die nur das Kartenarchiv des Projekts liest: schalten Sie diese Option ein.",
       "eneco_bill_not_a_bill": "Wählen Sie den Sensor Letzte Jahresrechnung der Eneco-Integration: Seine anderen Sensoren tragen keine Rechnung.",
@@ -483,7 +489,7 @@
     },
     "meter_unit": {
       "title": "Der Gaszähler kann nicht gelesen werden",
-      "description": "Der Gaszähler von {entry} kann nicht verwendet werden: {error}. Die laufenden Kosten behalten die zuletzt gelesenen Werte, oder bleiben unbekannt, wenn es keine gibt, bis das behoben ist."
+      "description": "Der Gaszähler von {entry} kann nicht verwendet werden: {error}. Bis das behoben ist, behalten die laufenden Kosten die zuletzt gelesenen Werte, oder bleiben unbekannt, wenn es keine gibt oder der Zähler keine Statistiken hat."
     },
     "several_meters": {
       "title": "Mehrere Gaszähler im Energie-Dashboard",

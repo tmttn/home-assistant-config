@@ -134,18 +134,27 @@ _PRO_CARDS = "https://totalenergies.be/static/marketing-documents/b2b/tariff-car
 _BASE_URL = f"{_CARDS}/latest"
 # Months whose kept cards TotalEnergies issued again after the month, with
 # the monthly block printed at another index than the month before's: every
-# card of January 2026 was uploaded again on 6 March 2026, myComfort's in
-# Flanders printed at 110,37 EUR/MWh where the card served in January printed
-# December's 87,21. Such a card settles nothing.
+# card of January 2026 was uploaded again on 6 March 2026, the Flemish and
+# Brussels ones and myEssential's in Wallonia at January's own index,
+# myComfort's in Flanders at 110,37 EUR/MWh where the card served in January
+# printed December's 87,21. The other Walloon copies still print December's
+# 87,2, but no Walloon month before 2026 is read (_WALLONIA_READ_FROM), so
+# there is no December to settle on them. Such a card settles nothing.
 _REISSUED: frozenset[date] = frozenset({date(2026, 1, 1)})
 # The first month a feed-in card was published beside each product card, and
-# so kept: before it the residential cards printed the offer themselves and
-# the professional ones printed none.
+# so kept: before it every product card printed the offer itself, the
+# professional ones included.
 _FEED_IN_CARDS_FROM = date(2026, 10, 1)
 # The Walloon cards before 2026 print their levies in a layout the parser does
 # not read ("federal energy contribution not found"): no month of theirs is
 # asked.
 _WALLONIA_READ_FROM = date(2026, 1, 1)
+# The same for one product in one region: myDynamic's Brussels cards before
+# April 2026 print their feed-in base on a line of its own, below the factor,
+# which the parser does not read ("BELPEXH formula not found").
+_READ_FROM: dict[tuple[str, str], date] = {
+    ("totalenergies_mydynamic", REGION_BRUSSELS): date(2026, 4, 1),
+}
 
 _REGION_TO_CODE: dict[str, str] = {
     REGION_FLANDERS: "VL",
@@ -173,7 +182,8 @@ class _ContractDef:
     # The first month whose card TotalEnergies keeps beside the live one, in
     # every region the product is sold in (checked on 7 December 2026; only
     # myDynamic in Wallonia starts later, in December 2025, and no Walloon
-    # card before ``_WALLONIA_READ_FROM`` is read).
+    # card before ``_WALLONIA_READ_FROM`` is read, nor one ``_READ_FROM``
+    # leaves out).
     kept_from: date = date(2025, 10, 1)
 
 
@@ -435,6 +445,7 @@ def _card_kept(contract_id: str, region: str, month: date) -> bool:
         and region in contract.regions
         and month >= contract.kept_from
         and (region != REGION_WALLONIA or month >= _WALLONIA_READ_FROM)
+        and month >= _READ_FROM.get((contract_id, region), contract.kept_from)
     )
 
 

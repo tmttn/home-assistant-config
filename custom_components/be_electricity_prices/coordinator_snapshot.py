@@ -32,9 +32,8 @@ a probe key match where the supplier offers one, a TTL otherwise."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -43,27 +42,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .brugel import cached_power_term
-from .cohort import ytd_window_start
 from .const import (
     CONF_CONTRACT,
     CONF_DSO,
     CONF_REGION,
-    CONF_SOLAR_REGIME,
     CONF_SUPPLIER,
-    MEASURED_FULL_YEAR_DAYS,
-    SOLAR_REGIME_INJECTION,
-)
-from .coordinator_persist import settings_digest
-from .energy_meters import (
-    _bills_injection,
-    _kwh_sensor_ids,
-    meter_settings,
-    noting_failed_reads,
 )
 from .excise_law import protected_excise, standard_excise
 from .fluvius import cached_network_ceiling
-from .meter_daily import _measured_kwh
-from .meter_hourly import _metered_sides
 from .providers import get as get_extractor
 from .providers._pdf import is_missing_card_error, is_transient_fetch_error
 from .providers._rates import Contract
@@ -88,8 +74,10 @@ from .snapshot_stand_ins import (
     newest_archived_card,
 )
 from .snapshot_store import (
+    SNAPSHOT_REFRESH_HOURS,
     _shared_failed_fetches,
     _SharedSnapshot,
+    failure_since,
     fetch_shared,
 )
 from .vat_rates import residential_vat, standard_vat
@@ -240,162 +228,6 @@ class _SnapshotMixin:
             self.entry.data[CONF_REGION],
         )
 
-    async def _ensure_annual_volume(self) -> None:
-        """Measure how much this household uses in a year, once a day.
-
-        Three legs price against a yearly volume (the excise band, the Flemish
-        network ceiling, a volume-tiered energy card) and the config flow only
-        ever asks a professional entry for one, so without this they all fell
-        back to the 3.500 kWh default. Measured through ``_annual_volume``, the
-        same read the compare page quotes its rows from, so a tiered card is
-        split against the volume the ranking beside it used.
-
-        Daily, not per tick: a trailing year moves by at most one day of kWh
-        between two hourly ticks, and the read walks a year of recorder
-        statistics. Kept as ``None`` while the meter has under 90 days of
-        history, which is what hands the answer back to the typed estimate
-        rather than to a winter quarter scaled by four.
-
-        Whether the figure covers a FULL year is recorded beside it, because
-        the two bands do not outrank the same things. A full year of meter
-        beats anything a business typed; a quarter scaled up to a year does
-        not, and a professional entry that stated its contracted volume was
-        having its excise band decided by a seasonally uncorrected
-        extrapolation of its winter.
-
-        Soft-fail like the profile fetches around it: the recorder can be busy
-        or mid-purge, and a yearly volume is not worth failing a tick over.
-        """
-        from .compare_quote import _annual_volume, _covers_a_year, _full_year_kwh
-
-        today = dt_util.now().date()
-        if self._annual_kwh_day == today:
-            return
-        # The settings the read starts under, which is what its figures are
-        # stored with: an edit saved while it runs reloads the entry, but
-        # this read finishes first.
-        inputs = settings_digest(self.entry)
-        # Stamped on success only, so a recorder that was busy this tick is
-        # asked again on the next one rather than leaving the entry on the
-        # default, or on nothing measured, for the rest of the day. A busy
-        # recorder seldom raises: every read answers it with no rows, which
-        # is why the failed reads are collected.
-        with noting_failed_reads() as failed:
-            try:
-                volume = await _annual_volume(
-                    self.hass,
-                    self.entry,
-                    today - timedelta(days=MEASURED_FULL_YEAR_DAYS - 1),
-                    today,
-                )
-            except Exception as err:  # never fail a tick over this
-                _LOGGER.debug(
-                    "%s: annual volume unavailable: %s", self.entry.entry_id, err
-                )
-                return
-            # The same trailing year read for the injection side where the
-            # export is SOLD, which is what a first-year feed-in bonus
-            # multiplies (entry_annual_injection_kwh). Every other entry pays
-            # nothing for it.
-            injection: float | None = None
-            if self.entry.data.get(CONF_SOLAR_REGIME) == SOLAR_REGIME_INJECTION:
-                with contextlib.suppress(Exception):
-                    injection = _full_year_kwh(
-                        await _measured_kwh(
-                            self.hass,
-                            self.entry,
-                            today - timedelta(days=MEASURED_FULL_YEAR_DAYS - 1),
-                            today,
-                            side="injection",
-                        )
-                    )
-        if failed:
-            _LOGGER.debug(
-                "%s: annual volume unavailable, the recorder did not answer for %s",
-                self.entry.entry_id,
-                meter_settings(self.hass, failed),
-            )
-            return
-        self._annual_kwh = volume.kwh if volume.measured else None
-        self._annual_kwh_full_year = volume.measured and _covers_a_year(
-            volume.days_with_data
-        )
-        self._annual_injection_kwh = injection
-        self._meter_results_inputs = inputs
-        if await self._find_meter_faults(today):
-            self._annual_kwh_day = today
-
-    async def _find_meter_faults(self, today: date) -> bool:
-        """Name the meters the bill is short of, for the Repairs card.
-
-        Read over the window the bill reads, not the trailing year of the
-        volume: a register rewired last autumn short-changes this year to date
-        only until 1 January, and a card read off the trailing year stayed up
-        for months after the bill had recovered. Once a day, with the volume,
-        and the one read that logs what a broken pair did to the bill.
-
-        The entry's own wiring is read from the day its contract started:
-        once a switch is recorded the window opens on 1 January, and the
-        days before the switch were billed on the earlier contract's wiring,
-        which ``previous_meter_faults`` checks. Reading the current sensors
-        over them named a register rewired at the switch.
-
-        False, with the verdict left as it was, when the recorder did not
-        answer for some meter: a read it failed looks like a register that
-        reported nothing, and the card would name, or stop naming, the wrong
-        sensors until the next day.
-        """
-        from .contract_periods import current_period_start, previous_meter_faults
-
-        start = current_period_start(
-            self.entry.data, ytd_window_start(self.entry, today)
-        )
-        faults: list[str] = []
-        # Registers whose side the totals sensor bills in full: named, but
-        # on their own wording, since the cost does not move.
-        covered: list[str] = []
-        with noting_failed_reads() as failed, contextlib.suppress(Exception):
-            measured = await _measured_kwh(
-                self.hass, self.entry, start, today, warn=True
-            )
-            (covered if measured.covered else faults).append(measured.pair_fault)
-            # The injection pair too, the one injection wiring whose half can
-            # go silent. Not without a solar regime: the bill does not read
-            # those meters, so a broken one leaves nothing short.
-            day_id, night_id, _total = _kwh_sensor_ids(self.entry, "injection")
-            if _bills_injection(self.entry) and day_id and night_id:
-                injected = await _measured_kwh(
-                    self.hass, self.entry, start, today, side="injection", warn=True
-                )
-                (covered if injected.covered else faults).append(injected.pair_fault)
-            # And a side that went silent under the other, which the pair
-            # check cannot see: the walks leave a silent consumption meter's
-            # days out of both sides and a silent injection meter's feed-in
-            # out, so the running cost reads low or high with nothing else to
-            # say why.
-            sides = await _metered_sides(self.hass, self.entry, start, today)
-            if sides is not None:
-                faults.extend(sides.silent)
-
-        # Once each: a consumption meter with no statistics is both a volume
-        # read on today alone and the silent side under a working feed-in.
-        # The covered registers are named only while nothing moves the cost,
-        # so the card's wording is true of every sensor it names.
-        def _names(found: list[str]) -> list[str]:
-            return [name for fault in found for name in fault.split(", ") if name]
-
-        # And the meters each contract held earlier in the year kept, each
-        # entry already naming its contract, so it is not split like the rest.
-        previous: list[str] = []
-        with noting_failed_reads() as failed_before, contextlib.suppress(Exception):
-            previous = await previous_meter_faults(self.hass, self.entry, today)
-        if failed or failed_before:
-            return False
-        names = _names(faults) + previous
-        self._register_pair_covered = not names
-        self._register_pair_fault = ", ".join(dict.fromkeys(names or _names(covered)))
-        return True
-
     def _reresolve_snapshot(self) -> None:
         """Re-apply the site facts to the card already in hand, if they moved.
 
@@ -509,12 +341,12 @@ class _SnapshotMixin:
         self._snapshot_vat = _vat_now()
         self._snapshot_excise = _excise_now()
         self._snapshot_month = _month_now()
-        # Every snapshot that reaches here was parsed by the running extractor,
-        # so this is what _save_persistent stamps. _replay_stale_snapshot is
-        # the one caller that overrides it afterwards, and it has to: without
-        # this reset an entry that had replayed once would keep writing v16
-        # even after its supplier went back to publishing text, and its cache
-        # would be rejected on every boot from then on.
+        # What _save_persistent stamps: the running schema, for every card the
+        # running extractor parsed. The replayed blob and an archive row an
+        # older parser read are stamped their own afterwards; without the reset
+        # an entry that had replayed once would keep writing v16 even after its
+        # supplier went back to publishing text, and its cache would be
+        # rejected on every boot from then on.
         self._snapshot_schema_version = _SNAPSHOT_SCHEMA_VERSION
         # A snapshot in hand supersedes the blob the schema gate rejected, so a
         # healthy entry that upgraded across a bump does not carry it for the
@@ -634,10 +466,11 @@ class _SnapshotMixin:
           * **No probe**: fall back to the time-based TTL, refetching
             when the snapshot is older than ``SNAPSHOT_REFRESH_HOURS`` (24h)
             or the card's validity, or the month its title names, has
-            passed. energie.be, Engie and Luminus take this path, and so
-            do Mega's professional cards and EnergyVision's Brussels cards,
-            whose probe has no key to give. DATS 24 never gets here: its
-            withdrawn product's probe gives a key that never changes.
+            passed. energie.be, Engie, Luminus, Dots Energy and the social
+            tariff take this path, and so do Mega's professional cards and
+            EnergyVision's Brussels cards, whose probe has no key to give.
+            DATS 24 never gets here: its withdrawn product's probe gives a
+            key that never changes.
 
         The shared (supplier, contract, region) cache short-circuits the
         same way: a probe-key match against a sibling coordinator's
@@ -735,7 +568,14 @@ class _SnapshotMixin:
             self._set_snapshot(result.row.snapshot)
             self._snapshot_fetched_at = result.row.fetched_at
             self._snapshot_probe_key = result.row.probe_key
-            self._last_error = ""
+            # A TTL match on a row older than the last failed fetch is no
+            # recovery, as on the local arm: in steady state the row is the
+            # entry's own and a failed probe takes the TTL, so clearing the
+            # failure took its Repairs card down while it still held.
+            failure = None
+            if result.source == "shared" and not result.probe_confirmed:
+                failure = failure_since(self.hass, self._shared_key(), result.row)
+            self._last_error = failure or ""
             # A card with a text layer came in, ours or a sibling's, so the
             # notice that the prices were read off a picture of the card no
             # longer holds. This is the one arm a readable card lands on,
@@ -747,8 +587,8 @@ class _SnapshotMixin:
             # sibling's card says nothing about whether the supplier answered
             # us, so resetting the consecutive-failure counter there delays
             # the "could not reach the supplier" card, or suppresses it while
-            # a quiet sibling keeps re-adopting. Clearing _last_error is
-            # right, and is what the arm this replaced did.
+            # a quiet sibling keeps re-adopting. A row fetched since clears
+            # _last_error all the same: that fetch popped the negative row.
             if result.source == "fetch":
                 # Only a real fetch satisfies a forced refresh, and only a real
                 # fetch clears the extractor issue.
@@ -876,9 +716,13 @@ class _SnapshotMixin:
         archive box unticked or the archive out of reach, and nothing stored)
         the sensors are unavailable whatever the withdrawn-product card says,
         so the missing-card card is raised to say why, and clears by itself
-        once a card is found.
+        once a card is found. A card an older parser read is asked for again
+        once a day, and a row parsed no earlier replaces it: the archive's row
+        otherwise outlived the archive's re-read of it until a restart.
         """
-        if self._snapshot is None:
+        held = self._snapshot is not None
+        older = self._snapshot_schema_version < _SNAPSHOT_SCHEMA_VERSION
+        if not held or (older and self._snapshot_age_hours() >= SNAPSHOT_REFRESH_HOURS):
             try:
                 archived = await card_of_last_month_sold(
                     self._session,
@@ -893,9 +737,11 @@ class _SnapshotMixin:
                     "card archive read failed for a withdrawn product: %s", err
                 )
                 archived = None
-            if archived is not None:
+            if archived is not None and (
+                not held or archived.schema_version >= self._snapshot_schema_version
+            ):
                 self._adopt_archived_card(archived)
-            else:
+            elif not held:
                 self._replay_stale_snapshot(f"no longer sells this product ({error})")
         self._sync_extractor_issue(
             error if self._snapshot is None else None, missing=True
@@ -945,6 +791,7 @@ class _SnapshotMixin:
         ):
             return
         self._set_snapshot(archived.snapshot)
+        self._snapshot_schema_version = archived.schema_version
         self._snapshot_fetched_at = datetime(month.year, month.month, 1, tzinfo=UTC)
         self._snapshot_probe_key = None
         self._card_read_by_ocr = archived.read_by_ocr
@@ -959,8 +806,9 @@ class _SnapshotMixin:
 
     def _adopt_archived_card(self, archived: ArchivedCard) -> None:
         """Price the entry off a row of the repository's card archive, as a
-        fallback rather than a card this entry fetched."""
+        fallback rather than a card this entry fetched, under its row's schema."""
         self._set_snapshot(archived.snapshot)
+        self._snapshot_schema_version = archived.schema_version
         self._snapshot_fetched_at = dt_util.utcnow()
         self._snapshot_probe_key = None
         self._last_error = ""

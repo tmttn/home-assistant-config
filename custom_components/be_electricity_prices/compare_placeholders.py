@@ -64,6 +64,7 @@ from .compare_quote import (
 )
 from .compare_table import (
     _card_caveats,
+    _day_ahead_note,
     _no_day_ahead,
     _populate_charts,
     _solar_note,
@@ -140,6 +141,7 @@ class _PlaceholdersMixin(OptionsFlow):
                     settlement_answer(self._compare),
                 )
             ],
+            year_basis=True,
         )
         region = hh.region
         day_start = hh.day_start
@@ -225,18 +227,20 @@ class _PlaceholdersMixin(OptionsFlow):
         # at the card's first tier however much the household actually uses:
         # 1,421 c€/kWh instead of 1,139 at 60 000 kWh/yr, overstating the
         # alternative by about 169 EUR/yr. The user's own side comes off the
-        # coordinator and IS resolved, so the comparison was biased.
-        from .snapshot_resolve import _resolve_snapshot
+        # coordinator and IS resolved, so the comparison was biased. Through
+        # the ranking's resolver (``_resolve_quoted``), which reads this year's
+        # network sheet first for a card of another year.
         from .snapshot_store import fetch_shared
 
         # Through the shared policy rather than extractor.fetch directly, but
         # asking for a fresh card: this is one quote the user explicitly asked
-        # for, and three compare targets (Engie, Luminus, energie.be) publish
-        # no probe, so adopting a cached row would quote them off a card up to
-        # a day old where this page always downloaded. The other two wins of
-        # going through the policy are kept: the per-key lock, so two dialogs
-        # on one tuple do not both download, and the write into the shared
-        # cache on success, so the coordinators can adopt what this fetched.
+        # for, and four compare targets (Engie, Luminus, energie.be, Dots
+        # Energy) publish no probe, so adopting a cached row would quote them
+        # off a card up to a day old where this page always downloaded. The
+        # other two wins of going through the policy are kept: the per-key
+        # lock, so two dialogs on one tuple do not both download, and the
+        # write into the shared cache on success, so the coordinators can
+        # adopt what this fetched.
         #
         # record_failure=False because this is a read-only page. A background
         # tick's failure is evidence about the supplier and the negative row
@@ -298,7 +302,9 @@ class _PlaceholdersMixin(OptionsFlow):
                 other_read_by_ocr = False
                 fetched_snapshot = fetched.row.snapshot
             other_raw = fetched_snapshot
-            other_snap = _resolve_snapshot(target_entry, fetched_snapshot)
+            other_snap = await self._engine._resolve_quoted(
+                target_entry, fetched_snapshot
+            )
             other_card = other_snap
             if own_contract:
                 # The household's own contract on another meter or regime is
@@ -412,6 +418,7 @@ class _PlaceholdersMixin(OptionsFlow):
                     inj_hour_weights,
                     raw_snapshot=raw_snapshot,
                     credit_year=hh.own_credit_year,
+                    year_basis=hh.year_spot is not None,
                 )
                 if current_inj_price is None and rolling_inj_kwh > 0:
                     uncredited.append(
@@ -436,6 +443,7 @@ class _PlaceholdersMixin(OptionsFlow):
                     # changes nothing reads a saving: an entry with no source
                     # holds only the year a contract it left fetched.
                     credit_year=hh.own_credit_year if own_contract else hh.credit_year,
+                    year_basis=hh.year_spot is not None,
                 )
                 if compare_inj_price is None and rolling_inj_kwh > 0:
                     uncredited.append(
@@ -498,6 +506,7 @@ class _PlaceholdersMixin(OptionsFlow):
                     inj_hour_weights,
                     raw_snapshot=raw_snapshot,
                     credit_year=hh.own_credit_year,
+                    year_basis=hh.year_spot is not None,
                 )
                 if stored_regime == SOLAR_REGIME_INJECTION
                 else None
@@ -565,9 +574,23 @@ class _PlaceholdersMixin(OptionsFlow):
                 read_by_ocr=other_read_by_ocr,
                 gaps=other_gaps,
             )
+        # What a side priced off the day-ahead price holds for its year, said
+        # only of a side the page priced.
+        for snap, supplier, per_kwh in (
+            (current_snapshot, current[CONF_SUPPLIER], current_per_kwh),
+            (other_snap, self._compare[CONF_SUPPLIER], other_per_kwh),
+        ):
+            if per_kwh is not None:
+                caveats.append(
+                    _day_ahead_note(
+                        snap,
+                        _label_for_supplier(supplier),
+                        year=hh.year_spot is not None,
+                    )
+                )
         # Once each: the own contract quoted against itself is one card on
         # both sides, and its every caveat read twice in a row.
-        caveats = list(dict.fromkeys(caveats))
+        caveats = [note for note in dict.fromkeys(caveats) if note]
         if own_gaps.day_ahead or other_gaps.day_ahead:
             caveats.append(_no_day_ahead(own_gaps.day_ahead, other_gaps.day_ahead))
         rewired = _meters_rewired(self.config_entry, today_local)
@@ -642,13 +665,14 @@ class _PlaceholdersMixin(OptionsFlow):
         # as the current_year_cost sensor prices it. The quoted side takes
         # one of two paths:
         #   1. Archive-capable pairs, both suppliers keeping a month archive
-        #      (every scraped supplier but Ecofix, TotalEnergies and Dots
-        #      Energy today),
+        #      back to the window's first day (every scraped supplier but
+        #      Ecofix and Dots Energy today, TotalEnergies from the first
+        #      card of each product it kept and the parser reads),
         #      with a spot-priced side only once the entry's day-ahead cache
         #      covers the window: the same engine against its snapshot chain,
         #      so per-month tariff transitions and the proration model the
         #      user's actual bill uses apply to both sides. Most accurate.
-        #   2. Everything else (a side without an archive, the custom
+        #   2. Everything else (a side without such an archive, the custom
         #      supplier, a spot-priced side whose spots are missing): the
         #      simple "current rate * ytd_kwh + pro-rated fees" model.
         from .contract_periods import (

@@ -47,12 +47,14 @@ from homeassistant.util import dt as dt_util
 from .cohort import signing_month_snapshot, ytd_window_start
 from .compare_inputs import (
     _credit_year,
+    _draw_year_spot,
     _effective_regime,
     _HouseholdQuote,
     _label_for_contract,
     _label_for_supplier,
     _months_billed,
     _quote_entry,
+    _spots_cover_a_year,
     _target_dso_mode,
 )
 from .compare_quote import (
@@ -94,7 +96,7 @@ from .const import (
 )
 from .contract_periods import billed_from, previous_periods
 from .day_night import day_start_for
-from .energy_meters import _kwh_sensor_ids
+from .energy_meters import _kwh_sensor_ids, memoise_meter_reads
 from .flow_contracts import _contract_has_spot_injection, _contract_kind
 from .meter_daily import _measured_kwh
 from .meter_hourly import (
@@ -106,7 +108,7 @@ from .pricing import MeterType
 from .providers import get as get_extractor
 from .providers import settlement_answer
 from .providers.base import SupplierSnapshot
-from .snapshot_resolve import analog_meter
+from .snapshot_resolve import analog_meter, ensure_delivery_year_sheet
 from .spot_stats import own_day_ahead
 from .ytd_legs import _days_through
 
@@ -160,7 +162,27 @@ class _HouseholdMixin:
     config_entry: ConfigEntry
     hass: HomeAssistant
 
-    def _target_side(
+    async def _resolve_quoted(
+        self, entry: ConfigEntry, snap: SupplierSnapshot
+    ) -> SupplierSnapshot:
+        """``snap`` resolved for ``entry``, a quote's proxy, once this year's
+        network sheet is read for a card that prices another year.
+
+        A December card still quoted in January bills the new year's network
+        off that sheet (``network_year``), as the entry's own card does on the
+        tick, which reads it for its own card alone. Unread here, a supplier
+        late with its January card was quoted and ranked on the old year's
+        network. Each reader keeps the sheet per area and year, so a sweep
+        reads it once however many of its rows ask.
+        """
+        from .snapshot_resolve import _resolve_snapshot
+
+        await ensure_delivery_year_sheet(
+            async_get_clientsession(self.hass), entry.data, snap, dt_util.now().year
+        )
+        return _resolve_snapshot(entry, snap)
+
+    async def _target_side(
         self,
         hh: Any,
         supplier: str,
@@ -192,10 +214,9 @@ class _HouseholdMixin:
         energy and then bills the network off the standard columns.
 
         The card is resolved per entry (VAT, excise band, volume tranche,
-        settlement grid) the way every other quote path resolves it.
+        settlement grid, and the network of this year for a card of another,
+        :meth:`_resolve_quoted`) the way every other quote path resolves it.
         """
-        from .snapshot_resolve import _resolve_snapshot
-
         kind = _contract_kind(supplier, contract, quarter_hourly=quarter_hourly)
         meter: MeterType = (
             METER_DYNAMIC if kind in SMART_METER_CONTRACT_KINDS else hh.current_meter
@@ -208,13 +229,15 @@ class _HouseholdMixin:
             quarter_hourly=quarter_hourly,
             meter=meter,
         )
-        return meter, dso_mode, target_entry, _resolve_snapshot(target_entry, snap)
+        resolved = await self._resolve_quoted(target_entry, snap)
+        return meter, dso_mode, target_entry, resolved
 
     async def _resolve_household(
         self,
         coord: Any,
         *,
         candidates: Sequence[tuple[str, str, bool]],
+        year_basis: bool = False,
     ) -> _HouseholdQuote:
         """Everything a quote needs that does not depend on which contract is
         being quoted.
@@ -228,6 +251,13 @@ class _HouseholdMixin:
 
         ``candidates`` is read for one decision only: whether any row will
         need day-ahead spots, because that window is fetched here and shared.
+
+        ``year_basis`` prices a per-slot energy leg on the past year of
+        day-ahead held, each hour weighted by what the household drew in it
+        (``_draw_year_spot``), where a full year of both is held: the one-off
+        quote asks it. The ranking keeps the window, the period its
+        month-indexed rows are priced on (the running month), so rows of one
+        table stay on comparable prices.
 
         Only the household's own meter is resolved here, on
         ``current_meter``: the target's is the quote's, so a mono household's
@@ -359,11 +389,13 @@ class _HouseholdMixin:
                 )
             except Exception:  # degrade to '-' for the dynamic side
                 pass
-        # For the ANNUAL estimate a dynamic contract's all-in is
-        # factor*spot + base, linear in spot, so the time-averaged yearly
-        # bill equals the breakdown at the MEAN spot over the fetched
-        # day-ahead window. Use that rather than an instantaneous spot so
-        # the estimate doesn't reflect whichever minute the dialog opened
+        # A dynamic contract's all-in is factor*spot + base, linear in spot,
+        # so its year bills the year's spot weighted by consumption. The
+        # one-off quote prices it on the past year held (``year_spot`` below);
+        # this window's mean stands in short of a full year and on the
+        # ranking, and the page says which (``_day_ahead_note``). A mean
+        # rather than an instantaneous spot, so
+        # the figure does not follow whichever minute the dialog opened in
         # (Belgian day-ahead swings from negative to >0.30 EUR/kWh intraday).
         avg_spot = sum(spot_dict.values()) / len(spot_dict) if spot_dict else None
 
@@ -571,9 +603,19 @@ class _HouseholdMixin:
         # The household's own hour-of-day consumption shape, so a time-of-use
         # card is quoted on the kWh it actually bills rather than on clock
         # hours. Reads only entry.data, so the _QuoteEntry proxy is safe here.
-        hour_weights = await _measured_hour_weights(
-            self.hass, self.config_entry, year_ago, today_local
-        )
+        history = getattr(coord, "_historical_spots", None) or {}
+        drawn = None
+        with memoise_meter_reads({}):
+            hour_weights = await _measured_hour_weights(
+                self.hass, self.config_entry, year_ago, today_local
+            )
+            # The hours behind that shape, read off the same rows, for the
+            # year a per-slot leg is quoted on; only where it can be priced.
+            if year_basis and need_spot and _spots_cover_a_year(history, today_local):
+                drawn = await _measured_hourly(
+                    self.hass, self.config_entry, year_ago, today_local
+                )
+        year_spot = _draw_year_spot(history, drawn, today_local) if drawn else None
         # And the export shape, for a per-slot feed-in credit. Averaging those
         # slots by duration credits the overnight block, which is a third of
         # the clock and produces nothing. Kept per hour too: a static card's
@@ -594,6 +636,7 @@ class _HouseholdMixin:
             stored_regime=stored_regime,
             spot_dict=spot_dict,
             avg_spot=avg_spot,
+            year_spot=year_spot,
             spot_key=spot_key,
             spot_keyless=spot_keyless,
             hour_weights=hour_weights,
@@ -649,7 +692,6 @@ class _HouseholdMixin:
                 regime=regime,
                 day_start=day_start,
             )
-        history = getattr(coord, "_historical_spots", None) or {}
         credit_year = _credit_year(history, export, today_local)
         return _HouseholdQuote(
             region=region,
@@ -709,6 +751,7 @@ class _HouseholdMixin:
             export_rate_for=spots.export_rate_for,
             credit_year=credit_year,
             own_credit_year=credit_year if own_day_ahead(current, history) else None,
+            year_spot=year_spot,
         )
 
     async def _ocr_fallback(

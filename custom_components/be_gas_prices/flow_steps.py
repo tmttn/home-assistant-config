@@ -127,14 +127,16 @@ from .providers import get as get_extractor
 from .providers._parse import finite_number
 from .providers._rates import Contract
 
-# The date fields a household may blank to remove.
+# The contract's dates: one that comes back empty is removed.
 _DATE_FIELDS = (CONF_CONTRACT_START_DATE, CONF_TARIFF_CARD_DATE, CONF_CONTRACT_END_DATE)
 
-# The contract form's folded section, what it stores, and its choice to
-# type the contract's figures, which is not stored.
+# The contract form's folded section, what it stores, its choice to type
+# the contract's figures and its box removing the folded dates, which the
+# frontend's date fields cannot empty. The last two are not stored.
 _ADVANCED = "advanced"
 _ADVANCED_KEYS = (CONF_TARIFF_CARD_DATE, CONF_CONTRACT_END_DATE, CONF_YTD_FROM_CONTRACT_START)
 _SIGNED_RATE = "signed_rate"
+_REMOVE_DATES = "remove_dates"
 
 
 def _suppliers_for(region: str) -> list[SelectOptionDict]:
@@ -199,6 +201,11 @@ def _decimal_selector(suffix: str | None = None) -> TextSelector:
 # Belgian card's: c EUR/kWh, or EUR a year for a fee.
 _SIGNED_MAX = 1000.0
 _CUSTOM_MAX = 10_000.0
+
+# The smallest yearly volume taken, in kWh, below any household's: the
+# number field reads a Belgian thousands dot as a decimal point, so 11.280
+# kWh comes as 11.28.
+_VOLUME_MIN = 100.0
 
 # Digits with a decimal comma or point, as bills and contracts print them.
 _DECIMAL_TEXT = re.compile(r"\d+(?:[.,]\d+)?", re.ASCII)
@@ -399,6 +406,9 @@ class _FlowSteps:
             given = {k: v for k, v in user_input.items() if k != _ADVANCED}
             given.update(user_input.get(_ADVANCED, {}))
             signed = bool(given.pop(_SIGNED_RATE, False))
+            if given.pop(_REMOVE_DATES, False):
+                for key in _DATE_FIELDS[1:]:
+                    given.pop(key, None)
             stale = self._old_contract_terms(given)
             for key in stale:
                 given.pop(key, None)
@@ -450,6 +460,8 @@ class _FlowSteps:
         has_figures = not no_figures and any(key in self._data for key in MANUAL_RATE_KEYS)
         if not no_figures:
             advanced[vol.Optional(_SIGNED_RATE, default=has_figures)] = BooleanSelector()
+        if any(self._data.get(key) for key in _DATE_FIELDS[1:]):
+            advanced[vol.Optional(_REMOVE_DATES, default=False)] = BooleanSelector()
         # Folded unless the entry already uses one of them.
         folded = not has_figures and not any(self._data.get(key) for key in _ADVANCED_KEYS)
         fields: dict[Any, Any] = {
@@ -467,9 +479,9 @@ class _FlowSteps:
                 )
             ),
             vol.Optional(CONF_CONTRACT_START_DATE): DateSelector(),
-            vol.Optional(_ADVANCED, default=dict): section(
-                vol.Schema(advanced), {"collapsed": folded}
-            ),
+            # No default: the frontend fills a section that has one with
+            # the default alone, leaving out its fields' suggested dates.
+            vol.Optional(_ADVANCED): section(vol.Schema(advanced), {"collapsed": folded}),
         }
         suggested = user_input or {
             CONF_CONTRACT_START_DATE: self._data.get(CONF_CONTRACT_START_DATE),
@@ -648,11 +660,16 @@ class _FlowSteps:
         typed: Any = None
         if user_input is not None:
             user_input = dict(user_input)
-            if finite_number(user_input.get(CONF_ANNUAL_CONSUMPTION_KWH)) is None:
+            volume = finite_number(user_input.get(CONF_ANNUAL_CONSUMPTION_KWH))
+            if volume is None or volume < _VOLUME_MIN:
                 # The number field holds a value to its bounds, which a NaN
-                # passes. The frontend sends none, another client may: the
-                # entry keeps its own volume and the form comes back.
-                errors[CONF_ANNUAL_CONSUMPTION_KWH] = "invalid_number"
+                # passes: the frontend sends none, another client may. A
+                # volume under the least taken is a thousands dot read as a
+                # decimal point. Either way the entry keeps its own volume
+                # and the form comes back.
+                errors[CONF_ANNUAL_CONSUMPTION_KWH] = (
+                    "invalid_number" if volume is None else "volume_too_small"
+                )
                 user_input.pop(CONF_ANNUAL_CONSUMPTION_KWH, None)
             try:
                 user_input[CONF_CONVERSION_FACTOR] = _decimal(

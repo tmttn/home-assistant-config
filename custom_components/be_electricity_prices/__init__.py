@@ -268,11 +268,14 @@ def _remove_unprovided_entities(
 
     Judged on what each platform set out to create, never on what got added.
     Home Assistant logs a platform whose setup raises or times out and carries
-    on, so a failed platform adds nothing; removing its rows then would lose
-    every rename, area and icon the user gave them. A platform that did not
-    record its set failed before it got that far, so nothing is removed at
-    all. A disabled row is kept too: it is the user's choice, and removing it
-    would bring the entity back enabled.
+    on, so a failed platform adds nothing; removing its rows then would take
+    away entities that are still wanted until a later setup made them again.
+    Home Assistant gives a row made again the name, area, icon and disabled
+    state the removed one had (since 2025.7), so the user's settings come
+    back, but automations and dashboards would lose the entity meanwhile. A
+    platform that did not record its set failed before it got that far, so
+    nothing is removed at all. A disabled row is kept too: the user put it
+    away, and nothing is gained by removing it.
     """
     intended = coordinator.intended_unique_ids
     missing = [platform for platform in PLATFORMS if platform not in intended]
@@ -654,11 +657,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: BePricesConfigEntry) -> 
         )
 
     # Automatic backfill: only fires when the recorder has no statistics for
-    # current_price at the Jan 1 anchor, so a normal restart adds zero work,
-    # and runs once more an hour later when a card read failed or the recorder
-    # did not answer. Runs in a background task because the ENTSO-E historical
-    # fetch can take tens of seconds for a fresh install on a dynamic supplier
-    # and must not block setup.
+    # current_price, or for current_year_cost, at the Jan 1 anchor, so a
+    # normal restart adds zero work, and runs once more an hour later when a
+    # card read failed or the recorder did not answer. Runs in a background
+    # task because the ENTSO-E historical fetch can take tens of seconds for a
+    # fresh install on a dynamic supplier and must not block setup.
     entry.async_create_background_task(
         hass,
         backfill_if_missing(hass, entry),

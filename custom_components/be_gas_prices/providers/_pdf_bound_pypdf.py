@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import os
 import re
 import zlib
 from collections.abc import Iterator
@@ -66,6 +67,13 @@ from ._pdf_bound import (
 # hundred bytes of content, and the most any electricity fixture loads is
 # 321, an OCTA+ card of four pages and six forms.
 _FONT_LOAD_BYTES = 1024
+
+# What an entry of a cross-reference table counts, about what pypdf holds
+# for one: it reads every entry a table declares into its dictionaries
+# before anything else counts, 150 to 210 bytes each, so a table of
+# 1 000 000 entries, a 20 MB file, held 170 MB more and took 7,3 s. The
+# most a gas fixture's tables declare is 1303, an energie.be card.
+_TABLE_ENTRY_BYTES = 200
 
 # pypdf's font module, in its generic package from 6.20.0 and beside its
 # CMaps before.
@@ -141,6 +149,45 @@ def _copied(copy: Any) -> Any:
     return counted
 
 
+def _rebuilt(rebuild: Any) -> Any:
+    """``_rebuild_xref_table``, by which pypdf's reader rebuilds the
+    cross-reference table of a file whose table it cannot read, looking
+    through the whole file for every object and trailer and reading each,
+    counted while a card is read as the file's length decoded, before it
+    runs. With strict off, as the plain reader opens a card, pypdf rebuilds
+    it once for each generation of a table not starting at object 0 whose
+    entry it cannot read, and only the objects it read counted: 2000
+    rebuilds of a file of 1 MB took 4,3 s. Of the 228 gas fixtures, 18,
+    Luminus cards of 124 to 170 kB, have pypdf rebuild it once."""
+
+    def counted(self: Any, stream: Any, *args: Any, **kwargs: Any) -> Any:
+        reading = _READING.get()
+        if reading is not None:
+            at = stream.tell()
+            length = stream.seek(0, os.SEEK_END)
+            stream.seek(at)
+            reading.charge(length)
+        return rebuild(self, stream, *args, **kwargs)
+
+    return counted
+
+
+def _sized(handle_size: Any) -> Any:
+    """``_read_standard_xref_table__handle_size``, by which pypdf's reader
+    reads how many entries a section of a cross-reference table declares,
+    counted while a card is read as :data:`_TABLE_ENTRY_BYTES` decoded for
+    each, before pypdf reads them."""
+
+    def counted(self: Any, stream: Any, *args: Any, **kwargs: Any) -> Any:
+        size = handle_size(self, stream, *args, **kwargs)
+        reading = _READING.get()
+        if reading is not None and isinstance(size, int) and size > 0:
+            reading.charge(size * _TABLE_ENTRY_BYTES)
+        return size
+
+    return counted
+
+
 class _FileSearch:
     """``re`` as pypdf's reader module sees it, which only searches the
     whole file with it, a copy it makes each time, for an object its table
@@ -193,9 +240,11 @@ class _Shown(dict[Any, Any]):
     characters it holds past the first ``free``, as it is handed out. pypdf
     looks each code of a string up in the encoding, then each character
     that gives up in the map, where it counts, so an encoding's value counts
-    only the characters past its first. pypdf joins what a string's codes
-    give only once it has looked up the whole string, so the text it joins
-    could not be counted before it was held."""
+    only the characters past its first. From 7.3.1 it looks a code up in
+    the encoding only when the map lacks it, and :func:`_made_text` counts
+    the rest. pypdf joins what a string's codes give only once it has
+    looked up the whole string, so the text it joins could not be counted
+    before it was held."""
 
     def __init__(self, mapping: dict[Any, Any], free: int) -> None:
         super().__init__(mapping)
@@ -286,6 +335,43 @@ def _count_pypdf_text() -> None:
     font.__init__ = make
 
 
+def _made_text(make_text: Any) -> Any:
+    """``get_unicode_characters``, by which pypdf makes the text of the
+    codes of a string shown from 7.3.1, counted while a card is read: each
+    character it hands back but those the font's map and encoding counted
+    handing them out. It gives a code its font's ToUnicode map lacks what
+    the encoding gives it, no longer looked up in the map, where it
+    counted: 40 000 runs of 50 characters of Helvetica, which has no map,
+    read to 2 000 000 characters in 7,3 s."""
+
+    def counted(self: Any, codes: Any) -> Any:
+        reading = _READING.get()
+        if reading is None:
+            return make_text(self, codes)
+        before = getattr(reading, "characters", 0)
+        characters = make_text(self, codes)
+        handed = getattr(reading, "characters", 0) - before
+        _show(reading, max(sum(map(len, characters)) - handed, 0))
+        return characters
+
+    return counted
+
+
+def _count_pypdf_codes() -> None:
+    """Have pypdf count the characters of text it makes of a string's codes
+    through ``Font.get_unicode_characters``, which it has from 7.3.1, as
+    :func:`_made_text` says. Done once whatever the copy of this module,
+    over the other wrappers too where a release of either integration from
+    before put them in place without this one."""
+    font = pypdf_font.Font
+    make_text = getattr(font, "get_unicode_characters", None)
+    if make_text is None or hasattr(make_text, _MARK):
+        return
+    counted = _made_text(make_text)
+    setattr(counted, _MARK, True)
+    font.get_unicode_characters = counted
+
+
 def _count_pypdf_reader() -> None:
     """Have pypdf count as parsed, while a card is read, each byte its
     reader module passes over a byte at a time, through its
@@ -313,6 +399,35 @@ def _count_pypdf_reader() -> None:
     setattr(reader["skip_over_whitespace"], _MARK, True)
 
 
+def _count_pypdf_rebuilds() -> None:
+    """Have pypdf count each rebuild of a file's cross-reference table while
+    a card is read, as :func:`_rebuilt` says. Done once whatever the copy of
+    this module, over the other wrappers too where a release of either
+    integration from before put them in place without this one."""
+    reader = pypdf_reader.PdfReader
+    rebuild = getattr(reader, "_rebuild_xref_table", None)
+    if rebuild is None or hasattr(rebuild, _MARK):
+        return
+    counted = _rebuilt(rebuild)
+    setattr(counted, _MARK, True)
+    reader._rebuild_xref_table = counted  # type: ignore[method-assign]
+
+
+def _count_pypdf_tables() -> None:
+    """Have pypdf count the entries each section of a cross-reference table
+    declares while a card is read, as :func:`_sized` says, through the
+    method it reads that with from 6.21.2. Done once whatever the copy of
+    this module, over the other wrappers too where a release of either
+    integration from before put them in place without this one."""
+    reader = pypdf_reader.PdfReader
+    handle_size = getattr(reader, "_read_standard_xref_table__handle_size", None)
+    if handle_size is None or hasattr(handle_size, _MARK):
+        return
+    counted = _sized(handle_size)
+    setattr(counted, _MARK, True)
+    reader._read_standard_xref_table__handle_size = counted  # type: ignore[method-assign]
+
+
 def _count_pypdf_content() -> None:
     """Have pypdf count as parsed, while a card is read, each token of a
     content stream it matches through its ``generic`` module's
@@ -338,11 +453,15 @@ def _hold_pypdf_to_the_bound() -> None:
     the file through its reader module's ``read_previous_line``, every font
     map it builds through ``_parse_to_unicode`` and every loop building a
     font through its font modules' ``range``, every character of text it
-    makes as :func:`_count_pypdf_text` says, and what its reader module
-    reads as :func:`_count_pypdf_reader` says. Done once whatever the copy
-    of this module."""
+    makes as :func:`_count_pypdf_text` and :func:`_count_pypdf_codes` say,
+    and what its reader module reads as :func:`_count_pypdf_reader`,
+    :func:`_count_pypdf_rebuilds` and :func:`_count_pypdf_tables` say.
+    Done once whatever the copy of this module."""
     _count_pypdf_text()
+    _count_pypdf_codes()
     _count_pypdf_reader()
+    _count_pypdf_rebuilds()
+    _count_pypdf_tables()
     _count_pypdf_content()
     if hasattr(EncodedStreamObject.get_data, _MARK):
         return
@@ -492,9 +611,11 @@ def bounded_pypdf() -> Iterator[None]:
     hands back past its last inflate; a search of the whole file, which
     pypdf makes for each reference to an object its table lacks or
     misplaces up to 7.2.0, counts the file's length, and so does the copy
-    it makes of the file for each, once a read from 7.3.0, and for a line
-    of a table it cannot read; and a
-    font load counts
+    it makes of the file for each, once a read from 7.3.0, for a line of a
+    table it cannot read, and each rebuild of the table, up to once for
+    each generation of a table; each entry a section of a table declares
+    counts :data:`_TABLE_ENTRY_BYTES` before pypdf reads it, from 6.21.2;
+    and a font load counts
     :data:`_FONT_LOAD_BYTES`, pypdf loading the same dictionary to the same
     font once a read. LZW, run length, CCITT fax and JBIG2 are refused,
     since pypdf never decodes an image to read text, and ASCII85 past
@@ -508,11 +629,13 @@ def bounded_pypdf() -> Iterator[None]:
     card's fonts, and makes no more than :data:`_MAX_CHARACTERS`
     characters of text, each value a font's encoding or map hands it for a
     code shown counted as it is handed out, so a glyph its font maps to
-    many characters counts each. Checking a move or a string shown for the
-    line or word it starts, pypdf is handed only the last character of what
-    the page holds, which is all it reads of it. A refusal ends the read
-    where it is made: pypdf catches any Exception a form raises and goes on
-    to its next draw, and a refusal is not one.
+    many characters counts each, and from 7.3.1, which looks a code up in
+    the encoding only when the map lacks it, each character it makes of a
+    string's codes that these did not count. Checking a move or a string
+    shown for the line or word it starts, pypdf is handed only the last
+    character of what the page holds, which is all it reads of it. A
+    refusal ends the read where it is made: pypdf catches any Exception a
+    form raises and goes on to its next draw, and a refusal is not one.
     """
     with _held_to_the_bound():
         yield

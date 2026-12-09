@@ -65,7 +65,7 @@ from . import (
 )
 from .bill import IndexValue, bill_month, month_key
 from .bill_check import BillCheck
-from .compare import OwnContract, rank
+from .compare import OwnContract, quoted_leg, rank
 from .const import (
     CONF_ANNUAL_CONSUMPTION_KWH,
     CONF_CALIBER,
@@ -106,6 +106,8 @@ from .gas_meter import (
     consumption,
     daily_changes,
     discover_energy_gas_meter,
+    no_statistics_cause,
+    recorder_loaded,
     spread_outages,
     statistic_kind,
 )
@@ -626,12 +628,14 @@ class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinato
         snapshot = self._snapshot
         if snapshot is None:
             return None
+        today = dt_util.now().date()
+        leg = self._energy_for(snapshot, vat_rates.residential_vat(today))
         return OwnContract(
             self.extractor,
             self.contract,
             replace(
                 snapshot,
-                energy=self._energy_for(snapshot, vat_rates.residential_vat(dt_util.now().date())),
+                energy=quoted_leg(snapshot.energy, leg, self._index_table, month_key(today)),
             ),
             read_by_ocr=self.card_read_by_ocr,
             table=self._index_table,
@@ -753,6 +757,11 @@ class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinato
             # A recorder that did not answer is no year of no gas: the last
             # figures stand, as on setup's own tick, until a read answers.
             deferred = bool(self.meter_error)
+            if kind is None and self.meter and not deferred and recorder_loaded(self.hass):
+                # A meter that will never have statistics has no figures to
+                # hold, and the meter card says why; without a recorder its
+                # own card does.
+                self.meter_error = no_statistics_cause(self.hass, self.meter)
         if deferred:
             # No meter read: the figures the last tick that read it left,
             # those still true (_held_for), and the measured volume they
@@ -890,25 +899,24 @@ class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinato
                 if costs is None or costs.projected_year_kwh is None
                 else costs.projected_year_kwh + earlier_kwh
             )
-            if not self.meter_error:
-                # Held for the next restart's first tick, under the settings
-                # this tick started with; a recorder that failed keeps the
-                # last figures it gave.
-                self._held = {
-                    "inputs": digest,
-                    "meter": self.meter,
-                    "year": today.year,
-                    "month": month,
-                    "annual_kwh": household.annual_kwh if measured else None,
-                    "rolling_year_kwh": rolling,
-                    "current_year_cost": year_cost,
-                    "current_month_cost": month_cost,
-                    "ytd_kwh": ytd_kwh,
-                    "projected_year_end_cost": year_end_cost,
-                    "projected_year_kwh": year_end_kwh,
-                    "unpriced": list(self.unpriced_periods),
-                    "unpriced_month": list(self.unpriced_this_month),
-                }
+            # Held for the next restart's first tick, under the settings this
+            # tick started with; a recorder that failed keeps the last
+            # figures it gave, since its tick held them.
+            self._held = {
+                "inputs": digest,
+                "meter": self.meter,
+                "year": today.year,
+                "month": month,
+                "annual_kwh": household.annual_kwh if measured else None,
+                "rolling_year_kwh": rolling,
+                "current_year_cost": year_cost,
+                "current_month_cost": month_cost,
+                "ytd_kwh": ytd_kwh,
+                "projected_year_end_cost": year_end_cost,
+                "projected_year_kwh": year_end_kwh,
+                "unpriced": list(self.unpriced_periods),
+                "unpriced_month": list(self.unpriced_this_month),
+            }
         # Short of a measured year, the rolling year cost prices the volume
         # typed at setup, as the tier does. A tick that read no meter and
         # holds no figures cannot tell which one applies, and names none.

@@ -78,7 +78,7 @@
           "annual_consumption_kwh": "Geschat jaarverbruik"
         },
         "data_description": {
-          "include_vat": "Zet dit uit als je onderneming btw kan aftrekken: prijzen, vergoedingen en kosten worden dan exclusief btw gerapporteerd. Injectie volgt dezelfde keuze.",
+          "include_vat": "Zet dit uit als je onderneming btw kan aftrekken: prijzen, vergoedingen en kosten worden dan exclusief btw gerapporteerd. Injectie volgt dezelfde keuze, behalve waar de kaart de injectie vrijstelt van btw, zoals de professionele injectiekaart van TotalEnergies en de professionele Dynamic-kaart van Mega doen: die injectie wordt dan hoe dan ook vergoed zoals afgedrukt.",
           "annual_consumption_kwh": "Je jaarverbruik. De accijns wordt per schijf aangerekend (20 000 en 50 000 kWh per jaar: elk deel van het jaar aan zijn eigen tarief), en de vergelijkingen gebruiken het ook. Zodra er een volledig jaar op je meters gemeten is, wordt de meting gebruikt; 0 gebruikt de meting, of 3500 kWh zolang er geen is."
         }
       },
@@ -261,13 +261,14 @@
           "quarter_hourly": "Afrekening per kwartier"
         },
         "data_description": {
-          "quarter_hourly": "Alleen zichtbaar als je leverancier de keuze laat. Frank Energie: uit voor de uurprijzen die de tariefkaart afdrukt, aan als je je account in de app op kwartierprijzen hebt gezet. Bolt: uit voor variabel afrekenen, waarbij je maand op het RLP-gewogen maandgemiddelde wordt afgerekend, aan voor dynamisch afrekenen, waarbij elk kwartier tegen zijn eigen Belpex-waarde wordt afgerekend. De formule blijft dezelfde, alleen de marktprijs die ze leest verandert."
+          "quarter_hourly": "Alleen zichtbaar als je leverancier de keuze laat. Frank Energie: uit voor de uurprijzen die de tariefkaart afdrukt, aan als je je account in de app op kwartierprijzen hebt gezet. Bolt: uit voor variabel afrekenen, waarbij je maand wordt afgerekend op het RLP-gewogen gemiddelde van het kwartaal waarin die valt, aan voor dynamisch afrekenen, waarbij elk kwartier tegen zijn eigen Belpex-waarde wordt afgerekend. De formule blijft dezelfde, alleen de marktprijs die ze leest verandert."
         }
       }
     },
     "abort": {
       "supplier_region_unavailable": "Deze leverancier biedt geen residentiële elektriciteit aan in de gekozen regio. Begin opnieuw en kies een andere leverancier of regio.",
       "already_configured": "Een andere invoer bevraagt al dezelfde combinatie (leverancier, contract, regio, DNB). Pas die invoer aan, of kies een andere combinatie. Een exclusief-nachtcircuit is de uitzondering: dat maak je aan als een eigen extra invoer, dus het botst niet met je hoofdinvoer.",
+      "already_in_progress": "Deze combinatie (leverancier, contract, regio, DNB) wordt al ingesteld in een ander venster, tabblad of apparaat. Rond dat eerst af of sluit het. Bleef het open in een venster dat intussen gesloten is, dan wordt het gewist wanneer Home Assistant herstart.",
       "compare_no_alternative": "Geen andere leverancier of contract beschikbaar in jouw regio om mee te vergelijken.",
       "compare_done": "Vergelijking voltooid - geen wijzigingen opgeslagen."
     },
@@ -278,6 +279,7 @@
       "start_date_in_future": "De startdatum van het contract kan niet in de toekomst liggen.",
       "card_date_in_future": "De maand van de tariefkaart kan niet in de toekomst liggen.",
       "signing_day_needs_card_date": "Geef in het veld maand van de tariefkaart de dag waarop je tekende, of vink het vakje uit.",
+      "signing_day_in_future": "De dag waarop je tekende kan niet in de toekomst liggen.",
       "card_month_unread": "Deze integratie leest de tariefkaarten van dit product alleen van {first_card} tot {last_card}, dus een contract dat in die maand werd ondertekend kan ze niet berekenen. Valt de kaart die je ondertekende in die periode, vul dan haar maand in als maand van de tariefkaart: je orderbevestiging vermeldt ze. Laat anders de startdatum en de maand van de tariefkaart leeg, dan wordt het contract berekend op zijn laatste kaart, {last_card}.",
       "end_before_start": "De einddatum van het contract moet na de startdatum liggen.",
       "register_pair_incomplete": "Vul zowel het dag- als het nachtregister in, of vul in de plaats de totaalsensor in, of laat ze alle drie leeg. Met een register van het paar en geen totaal kan de kost van dit jaar je verbruik niet splitsen en valt hij terug op enkel de vaste kosten.",
@@ -308,6 +310,7 @@
       "start_date_before_switch": "De startdatum van het contract kan niet voor de laatste geregistreerde leverancierswissel van deze invoer liggen.",
       "card_date_in_future": "De maand van de tariefkaart kan niet in de toekomst liggen.",
       "signing_day_needs_card_date": "Geef in het veld maand van de tariefkaart de dag waarop je tekende, of vink het vakje uit.",
+      "signing_day_in_future": "De dag waarop je tekende kan niet in de toekomst liggen.",
       "card_month_unread": "Deze integratie leest de tariefkaarten van dit product alleen van {first_card} tot {last_card}, dus een contract dat in die maand werd ondertekend kan ze niet berekenen. Valt de kaart die je ondertekende in die periode, vul dan haar maand in als maand van de tariefkaart: je orderbevestiging vermeldt ze. Laat anders de startdatum en de maand van de tariefkaart leeg, dan wordt het contract berekend op zijn laatste kaart, {last_card}.",
       "card_date_of_other_contract": "Deze maand van de tariefkaart hoorde bij het vorige contract. Vul de maand in waarin dit contract werd ondertekend (opnieuw dezelfde maand als die nog geldt), of laat het veld leeg om de maand van de startdatum te gebruiken.",
       "end_before_start": "De einddatum van het contract moet na de startdatum liggen.",
@@ -483,7 +486,7 @@
           "annual_consumption_kwh": "Geschat jaarverbruik"
         },
         "data_description": {
-          "include_vat": "Zet dit uit als je onderneming btw kan aftrekken: prijzen, vergoedingen en kosten worden dan exclusief btw gerapporteerd. Injectie volgt dezelfde keuze.",
+          "include_vat": "Zet dit uit als je onderneming btw kan aftrekken: prijzen, vergoedingen en kosten worden dan exclusief btw gerapporteerd. Injectie volgt dezelfde keuze, behalve waar de kaart de injectie vrijstelt van btw, zoals de professionele injectiekaart van TotalEnergies en de professionele Dynamic-kaart van Mega doen: die injectie wordt dan hoe dan ook vergoed zoals afgedrukt.",
           "annual_consumption_kwh": "Je jaarverbruik. De accijns wordt per schijf aangerekend (20 000 en 50 000 kWh per jaar: elk deel van het jaar aan zijn eigen tarief), en de vergelijkingen gebruiken het ook. Zodra er een volledig jaar op je meters gemeten is, wordt de meting gebruikt; 0 gebruikt de meting, of 3500 kWh zolang er geen is."
         }
       },
@@ -677,7 +680,7 @@
           "quarter_hourly": "Afrekening per kwartier"
         },
         "data_description": {
-          "quarter_hourly": "Alleen zichtbaar als je leverancier de keuze laat. Frank Energie: uit voor de uurprijzen die de tariefkaart afdrukt, aan als je je account in de app op kwartierprijzen hebt gezet. Bolt: uit voor variabel afrekenen, waarbij je maand op het RLP-gewogen maandgemiddelde wordt afgerekend, aan voor dynamisch afrekenen, waarbij elk kwartier tegen zijn eigen Belpex-waarde wordt afgerekend. De formule blijft dezelfde, alleen de marktprijs die ze leest verandert."
+          "quarter_hourly": "Alleen zichtbaar als je leverancier de keuze laat. Frank Energie: uit voor de uurprijzen die de tariefkaart afdrukt, aan als je je account in de app op kwartierprijzen hebt gezet. Bolt: uit voor variabel afrekenen, waarbij je maand wordt afgerekend op het RLP-gewogen gemiddelde van het kwartaal waarin die valt, aan voor dynamisch afrekenen, waarbij elk kwartier tegen zijn eigen Belpex-waarde wordt afgerekend. De formule blijft dezelfde, alleen de marktprijs die ze leest verandert."
         }
       },
       "compare_direct_debit": {
@@ -697,7 +700,7 @@
           "quarter_hourly": "Afrekening per kwartier"
         },
         "data_description": {
-          "quarter_hourly": "Alleen zichtbaar als je leverancier de keuze laat. Frank Energie: uit voor de uurprijzen die de tariefkaart afdrukt, aan als je je account in de app op kwartierprijzen hebt gezet. Bolt: uit voor variabel afrekenen, waarbij je maand op het RLP-gewogen maandgemiddelde wordt afgerekend, aan voor dynamisch afrekenen, waarbij elk kwartier tegen zijn eigen Belpex-waarde wordt afgerekend. De formule blijft dezelfde, alleen de marktprijs die ze leest verandert."
+          "quarter_hourly": "Alleen zichtbaar als je leverancier de keuze laat. Frank Energie: uit voor de uurprijzen die de tariefkaart afdrukt, aan als je je account in de app op kwartierprijzen hebt gezet. Bolt: uit voor variabel afrekenen, waarbij je maand wordt afgerekend op het RLP-gewogen gemiddelde van het kwartaal waarin die valt, aan voor dynamisch afrekenen, waarbij elk kwartier tegen zijn eigen Belpex-waarde wordt afgerekend. De formule blijft dezelfde, alleen de marktprijs die ze leest verandert."
         }
       },
       "bill": {
@@ -856,7 +859,7 @@
     },
     "bill_cost": {
       "name": "Kosten van een factuur",
-      "description": "Berekent wat de meters over een reeks afgesloten dagen registreerden zoals de kosten sinds het begin van het jaar, om de factuur van een leverancier ermee te vergelijken: elke maand op haar eigen tariefkaart, en een compensatie verrekend over de hele periode. Geeft de kosten volgens de btw-regeling van de invoer, of elke dag gelezen en volledig berekend werd, de maanden waarvoor geen eigen tariefkaart gevonden werd, de maanden waarvan de kost van de groene energie zonet niet gelezen kon worden, de maanden van het lopende jaar waarvan de tarieflijst van het net zonet niet gelezen kon worden, de ondertekeningsmaand van het contract als de gevraagde dagen de maanden bereiken die op de tariefkaart van die maand aangerekend worden en die kaart zonet niet gelezen kon worden, de jaren waarvan het eigen verbruiks- of zonneprofiel zonet niet gelezen kon worden, gewogen met dat van een ander jaar of met geen enkel, de meters die de recorder niet kon lezen, en de opbouw van de berekening terug. Wijzigt niets.",
+      "description": "Berekent wat de meters over een reeks afgesloten dagen registreerden zoals de kosten sinds het begin van het jaar, om de factuur van een leverancier ermee te vergelijken: elke maand op haar eigen tariefkaart, en een compensatie verrekend over de hele periode. Geeft de kosten volgens de btw-regeling van de invoer, of elke dag gelezen en volledig berekend werd, de maanden waarvoor geen eigen tariefkaart gevonden werd, de maanden waarvan de kost van de groene energie zonet niet gelezen kon worden, de maanden van het lopende jaar waarvan de tarieflijst van het net zonet niet gelezen kon worden, de ondertekeningsmaand van het contract als de gevraagde dagen de maanden bereiken die op de tariefkaart van die maand aangerekend worden en die kaart zonet niet gelezen kon worden, de jaren waarvan het eigen verbruiks- of zonneprofiel zonet niet gelezen kon worden, gewogen met dat van een ander jaar of met geen enkel, de meters die de recorder niet kon lezen, de meters die gestopt zijn terwijl de meter van de andere richting verder registreerde, met de dagen die elk niet rapporteerde, en de opbouw van de berekening terug. Wijzigt niets.",
       "fields": {
         "entry_id": {
           "name": "Entry-ID",
@@ -1015,7 +1018,7 @@
     },
     "register_pair_incomplete": {
       "title": "Een meter van {supplier} ({contract}) registreert niet meer",
-      "description": "{entities} registreert niets, of is gestopt terwijl het andere register van zijn dag/nachtpaar, of de meter van de andere richting (verbruik of injectie), verder registreert. Een dag die niet alle verbruiksmeters rapporteren wordt aan geen enkele kant aangerekend, zodat de lopende kost van deze invoer te laag uitvalt; een dag die enkel een injectiemeter mist wordt zonder zijn injectie aangerekend, zodat de kost te hoog uitvalt. Geen andere foutmelding wijst daarop. Een register dat lang na zijn tweeling begon, zoals een register dat na een vervanging opnieuw gekoppeld werd, laat het paar pas vanaf zijn eerste dag aanrekenen: deze melding blijft dus staan tot het paar het grootste deel van het jaar dekt, tenzij een totaalsensor aan die kant in zijn plaats wordt aangerekend.\n\nControleer of de sensor nog bestaat en een state_class total_increasing heeft; werd hij hernoemd of vervangen, verwijs dan in de stap Energiemeters naar de nieuwe. Een sensor gevolgd door een leverancier en twee datums hoort bij een contract dat je eerder dit jaar had, en dat de meters behoudt die het had toen de leverancierswissel werd geregistreerd: om het naar een andere sensor te laten verwijzen, verwijder je de leverancierswissel, verbeter je de stap Energiemeters en registreer je de wissel opnieuw. Deze melding verdwijnt automatisch zodra alle meters opnieuw rapporteren."
+      "description": "{entities} registreert niets, of is gestopt terwijl het andere register van zijn dag/nachtpaar, of de meter van de andere richting (verbruik of injectie), verder registreert. Een dag die niet alle verbruiksmeters rapporteren wordt aan geen enkele kant aangerekend, zodat de lopende kost van deze invoer te laag uitvalt; een dag die enkel een injectiemeter mist wordt zonder zijn injectie aangerekend, zodat de kost te hoog uitvalt. Geen andere foutmelding wijst daarop. Een register dat lang na zijn tweeling begon, zoals een register dat na een vervanging opnieuw gekoppeld werd, laat het paar pas vanaf zijn eerste dag aanrekenen: deze melding blijft dus staan tot het paar het grootste deel van het jaar dekt, tenzij een totaalsensor aan die kant in zijn plaats wordt aangerekend.\n\nControleer of de sensor nog bestaat, ingeschakeld is, een state_class total_increasing heeft en niet uitgesloten is van de recorder; werd hij hernoemd of vervangen, verwijs dan in de stap Energiemeters naar de nieuwe. Een sensor gevolgd door een leverancier en twee datums hoort bij een contract dat je eerder dit jaar had, en dat de meters behoudt die het had toen de leverancierswissel werd geregistreerd: om het naar een andere sensor te laten verwijzen, verwijder je de leverancierswissel, verbeter je de stap Energiemeters en registreer je de wissel opnieuw. Deze melding verdwijnt automatisch zodra alle meters opnieuw rapporteren."
     },
     "register_pair_covered": {
       "title": "Een register van {supplier} ({contract}) is defect",

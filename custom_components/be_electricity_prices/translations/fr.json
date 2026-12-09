@@ -78,7 +78,7 @@
           "annual_consumption_kwh": "Consommation annuelle estimée"
         },
         "data_description": {
-          "include_vat": "Désactivez si votre entreprise récupère la TVA : les prix, redevances et coûts sont alors rapportés hors TVA. L'injection suit le même choix.",
+          "include_vat": "Désactivez si votre entreprise récupère la TVA : les prix, redevances et coûts sont alors rapportés hors TVA. L'injection suit le même choix, sauf si la carte l'exonère de TVA, comme le font la carte d'injection professionnelle de TotalEnergies et la carte Dynamic professionnelle de Mega : cette injection est alors créditée telle qu'imprimée, quel que soit le choix.",
           "annual_consumption_kwh": "Votre consommation annuelle. L'accise est facturée par tranche (20 000 et 50 000 kWh par an : chaque part de l'année à son propre taux), et les comparaisons l'utilisent aussi. Dès qu'une année complète a été mesurée sur vos compteurs, la mesure est utilisée à la place ; 0 utilise la mesure, ou 3500 kWh tant qu'il n'y en a pas."
         }
       },
@@ -261,13 +261,14 @@
           "quarter_hourly": "Facturation au quart d'heure"
         },
         "data_description": {
-          "quarter_hourly": "Affiché uniquement si votre fournisseur laisse le choix. Frank Energie : désactivé pour les prix horaires imprimés sur la carte, activé si vous avez basculé votre compte sur les prix au quart d'heure dans l'application. Bolt : désactivé pour la facturation variable, où votre mois est facturé sur la moyenne pondérée RLP, activé pour la facturation dynamique, où chaque quart d'heure est facturé à sa propre valeur Belpex. La formule est identique, seul l'indice de marché qu'elle lit change."
+          "quarter_hourly": "Affiché uniquement si votre fournisseur laisse le choix. Frank Energie : désactivé pour les prix horaires imprimés sur la carte, activé si vous avez basculé votre compte sur les prix au quart d'heure dans l'application. Bolt : désactivé pour la facturation variable, où votre mois est facturé sur la moyenne pondérée RLP du trimestre auquel il appartient, activé pour la facturation dynamique, où chaque quart d'heure est facturé à sa propre valeur Belpex. La formule est identique, seul l'indice de marché qu'elle lit change."
         }
       }
     },
     "abort": {
       "supplier_region_unavailable": "Ce fournisseur ne vend pas d'électricité résidentielle dans la région sélectionnée. Recommencez et choisissez un autre fournisseur ou une autre région.",
       "already_configured": "Une autre entrée interroge déjà la même combinaison (fournisseur, contrat, région, GRD). Modifiez cette entrée, ou choisissez une autre combinaison. Le circuit exclusif nuit fait exception : il se configure comme une entrée supplémentaire distincte, sans entrer en conflit avec votre entrée principale.",
+      "already_in_progress": "Cette combinaison (fournisseur, contrat, région, GRD) est déjà en cours de configuration dans une autre fenêtre, un autre onglet ou sur un autre appareil. Terminez ou fermez d'abord cette configuration. Une configuration laissée ouverte dans une fenêtre fermée depuis est effacée au redémarrage de Home Assistant.",
       "compare_no_alternative": "Aucun autre fournisseur ou contrat disponible dans votre région à comparer.",
       "compare_done": "Comparaison terminée - aucune modification enregistrée."
     },
@@ -278,6 +279,7 @@
       "start_date_in_future": "La date de début du contrat ne peut pas être dans le futur.",
       "card_date_in_future": "Le mois de la carte tarifaire ne peut pas être dans le futur.",
       "signing_day_needs_card_date": "Indiquez le jour de votre signature dans le champ du mois de la carte tarifaire, ou décochez la case.",
+      "signing_day_in_future": "Le jour de votre signature ne peut pas être dans le futur.",
       "card_month_unread": "Cette intégration ne lit les cartes tarifaires de ce produit que de {first_card} à {last_card} : elle ne peut pas calculer un contrat signé ce mois-là. Si la carte que vous avez signée est dans cette période, indiquez son mois comme mois de la carte tarifaire : votre confirmation de commande le mentionne. Sinon, laissez vides la date de début et le mois de la carte tarifaire, et le contrat est calculé sur sa dernière carte, {last_card}.",
       "end_before_start": "La date de fin du contrat doit être postérieure à la date de début.",
       "register_pair_incomplete": "Renseignez le registre jour ET le registre nuit, ou renseignez plutôt le compteur total, ou laissez les trois vides. Avec un seul registre de la paire et aucun total, le coût de l'année ne peut pas répartir votre consommation et se limite aux frais fixes.",
@@ -308,6 +310,7 @@
       "start_date_before_switch": "La date de début du contrat ne peut pas précéder le dernier changement de fournisseur enregistré sur cette entrée.",
       "card_date_in_future": "Le mois de la carte tarifaire ne peut pas être dans le futur.",
       "signing_day_needs_card_date": "Indiquez le jour de votre signature dans le champ du mois de la carte tarifaire, ou décochez la case.",
+      "signing_day_in_future": "Le jour de votre signature ne peut pas être dans le futur.",
       "card_month_unread": "Cette intégration ne lit les cartes tarifaires de ce produit que de {first_card} à {last_card} : elle ne peut pas calculer un contrat signé ce mois-là. Si la carte que vous avez signée est dans cette période, indiquez son mois comme mois de la carte tarifaire : votre confirmation de commande le mentionne. Sinon, laissez vides la date de début et le mois de la carte tarifaire, et le contrat est calculé sur sa dernière carte, {last_card}.",
       "card_date_of_other_contract": "Ce mois de carte tarifaire appartenait au contrat précédent. Indiquez le mois où ce contrat a été signé (à nouveau le même mois s'il s'applique toujours), ou laissez le champ vide pour utiliser le mois de la date de début.",
       "end_before_start": "La date de fin du contrat doit être postérieure à la date de début.",
@@ -483,7 +486,7 @@
           "annual_consumption_kwh": "Consommation annuelle estimée"
         },
         "data_description": {
-          "include_vat": "Désactivez si votre entreprise récupère la TVA : les prix, redevances et coûts sont alors rapportés hors TVA. L'injection suit le même choix.",
+          "include_vat": "Désactivez si votre entreprise récupère la TVA : les prix, redevances et coûts sont alors rapportés hors TVA. L'injection suit le même choix, sauf si la carte l'exonère de TVA, comme le font la carte d'injection professionnelle de TotalEnergies et la carte Dynamic professionnelle de Mega : cette injection est alors créditée telle qu'imprimée, quel que soit le choix.",
           "annual_consumption_kwh": "Votre consommation annuelle. L'accise est facturée par tranche (20 000 et 50 000 kWh par an : chaque part de l'année à son propre taux), et les comparaisons l'utilisent aussi. Dès qu'une année complète a été mesurée sur vos compteurs, la mesure est utilisée à la place ; 0 utilise la mesure, ou 3500 kWh tant qu'il n'y en a pas."
         }
       },
@@ -677,7 +680,7 @@
           "quarter_hourly": "Facturation au quart d'heure"
         },
         "data_description": {
-          "quarter_hourly": "Affiché uniquement si votre fournisseur laisse le choix. Frank Energie : désactivé pour les prix horaires imprimés sur la carte, activé si vous avez basculé votre compte sur les prix au quart d'heure dans l'application. Bolt : désactivé pour la facturation variable, où votre mois est facturé sur la moyenne pondérée RLP, activé pour la facturation dynamique, où chaque quart d'heure est facturé à sa propre valeur Belpex. La formule est identique, seul l'indice de marché qu'elle lit change."
+          "quarter_hourly": "Affiché uniquement si votre fournisseur laisse le choix. Frank Energie : désactivé pour les prix horaires imprimés sur la carte, activé si vous avez basculé votre compte sur les prix au quart d'heure dans l'application. Bolt : désactivé pour la facturation variable, où votre mois est facturé sur la moyenne pondérée RLP du trimestre auquel il appartient, activé pour la facturation dynamique, où chaque quart d'heure est facturé à sa propre valeur Belpex. La formule est identique, seul l'indice de marché qu'elle lit change."
         }
       },
       "compare_direct_debit": {
@@ -697,7 +700,7 @@
           "quarter_hourly": "Facturation au quart d'heure"
         },
         "data_description": {
-          "quarter_hourly": "Affiché uniquement si votre fournisseur laisse le choix. Frank Energie : désactivé pour les prix horaires imprimés sur la carte, activé si vous avez basculé votre compte sur les prix au quart d'heure dans l'application. Bolt : désactivé pour la facturation variable, où votre mois est facturé sur la moyenne pondérée RLP, activé pour la facturation dynamique, où chaque quart d'heure est facturé à sa propre valeur Belpex. La formule est identique, seul l'indice de marché qu'elle lit change."
+          "quarter_hourly": "Affiché uniquement si votre fournisseur laisse le choix. Frank Energie : désactivé pour les prix horaires imprimés sur la carte, activé si vous avez basculé votre compte sur les prix au quart d'heure dans l'application. Bolt : désactivé pour la facturation variable, où votre mois est facturé sur la moyenne pondérée RLP du trimestre auquel il appartient, activé pour la facturation dynamique, où chaque quart d'heure est facturé à sa propre valeur Belpex. La formule est identique, seul l'indice de marché qu'elle lit change."
         }
       },
       "bill": {
@@ -856,7 +859,7 @@
     },
     "bill_cost": {
       "name": "Coût d'une facture",
-      "description": "Calcule ce que les compteurs ont enregistré sur une suite de jours révolus comme le coût depuis le début de l'année, pour le comparer à la facture d'un fournisseur : chaque mois sur sa propre carte tarifaire, et une compensation réglée sur l'ensemble de la période. Renvoie le coût selon le régime de TVA de l'entrée, si chaque jour a été lu et entièrement tarifé, les mois pour lesquels aucune carte tarifaire propre n'a été trouvée, les mois dont le coût de l'énergie verte n'a pas pu être lu à l'instant, les mois de l'année en cours dont la fiche tarifaire du réseau n'a pas pu être lue à l'instant, le mois de signature du contrat lorsque les jours demandés atteignent les mois facturés sur sa carte tarifaire et que celle-ci n'a pas pu être lue à l'instant, les années dont le profil de consommation ou le profil solaire n'a pas pu être lu à l'instant, pondérées sur celui d'une autre année ou sur aucun, les compteurs que le recorder n'a pas pu lire, et le détail du calcul. Ne modifie rien.",
+      "description": "Calcule ce que les compteurs ont enregistré sur une suite de jours révolus comme le coût depuis le début de l'année, pour le comparer à la facture d'un fournisseur : chaque mois sur sa propre carte tarifaire, et une compensation réglée sur l'ensemble de la période. Renvoie le coût selon le régime de TVA de l'entrée, si chaque jour a été lu et entièrement tarifé, les mois pour lesquels aucune carte tarifaire propre n'a été trouvée, les mois dont le coût de l'énergie verte n'a pas pu être lu à l'instant, les mois de l'année en cours dont la fiche tarifaire du réseau n'a pas pu être lue à l'instant, le mois de signature du contrat lorsque les jours demandés atteignent les mois facturés sur sa carte tarifaire et que celle-ci n'a pas pu être lue à l'instant, les années dont le profil de consommation ou le profil solaire n'a pas pu être lu à l'instant, pondérées sur celui d'une autre année ou sur aucun, les compteurs que le recorder n'a pas pu lire, ceux qui ont cessé d'enregistrer alors que le compteur de l'autre sens continuait, avec les jours que chacun n'a pas rapportés, et le détail du calcul. Ne modifie rien.",
       "fields": {
         "entry_id": {
           "name": "ID de l'entrée",
@@ -1015,7 +1018,7 @@
     },
     "register_pair_incomplete": {
       "title": "Un compteur de {supplier} ({contract}) n'enregistre plus",
-      "description": "{entities} n'enregistre rien, ou a cessé d'enregistrer alors que l'autre registre de sa paire jour/nuit, ou le compteur de l'autre sens (consommation ou injection), continue. Un jour que les compteurs de consommation ne rapportent pas tous n'est facturé d'aucun côté : le coût cumulé de cette entrée est donc trop bas ; un jour que seul un compteur d'injection manque est facturé sans son injection : le coût est alors trop haut. Aucun autre message d'erreur ne le signale. Un registre qui a commencé bien après son jumeau, comme celui qu'on rebranche après un remplacement, ne fait facturer la paire qu'à partir de son premier jour : cet avis reste donc affiché jusqu'à ce que la paire couvre l'essentiel de l'année, à moins qu'un compteur total branché de ce côté ne soit facturé à sa place.\n\nVérifiez que le capteur existe toujours et qu'il a un state_class total_increasing ; s'il a été renommé ou remplacé, indiquez le nouveau à l'étape Compteurs. Un capteur suivi d'un fournisseur et de deux dates appartient à un contrat que vous aviez plus tôt dans l'année, qui garde les compteurs qu'il avait quand le changement de fournisseur a été enregistré : pour le faire pointer vers un autre capteur, supprimez le changement de fournisseur, corrigez l'étape Compteurs et enregistrez à nouveau le changement. Cet avis disparaîtra automatiquement dès que tous les compteurs rapporteront à nouveau."
+      "description": "{entities} n'enregistre rien, ou a cessé d'enregistrer alors que l'autre registre de sa paire jour/nuit, ou le compteur de l'autre sens (consommation ou injection), continue. Un jour que les compteurs de consommation ne rapportent pas tous n'est facturé d'aucun côté : le coût cumulé de cette entrée est donc trop bas ; un jour que seul un compteur d'injection manque est facturé sans son injection : le coût est alors trop haut. Aucun autre message d'erreur ne le signale. Un registre qui a commencé bien après son jumeau, comme celui qu'on rebranche après un remplacement, ne fait facturer la paire qu'à partir de son premier jour : cet avis reste donc affiché jusqu'à ce que la paire couvre l'essentiel de l'année, à moins qu'un compteur total branché de ce côté ne soit facturé à sa place.\n\nVérifiez que le capteur existe toujours, qu'il est activé, qu'il a un state_class total_increasing et que l'enregistreur (recorder) ne l'exclut pas ; s'il a été renommé ou remplacé, indiquez le nouveau à l'étape Compteurs. Un capteur suivi d'un fournisseur et de deux dates appartient à un contrat que vous aviez plus tôt dans l'année, qui garde les compteurs qu'il avait quand le changement de fournisseur a été enregistré : pour le faire pointer vers un autre capteur, supprimez le changement de fournisseur, corrigez l'étape Compteurs et enregistrez à nouveau le changement. Cet avis disparaîtra automatiquement dès que tous les compteurs rapporteront à nouveau."
     },
     "register_pair_covered": {
       "title": "Un registre de {supplier} ({contract}) est défaillant",

@@ -52,7 +52,12 @@ from ..const import (
     REGION_FLANDERS,
     REGION_WALLONIA,
 )
-from ._eneco_index import published_quarters
+from ._eneco_index import (
+    FEED_IN_HEADING_RE,
+    published_index,
+    published_injection_index,
+    published_quarters,
+)
 from ._eneco_overlays import _AREAS, _NUM, _WS, _extract_dsos, _extract_taxes
 from ._links import on_hosts
 from ._parse import (
@@ -81,6 +86,7 @@ from ._rates import (
     FixedRates,
     InjectionRates,
     VariableRates,
+    last_card_month,
     vat_basis,
 )
 from ._settle import settled_injection
@@ -114,23 +120,12 @@ _CONTRACT_SLUGS: dict[str, str] = {
 # & Wind Vast left the listing on 30 October 2026, Fix One being the fixed
 # product sold since.
 _WITHDRAWN: dict[str, date] = {"power_fix": date(2026, 10, 30)}
+# The product sold in a withdrawn one's place, whose card for the month after
+# the withdrawn one's last footnotes what that month settles on: every card
+# of a month names the same Belpex-injectie, and Eneco's indexation document
+# lists one, 174,19 for October 2026 where the November cards print 174,1942.
+_SUCCESSORS: dict[str, str] = {"power_fix": "power_fix_one"}
 
-# "laatst gekende waarde van Belpex-RLP-M (08/2026: €133,4366/MWh)": the month
-# the printed Maandprijs was computed on and the value it settled at. Belpex-
-# RLP-M is only known at month end, so the card printed in September carries
-# August's realised value, which is what August is billed at.
-_INDEX_FOOTNOTE_RE = re.compile(
-    r"Belpex-RLP-M\s*\((\d{2})/(\d{4}):\s*€\s*([\d.,]+)\s*/MWh\)"
-)
-# The same footnote for the feed-in credit, on the injection page of every
-# card but Dynamic: "laatst gekende waarde van Belpex-injectie (09/2026:
-# €156,4069/MWh)". A different index from the one above (162,88 against
-# 156,4069 for September), so it has a pattern of its own. The yearly
-# estimate beside it, "Belpex-injectie (€122,1988/MWh)", names no month and
-# does not match.
-_INJECTION_FOOTNOTE_RE = re.compile(
-    r"Belpex-injectie\s*\((\d{2})/(\d{4}):\s*€\s*([\d.,]+)\s*/MWh\)"
-)
 # Eneco prefixed every priced row label with a ">" bullet until the
 # June 2025 issue ("10,67 10,67 10,67 10,67 > Maandprijs"); the July
 # 2025 redesign dropped it. Accept it optionally so the archive stays
@@ -247,39 +242,6 @@ async def _archived_card(
     return None
 
 
-def published_index(text: str) -> tuple[date, float] | None:
-    """The Belpex-RLP-M value a card prints, as ``(month, EUR/kWh)``.
-
-    Every Flex card footnotes the index its Maandprijs was computed on, which
-    is the last month closed at publication: "de maandprijs berekend op basis
-    van de laatst gekende waarde van Belpex-RLP-M (08/2026: €133,4366/MWh)".
-    Eneco's own indexation page defines the parameter as the RLP-weighted mean
-    of the delivery month, known only at month end, so this figure is what the
-    named month is finally billed at. Four decimals, straight from Eneco.
-    """
-    return _footnoted_index(_INDEX_FOOTNOTE_RE, text)
-
-
-def published_injection_index(text: str) -> tuple[date, float] | None:
-    """The Belpex-injectie value a card prints, as ``(month, EUR/kWh)``.
-
-    The feed-in twin of :func:`published_index`: the printed Maandprijs of the
-    credit is its formula at the previous month's Belpex-injectie, and the
-    card for the month after names what the month settled at.
-    """
-    return _footnoted_index(_INJECTION_FOOTNOTE_RE, text)
-
-
-def _footnoted_index(pattern: re.Pattern[str], text: str) -> tuple[date, float] | None:
-    match = pattern.search(text)
-    if match is None:
-        return None
-    return (
-        date(int(match.group(2)), int(match.group(1)), 1),
-        to_float(match.group(3)) / 1000.0,
-    )
-
-
 async def _settle_on_published_index(
     session: aiohttp.ClientSession,
     slug: str,
@@ -303,13 +265,22 @@ async def _settle_on_published_index(
     settled from the same fetch with the month's own coefficients. That holds
     for Fix and Fix One as well: their energy is fixed, their credit is not.
     Measured on the 2026 cards, the printed credit ran between 1,87 c/kWh
-    over and 2,28 c/kWh under the settled one.
+    over and 2,28 c/kWh under the settled one. A withdrawn product's last
+    month has no next card of its own and is settled on the one of the
+    product sold in its place (``_SUCCESSORS``): left waiting for good, Zon &
+    Wind Vast's October 2026 credited 9,04 c/kWh where it settles at 10,41.
 
     While that next card is not out yet (the running month, or the first days
     after it closes) the printed estimate stands and the snapshot is flagged
     ``provisional`` so the monthly cache asks again after its TTL rather than
-    filing the estimate as a closed month's fact. A next card whose footnote
-    names some other month is left alone: nothing on it settles this one.
+    filing the estimate as a closed month's fact. So it is while the next card
+    footnotes an earlier month: printed before this month closed, it can be
+    uploaded again under its name, as November 2026's was, on September's
+    figures on 1 November and on October's by the next day. A next card
+    footnoting a later month was printed once that month had closed as well,
+    and no card will name this one any more: like one naming no month, it
+    leaves the estimate standing, where flagged the month would be asked for
+    good and never filed in the card archive.
     """
     energy = snap.energy
     # A quarterly card is on its quarter, which no month's footnote settles.
@@ -326,13 +297,17 @@ async def _settle_on_published_index(
     following = date(
         year_month.year + (year_month.month == 12), year_month.month % 12 + 1, 1
     )
-    found = await _archived_card(session, slug, contract_id, region, following)
+    asked = (slug, contract_id)
+    successor = _SUCCESSORS.get(contract_id)
+    withdrawn = _WITHDRAWN.get(contract_id)
+    if successor and withdrawn and year_month == last_card_month(withdrawn):
+        asked = (_CONTRACT_SLUGS[successor], successor)
+    found = await _archived_card(session, *asked, region, following)
     if found is None:
         return replace(snap, provisional=True)
-    published = published_index(found[1])
+    published = published_index(found[1]) if settles_energy else None
     if (
-        settles_energy
-        and isinstance(energy, VariableRates)
+        isinstance(energy, VariableRates)
         and energy.formula_factor is not None
         and energy.formula_base is not None
         and published is not None
@@ -347,15 +322,11 @@ async def _settle_on_published_index(
                 index_realised=index,
             ),
         )
-    published = published_injection_index(found[1])
-    if (
-        injection is not None
-        and injection.month_indexed
-        and published is not None
-        and published[0] == year_month
-    ):
-        snap = replace(snap, injection=settled_injection(injection, published[1]))
-    return snap
+    feed_in = published_injection_index(found[1]) if settles_injection else None
+    if injection is not None and feed_in is not None and feed_in[0] == year_month:
+        snap = replace(snap, injection=settled_injection(injection, feed_in[1]))
+    early = any(p is not None and p[0] < year_month for p in (published, feed_in))
+    return replace(snap, provisional=True) if early else snap
 
 
 async def probe(
@@ -480,7 +451,7 @@ _INJECTION_UNIT_RE = re.compile(rf"INJECTIE\s*{BRACKETED_UNIT}")
 # would be read at ten times the credit. The footnote naming the index
 # states its unit with the figure, "Belpex-RLP-M (10/2026: €181,2137/MWh)",
 # "Belpex-injectie (...)" for the feed-in, plain "Belpex (...)" on the Fix and
-# Flex cards until March 2024, and "Belpex-H (€180,0312/MWh)" on Dynamic,
+# Flex cards up to April 2024's, and "Belpex-H (€180,0312/MWh)" on Dynamic,
 # spelled "€<figure>/MWh" on every issue. It follows the formula: the
 # consumption one ends at most 3730 characters after a Flex factor and 3096
 # after a Dynamic one, the feed-in one 1156 after a feed-in factor. Each reach
@@ -820,7 +791,7 @@ def _extract_injection(text: str, contract_id: str) -> InjectionRates | None:
     section heading, so anchor on the stable "AFNAME EN INJECTIE" prefix
     (present on both the old and the new cards) instead.
     """
-    anchor = re.search(r"AFNAME\s+EN\s+INJECTIE", text)
+    anchor = FEED_IN_HEADING_RE.search(text)
     if not anchor:
         return None
     section = text[anchor.end() :]
