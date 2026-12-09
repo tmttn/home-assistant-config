@@ -51,7 +51,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.12.0";
+const VERSION = "1.12.1";
 const PLAN_EVENT = "floorplan-plan";
 
 /* which entities belong to a room; keys are the `space` ids used by the plan */
@@ -821,6 +821,7 @@ class FloorplanPanelCard extends HTMLElement {
     for (const sp of Object.values(this._spaces)) {
       add(sp.climate); add(sp.lights); add(sp.temperature); add(sp.occupancy);
       (sp.zones || []).forEach((z) => add(z.entity));
+      (sp.scenes || []).forEach((s) => add(s.script));
       (sp.media || []).forEach((m) => add(m.entity));
       (sp.devices || []).forEach((d) => { add(d.entity); add(d.detail); });
     }
@@ -1626,9 +1627,11 @@ class FloorplanPanelCard extends HTMLElement {
         data-entity="${esc(z.entity)}" data-hold="${esc(z.entity)}" data-key="zone-${esc(z.entity)}">
         <ha-icon icon="${esc(z.icon || "mdi:lightbulb-outline")}"></ha-icon>${esc(z.name)}</button>`);
     });
+    // toggle, not run: a tap while the scene's script still runs (a colour loop) stops it
     (sp.scenes || []).forEach((sc) => {
-      pills.push(`<button class="pill" data-act="run" data-entity="${esc(sc.script)}" data-key="scene-${esc(sc.script)}">
-        <ha-icon icon="${esc(sc.icon || "mdi:palette-outline")}"></ha-icon>${esc(sc.name)}</button>`);
+      const on = h.states[sc.script]?.state === "on";
+      pills.push(`<button class="pill ${on ? "on" : ""}" data-act="toggle" data-entity="${esc(sc.script)}" data-key="scene-${esc(sc.script)}"
+        aria-pressed="${on}"><ha-icon icon="${esc(sc.icon || "mdi:palette-outline")}"></ha-icon>${esc(sc.name)}</button>`);
     });
     if (pills.length) html += `<div><div class="lbl">Verlichting</div><div class="pills">${pills.join("")}</div></div>`;
 

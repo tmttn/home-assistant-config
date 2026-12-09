@@ -23,7 +23,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.3.0";
+const VERSION = "1.3.1";
 
 const E = {
   weather: "weather.home",
@@ -292,6 +292,7 @@ const STYLE = `
     color: color-mix(in srgb, var(--mp-lamp) 50%, var(--mp-text)); }
   .pill.on ha-icon { color: var(--mp-lamp); }
   .pill.scene { background: transparent; box-shadow: inset 0 0 0 1px var(--mp-line); }
+  .pill.scene.on { background: color-mix(in srgb, var(--mp-lamp) 22%, var(--mp-surface)); box-shadow: none; }
   .pill.sel { background: var(--mp-text); color: var(--mp-bg); }
   .unavailable { opacity: 0.45; }
 
@@ -641,6 +642,7 @@ class MobilePanelCard extends HTMLElement {
         ["climate", "lights"].forEach((k) => r[k] && ids.push(r[k]));
         [].concat(r.door || []).forEach((d) => ids.push(d));
         (r.zones || []).forEach((z) => ids.push(z.entity));
+        (r.scenes || []).forEach((s) => ids.push(s.script));
         if (r.temperature) ids.push(r.temperature.entity);
       }
     }
@@ -1048,8 +1050,12 @@ class MobilePanelCard extends HTMLElement {
       return `<button class="pill ${on ? "on" : ""} ${bad(st) ? "unavailable" : ""}" data-act="toggle" data-entity="${esc(z.entity)}"
         data-hold="${esc(z.entity)}" aria-pressed="${on}"><ha-icon icon="${esc(z.icon || "mdi:lightbulb-outline")}"></ha-icon>${esc(z.name)}</button>`;
     });
-    const scenes = (r.scenes || []).map((s) => `<button class="pill scene" data-act="run" data-service="script.turn_on"
-      data-data='${esc(JSON.stringify({ entity_id: s.script }))}'><ha-icon icon="${esc(s.icon || "mdi:palette-outline")}"></ha-icon>${esc(s.name)}</button>`);
+    // script.toggle: a tap starts the scene; a tap while its script still runs (the bathroom colour loop) stops it
+    const scenes = (r.scenes || []).map((s) => {
+      const on = isOn(h.states[s.script]);
+      return `<button class="pill scene ${on ? "on" : ""}" data-act="run" data-service="script.toggle"
+        data-data='${esc(JSON.stringify({ entity_id: s.script }))}' aria-pressed="${on}"><ha-icon icon="${esc(s.icon || "mdi:palette-outline")}"></ha-icon>${esc(s.name)}</button>`;
+    });
     const pillRow = pills.length || scenes.length
       ? `<div class="pills">${pills.join("")}${pills.length && scenes.length ? '<span class="sep"></span>' : ""}${scenes.join("")}</div>` : "";
 

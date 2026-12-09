@@ -20,7 +20,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.6.0";
+const VERSION = "1.6.1";
 
 const STYLE = `
   :host {
@@ -337,6 +337,7 @@ const ROOMS_STYLE = `
   .zone.on { color: color-mix(in srgb, var(--hp-lamp) 72%, var(--hp-text)); }
   .zone.scene { color: color-mix(in srgb, var(--hp-muted) 75%, transparent); }
   .zone.scene:hover { color: var(--hp-text); }
+  .zone.scene.on { color: color-mix(in srgb, var(--hp-lamp) 72%, var(--hp-text)); }
   .zones .gap { width: 14px; }
 `;
 
@@ -359,6 +360,7 @@ class HouseRoomsCard extends HousePanelBase {
         if (r.lights) ids.push(r.lights);
         [].concat(r.door || []).forEach((d) => ids.push(d));
         (r.zones || []).forEach((z) => ids.push(z.entity));
+        (r.scenes || []).forEach((s) => ids.push(s.script));
       }
     }
     return ids;
@@ -418,9 +420,13 @@ class HouseRoomsCard extends HousePanelBase {
       return `<button class="zone ${on ? "on" : ""} ${bad(st) ? "unavailable" : ""}" data-act="toggle"
           data-entity="${esc(z.entity)}" data-hold="${esc(z.entity)}" aria-pressed="${on}">${esc(z.name)}</button>`;
     });
-    const scenes = (r.scenes || []).map((s) => `<button class="zone scene" data-act="run"
-        data-service="script.turn_on" data-data='${esc(JSON.stringify({ entity_id: s.script }))}'
-        title="Sfeer ${esc(s.name)}">${esc(s.name)}</button>`);
+    // script.toggle: a tap starts the scene; a tap while its script still runs (a colour loop) stops it
+    const scenes = (r.scenes || []).map((s) => {
+      const on = isOn(h.states[s.script]);
+      return `<button class="zone scene ${on ? "on" : ""}" data-act="run"
+        data-service="script.toggle" data-data='${esc(JSON.stringify({ entity_id: s.script }))}'
+        aria-pressed="${on}" title="Sfeer ${esc(s.name)}">${esc(s.name)}</button>`;
+    });
     const row = words.length || scenes.length
       ? `<div class="zones">${words.join("")}${words.length && scenes.length ? '<span class="gap"></span>' : ""}${scenes.join("")}</div>`
       : "";
