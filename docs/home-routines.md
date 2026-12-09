@@ -160,3 +160,23 @@ the restart leaves the back door light on, and Adaptive Lighting then adapts the
 light on (seen on 2026-11-27 after a Git pull restart). A `homeassistant` start trigger therefore switches
 `light.terrace_lights` off one minute after start in that window. Trade-off: terrace lights switched on on purpose
 after 00:00 also go off after a restart.
+
+## Light: colour loop in the bathroom ("Lichttherapie")
+
+`script.color_loop_bathroom` turns `light.bathroom_lights` through the colour wheel, one turn per minute (24 steps of
+2.5 s). The "Lichttherapie" button in the Badkamer room of the mobile dashboard starts it. Tapping the button again
+while the loop runs stops it, and the button shows as on in between; switching the bathroom lights off stops it too.
+When the loop stops, "Light: color loop bathroom restore" clears the manual-control mark and hands the lights back to
+whichever Adaptive Lighting switch is on (3000 K when neither is).
+
+Fixed on 2026-12-09:
+
+- Scene buttons (mobile, Overview's house-rooms-card, floor plan) called `script.turn_on`. The script runs in mode
+  `single` with `max_exceeded: silent`, so a second tap while it ran was ignored and the loop could only be stopped
+  by switching the lights off. They now call `script.toggle`
+  and show the scene as on while its script runs.
+- Started with the lights off, the `while` check ran before the light group reported `on`, so the loop ended after
+  the first colour. A `wait_template` (at most 10 s) now waits for the group first.
+- With the lights already on, each colour step is a `light.turn_on` that Adaptive Lighting reads as manual control,
+  so "Adaptive lighting: notify manual_control" pushed "handmatig bediend" for the bathroom. It now skips its push
+  while the script runs, as it does for the wake-up light and the porch boost.

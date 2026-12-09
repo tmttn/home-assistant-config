@@ -17,7 +17,7 @@ names, room labels and the compass come from the plan resource (below) and are D
 | Offline sensors | A battery counts as "Offline" (to replace) when its sensor is `unavailable` (Zigbee2MQTT with availability on) or its device's `*_info` sensor reports `commStatus: error` (Ring via ring-mqtt, since 1.7.0: the Ring cloud keeps serving a dead sensor's last level and door state). Such a door is drawn dashed, listed as "Offline · N dagen geleden" and raises no open-door alert |
 | Outside | Terrace, porch and garden lamps sit around the house and toggle on tap |
 | Garage door | Since 1.10.0 the plan's garage opening is a control, as is "Garagepoort" in the side panel: the first tap turns it red ("Tik opnieuw"), a second within 3 s runs `script.garage_door_pulse`. Overview and mobile have the same button. `binary_sensor.garagepoort_contact` colours it like the doors (1.12.0): solid green shut, dashed red open (overhead door), plain when offline |
-| Side panel | Floor overview (rooms with a light toggle, "Alles uit", open doors, outside lamps) or, after tapping a room, its heating (−/+ target), light group, zones, scenes, activity, doors, media and devices |
+| Side panel | Floor overview (rooms with a light toggle, "Alles uit", open doors, outside lamps) or, after tapping a room, its heating (−/+ target), light group, zones, scenes (a tap on a running scene stops it, since 1.12.1), activity, doors, media and devices |
 
 Long-press a room for the more-info of its light group (or thermostat).
 
