@@ -266,6 +266,13 @@ color_loop_bathroom:
       entity_id: light.bathroom_lights
     data:
       xy_color: '{{ colors[0] }}'
+  - wait_template: '{{ is_state(''light.bathroom_lights'', ''on'') }}'
+    timeout:
+      seconds: 10
+    continue_on_timeout: false
+    note: Started with the lights off, the group reports 'on' a moment after light.turn_on
+      returns. Without this wait the while check below saw 'off' and the loop ended
+      at once, leaving the first colour.
   - repeat:
       while:
       - condition: state
