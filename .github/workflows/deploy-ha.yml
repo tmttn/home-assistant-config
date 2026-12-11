@@ -28,4 +28,8 @@ jobs:
             echo "::warning::HA_DEPLOY_WEBHOOK_URL secret is not set; skipping deploy"
             exit 0
           fi
-          curl --fail --silent --show-error --max-time 30 -X POST "$WEBHOOK_URL"
+          # Retry transient network/TLS failures (e.g. curl 35 during handshake).
+          # A repeated trigger is harmless: the app just pulls main again.
+          curl --fail --silent --show-error --max-time 30 \
+            --retry 4 --retry-delay 15 --retry-all-errors \
+            -X POST "$WEBHOOK_URL"
