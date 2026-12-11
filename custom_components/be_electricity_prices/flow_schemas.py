@@ -97,6 +97,7 @@ from .const import (
     CONF_CUSTOM_TAX_REGIONAL_RENEWABLES,
     CONF_DAY_HOURS,
     CONF_DIRECT_DEBIT,
+    CONF_DOMICILED,
     CONF_DSO,
     CONF_DSO_TARIFF_MODE,
     CONF_GREEN_OPTION,
@@ -119,6 +120,7 @@ from .const import (
     DEFAULT_ANNUAL_CONSUMPTION_KWH,
     DEFAULT_CONNECTION_KVA_TIER,
     DEFAULT_DIRECT_DEBIT,
+    DEFAULT_DOMICILED,
     DEFAULT_GREEN_OPTION,
     DEFAULT_INCLUDE_VAT,
     DSO_MODE_BI_HORAIRE,
@@ -140,7 +142,7 @@ from .flow_contracts import (
     _supplier_options,
 )
 from .flow_decimal import DecimalSelector, decimal_text
-from .flow_switch import _add_contract_date_fields
+from .flow_switch import _REMOVE_DATES, _add_contract_date_fields
 from .providers import reads_cards_by_day
 from .snapshot_resolve import analog_answer, offers_analog_meter
 
@@ -198,7 +200,10 @@ def _user_schema(defaults: dict[str, Any]) -> vol.Schema:
 
 
 def _contract_schema(
-    supplier_id: str, region: str, defaults: dict[str, Any]
+    supplier_id: str,
+    region: str,
+    defaults: dict[str, Any],
+    shown: dict[str, Any] | None = None,
 ) -> vol.Schema:
     current = defaults.get(CONF_CONTRACT)
     contracts = _contracts_for(supplier_id, region, withdrawn=True)
@@ -219,7 +224,9 @@ def _contract_schema(
         if current in valid_ids
         else {vol.Required(CONF_CONTRACT): selector}
     )
-    _add_contract_date_fields(fields, defaults, by_day=reads_cards_by_day(supplier_id))
+    _add_contract_date_fields(
+        fields, defaults, by_day=reads_cards_by_day(supplier_id), shown=shown
+    )
     return vol.Schema(fields)
 
 
@@ -489,12 +496,17 @@ def _meter_schema(
     return vol.Schema(fields)
 
 
-def _analog_replaced_schema() -> vol.Schema:
+def _analog_replaced_schema(shown: bool) -> vol.Schema:
     """The day Fluvius replaced the analog meter, asked of a Flemish entry
     not analog: once where it was never answered, again once a box stored
     ticked is unticked, and shown to change while one is held. Optional: left
-    blank, no day of the year is analog."""
-    return vol.Schema({vol.Optional(CONF_ANALOG_REPLACED): DateSelector()})
+    blank, no day of the year is analog. With a day ``shown``, held or typed
+    and refused, the box removing it, since the frontend's date field cannot
+    be emptied."""
+    fields: dict[Any, Any] = {vol.Optional(CONF_ANALOG_REPLACED): DateSelector()}
+    if shown:
+        fields[vol.Optional(_REMOVE_DATES, default=False)] = BooleanSelector()
+    return vol.Schema(fields)
 
 
 def _settlement_schema(defaults: dict[str, Any]) -> vol.Schema:
@@ -546,6 +558,19 @@ def _green_option_schema(defaults: dict[str, Any]) -> vol.Schema:
             vol.Optional(
                 CONF_GREEN_OPTION,
                 default=bool(defaults.get(CONF_GREEN_OPTION, DEFAULT_GREEN_OPTION)),
+            ): BooleanSelector()
+        }
+    )
+
+
+def _domicile_schema(defaults: dict[str, Any]) -> vol.Schema:
+    """The one box of the domicile step, its own step for the reason the
+    direct-debit box has one."""
+    return vol.Schema(
+        {
+            vol.Optional(
+                CONF_DOMICILED,
+                default=bool(defaults.get(CONF_DOMICILED, DEFAULT_DOMICILED)),
             ): BooleanSelector()
         }
     )

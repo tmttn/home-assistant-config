@@ -54,6 +54,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from typing import Final
 
 import aiohttp
 from homeassistant.util import dt as dt_util
@@ -145,16 +146,37 @@ class _ContractDef:
     # the code each region's cards carried before it. The document API
     # files a card under the code of its own month only.
     renumbered: tuple[date, dict[str, str]] | None = None
+    # A colour Engie changed: the first month under the colour above, and
+    # the colour the cards carried before it, filed the same way.
+    recoloured: tuple[date, str] | None = None
 
     @property
     def professional(self) -> bool:
         return self.segment == "P"
 
 
+# The product sold to a connection nobody is domiciled at: its Flemish card
+# bills the energy fund of the "sans domicile" row.
+_NON_DOMICILED: Final = "engie_empty_house"
+
 # Empty House became a three-year product in November 2026 and its code
 # moved from the open-ended "00" to "36". October's card and every one
 # before it are served under "00" only.
 _EMPTY_HOUSE_OPEN_ENDED = (date(2026, 11, 1), {_V: "00", _W: "00", _B: "00"})
+# Flow was a one-year product in 2024, three years in Brussels: its cards up
+# to December 2024 are served under "12" ("36") only, and "24" ("48") serves
+# January 2025 and after. The pro edition's 2024 cards are under "12" in
+# every region, Brussels included, and 404 under "24".
+_FLOW_ONE_YEAR = (date(2025, 1, 1), {_V: "12", _W: "12", _B: "36"})
+_PRO_FLOW_ONE_YEAR = (date(2025, 1, 1), {_V: "12", _W: "12", _B: "12"})
+# The pro Easy Variable and Flow were grey products with a green option up
+# to September 2025 and went green in October 2025. GREY serves every card
+# before that, from December 2023; GREEN serves 2024 too, the same text, but
+# nothing for January to September 2025.
+_PRO_GREY_BEFORE_OCTOBER_2025 = (date(2025, 10, 1), "GREY")
+# The pro Easy Fixed is served under GREEN from January 2024 and under GREY
+# alone before it: November and December 2023 answered 404 under GREEN.
+_PRO_FIXED_GREY_BEFORE_2024 = (date(2024, 1, 1), "GREY")
 
 # Catalogue of every electricity contract Engie publishes on the public
 # pricing page. Each entry maps to one of Engie's document slugs; the
@@ -247,6 +269,7 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         color="GREEN",
         rate="I",
         months_per_region={_V: "24", _W: "24", _B: "48"},
+        renumbered=_FLOW_ONE_YEAR,
     ),
     _ContractDef(
         contract_id="engie_empty_house",
@@ -275,6 +298,7 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         rate="F",
         months_per_region={_V: "12", _W: "12", _B: "12"},
         segment="P",
+        recoloured=_PRO_FIXED_GREY_BEFORE_2024,
     ),
     _ContractDef(
         contract_id="engie_pro_easy_variable",
@@ -285,6 +309,7 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         rate="I",
         months_per_region={_V: "12", _W: "12", _B: "12"},
         segment="P",
+        recoloured=_PRO_GREY_BEFORE_OCTOBER_2025,
     ),
     _ContractDef(
         contract_id="engie_pro_dynamic",
@@ -335,6 +360,8 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         rate="I",
         months_per_region={_V: "24", _W: "24", _B: "24"},
         segment="P",
+        renumbered=_PRO_FLOW_ONE_YEAR,
+        recoloured=_PRO_GREY_BEFORE_OCTOBER_2025,
     ),
     _ContractDef(
         contract_id="engie_pro_empty_house",
@@ -357,7 +384,10 @@ def _slug(c: _ContractDef, region_code: str, month: date) -> str:
     months = c.months_per_region[region_code]
     if c.renumbered is not None and month < c.renumbered[0]:
         months = c.renumbered[1][region_code]
-    return f"E_{c.family}_{c.segment}_{c.color}_C_{c.rate}_{months}_{region_code}_F"
+    color = c.color
+    if c.recoloured is not None and month < c.recoloured[0]:
+        color = c.recoloured[1]
+    return f"E_{c.family}_{c.segment}_{color}_C_{c.rate}_{months}_{region_code}_F"
 
 
 def _document_url(
@@ -369,7 +399,8 @@ def _document_url(
     it the distance from today's month to ``month``: 0 is the card ``fetch``
     reads, 1 the previous month's, and so on. The API keeps them well past
     two years, so this is also the archive (see :func:`fetch_for_month`).
-    The month also picks the document code, since a renumbered term moves it.
+    The month also picks the document code, since a renumbered term or a
+    changed colour moves it.
     """
     return (
         f"{_API_URL}?document={_slug(c, region_code, month)}"
@@ -645,7 +676,7 @@ def parse_snapshot(
             flanders_renewables = renewables
             energy_fund = _extract_energy_fund(
                 text,
-                sans_domicile=contract_id == "engie_empty_house",
+                sans_domicile=contract_id == _NON_DOMICILED,
                 professional=professional,
             )
         elif region_key == REGION_WALLONIA:
@@ -785,6 +816,7 @@ EXTRACTOR = SupplierExtractor(
             spot_indexed_injection=c.contract_id in _EPEXDAM_INJECTION_CONTRACTS,
             month_indexed_energy=c.contract_id in _EPEXDAM_ENERGY_CONTRACTS,
             green_option=c.kind == "dynamic",
+            non_domiciled=c.contract_id == _NON_DOMICILED,
         )
         for c in _CONTRACTS
     ),
