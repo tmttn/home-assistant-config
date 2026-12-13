@@ -34,11 +34,11 @@ without pulling in the pricing engine.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Literal
 
-from ..const import REGIONS, VAT_RATE_REDUCED
+from ..const import REGIONS
 
 TariffKind = Literal[
     "fixed", "variable", "dynamic", "tou", "tou_impact", "spot_monthly"
@@ -157,8 +157,8 @@ class Contract:
     direct_debit_discount: bool = False
     # True when this product's card prices an optional green electricity
     # supplement per kWh, so the config flow asks whether the household took
-    # it: Engie Dynamic's "Option énergie verte" and Dots' "Optie Dynamic
-    # Green". The figure is read off each card and added by
+    # it: Engie Dynamic's and pro Direct Online's "Option énergie verte" and
+    # Dots' "Optie Dynamic Green". The figure is read off each card and added by
     # ``resolve_green_option``; the live check holds the two to each other,
     # since a flag with no figure asks a question nothing prices.
     green_option: bool = False
@@ -385,6 +385,9 @@ class VariableRates:
     # Both: see :class:`FixedRates`.
     single_under_impact: bool = False
     day_night_under_impact: bool = False
+    # The household's green option inside every rate and formula base above,
+    # set by ``resolve_green_option`` as on :class:`DynamicRates`.
+    green_option_base: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -538,6 +541,9 @@ class SpotMonthlyRates:
     # leg nothing was folded into, which is every card as parsed.
     tier_formula_share: float | None = None
     tier_base: float | None = None
+    # Carried from the variable card this leg re-prices: the green option
+    # inside its bases (``VariableRates.green_option_base``).
+    green_option_base: float | None = None
     weekend_rule: WeekendRule = "weekend_offpeak"
     yearly_fixed_fee: float = 0.0
     # Dedicated yearly fixed fee for an exclusive-night meter circuit, carried
@@ -691,79 +697,6 @@ EnergyRates = (
     | ImpactRates
     | SpotMonthlyRates
 )
-
-
-def vat_grossed_fields(energy: EnergyRates) -> tuple[str, ...]:
-    """The fields of ``energy`` a parser grosses by the card's VAT rate.
-
-    A formula over an index is printed excluding VAT on every card that prints
-    one, and its coefficients are grossed onto the VAT-inclusive basis the rest
-    of the card is on: ``factor`` / ``base`` and their per-band forms, the
-    ``formula_factor`` / ``formula_base`` pair and its forms, and the Impact
-    pairs (``pic_factor`` ...). Bolt's variable Impact bands too, derived from
-    a formula at the card's index; OCTA+ prints its bands, with a formula per
-    band beside them, so there the formulas are grossed and the printed bands
-    are not. Printed rates, ceilings, fees and tier rates are left out: a card
-    prints them VAT-inclusive. Only the fields holding a value are named, so
-    an empty tuple means nothing on the leg was grossed.
-    """
-    names = []
-    for f in fields(energy):
-        name = f.name
-        if getattr(energy, name) is None or isinstance(getattr(energy, name), bool):
-            continue
-        if (
-            name in ("factor", "base")
-            or name.startswith(("factor_", "base_", "formula_factor", "formula_base"))
-            or name.endswith(("_factor", "_base"))
-            or (
-                isinstance(energy, VariableRates)
-                and name.startswith("impact_")
-                and energy.formula_factor_pic is None
-            )
-        ):
-            names.append(name)
-    return tuple(names)
-
-
-def rescale_vat(energy: EnergyRates, ratio: float) -> EnergyRates:
-    """``energy`` with the fields a parser grosses (:func:`vat_grossed_fields`)
-    moved from one VAT rate onto another, ``ratio`` being ``(1 + new) / (1 +
-    old)``. Identity at a ratio of exactly one."""
-    if ratio == 1.0:
-        return energy
-    return replace(
-        energy,
-        **{name: getattr(energy, name) * ratio for name in vat_grossed_fields(energy)},
-    )
-
-
-def vat_basis(
-    printed: float | None,
-    energy: EnergyRates,
-    *,
-    professional: bool = False,
-    grossed: bool | None = None,
-) -> tuple[float | None, float | None]:
-    """``TaxOverlay``'s ``(card_vat_rate, assumed_vat_rate)`` for a card that
-    states ``printed`` as its rate, or none.
-
-    Where the card states none and its parser grossed a formula on ``energy``
-    anyway, it grossed by the residential rate, and that is recorded as
-    assumed so the delivery month's rate can replace it. A professional card
-    is priced excluding VAT and grosses nothing.
-
-    ``grossed`` says whether the parser grosses this leg's formula by the
-    card's stated rate, and defaults to whether the leg has one to gross
-    (:func:`vat_grossed_fields`). A parser passes False for a formula carrying
-    its own multiplier ("x 1,06" on Eneco Dynamic and Frank), which no stated
-    rate was ever assumed for.
-    """
-    if grossed is None:
-        grossed = bool(vat_grossed_fields(energy))
-    if professional or printed is not None or not grossed:
-        return printed, None
-    return printed, VAT_RATE_REDUCED
 
 
 @dataclass(frozen=True, kw_only=True)

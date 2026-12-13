@@ -149,6 +149,9 @@ class _ContractDef:
     # A colour Engie changed: the first month under the colour above, and
     # the colour the cards carried before it, filed the same way.
     recoloured: tuple[date, str] | None = None
+    # The card prices the green option ("Option énergie verte"), which the
+    # household takes or not.
+    green_option: bool = False
 
     @property
     def professional(self) -> bool:
@@ -228,6 +231,7 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         color="GREY",
         rate="I",
         months_per_region={_V: "12", _W: "12", _B: "36"},
+        green_option=True,
     ),
     _ContractDef(
         contract_id="engie_empower_fixed",
@@ -286,9 +290,9 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
     # supplier (social.py), which reads this card only for its feed-in.
     #
     # The professional editions. Engie publishes one for every family
-    # except Direct Online and Basic Online, which are residential-only.
-    # Note the Brussels term differs from the residential catalogue: the
-    # pro cards run 12 / 24 months there too, not 36 / 48.
+    # except Basic Online, which is residential-only. Note the Brussels term
+    # differs from the residential catalogue: the pro cards run 12 / 24
+    # months there too, not 36 / 48.
     _ContractDef(
         contract_id="engie_pro_easy_fixed",
         label="Engie Easy Fixed (pro)",
@@ -312,6 +316,19 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         recoloured=_PRO_GREY_BEFORE_OCTOBER_2025,
     ),
     _ContractDef(
+        # GREY, where the residential card is GREEN. The first card is
+        # December 2025's.
+        contract_id="engie_pro_direct_online",
+        label="Engie Direct Online (pro)",
+        kind="variable",
+        family="DIRECT_ONLINE",
+        color="GREY",
+        rate="I",
+        months_per_region={_V: "12", _W: "12", _B: "12"},
+        segment="P",
+        green_option=True,
+    ),
+    _ContractDef(
         contract_id="engie_pro_dynamic",
         label="Engie Dynamic (pro)",
         kind="dynamic",
@@ -320,6 +337,7 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         rate="I",
         months_per_region={_V: "12", _W: "12", _B: "12"},
         segment="P",
+        green_option=True,
     ),
     _ContractDef(
         contract_id="engie_pro_empower_fixed",
@@ -710,10 +728,13 @@ def parse_snapshot(
             publication_label=publication_label,
             valid_until=parse_valid_until(any_text),
             injection=injection,
-            # Printed beside the formula on the Dynamic cards alone, on the
-            # card's own basis like every figure here.
+            # On the card's own basis like every figure here. The pro Easy and
+            # Flow cards up to September 2025 print it too, and a contract
+            # signed on one is billed without it.
             green_option_eur_per_kwh=(
-                _extract_green_option(any_text) if contract.kind == "dynamic" else None
+                _extract_green_option(any_text, dynamic=contract.kind == "dynamic")
+                if contract.green_option
+                else None
             ),
         ),
         None if professional else printed_vat_rate(any_text, _VAT_RE),
@@ -764,6 +785,7 @@ _EPEXDAM_INJECTION_CONTRACTS: frozenset[str] = frozenset(
         "engie_direct_online",
         "engie_basic_online",
         "engie_empty_house",
+        "engie_pro_direct_online",
         "engie_pro_empower_variable",
         "engie_pro_empower_flextime",
         "engie_pro_flow",
@@ -772,7 +794,7 @@ _EPEXDAM_INJECTION_CONTRACTS: frozenset[str] = frozenset(
 )
 
 # The variable contracts whose ENERGY is indexed on the delivery month's mean.
-# The same ten today, and written OUT rather than derived: the two are
+# The same eleven today, and written OUT rather than derived: the two are
 # independent properties of a card and one set serving both says they cannot
 # move apart. They can. A card may index the feed-in credit on the monthly
 # EPEXDAM and still print an energy rate published in advance, which is
@@ -792,6 +814,7 @@ _EPEXDAM_ENERGY_CONTRACTS: frozenset[str] = frozenset(
         "engie_direct_online",
         "engie_basic_online",
         "engie_empty_house",
+        "engie_pro_direct_online",
         "engie_pro_empower_variable",
         "engie_pro_empower_flextime",
         "engie_pro_flow",
@@ -815,7 +838,7 @@ EXTRACTOR = SupplierExtractor(
             # one set drives both flags.
             spot_indexed_injection=c.contract_id in _EPEXDAM_INJECTION_CONTRACTS,
             month_indexed_energy=c.contract_id in _EPEXDAM_ENERGY_CONTRACTS,
-            green_option=c.kind == "dynamic",
+            green_option=c.green_option,
             non_domiciled=c.contract_id == _NON_DOMICILED,
         )
         for c in _CONTRACTS
