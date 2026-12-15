@@ -16,6 +16,7 @@ frontend:
 homeassistant:
   allowlist_external_dirs:
     - "/config/.storage"
+  customize: !include includes/customize.yaml
 
 # Trigger-based template entities (state-based ones are UI helpers)
 template: !include includes/template.yaml
