@@ -23,7 +23,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.3.1";
+const VERSION = "1.3.2";
 
 const E = {
   weather: "weather.home",
@@ -160,7 +160,7 @@ const FLOORS = [
       door: "binary_sensor.openclose_front_door" },
     { name: "Berging", icon: "mdi:archive-outline", climate: "climate.storage", door: "binary_sensor.openclose_storage_door" },
     { name: "Toilet", icon: "mdi:toilet", lights: "light.toilet" },
-    { name: "Buiten", icon: "mdi:tree-outline", temperature: { entity: "weather.home", attribute: "temperature" },
+    { name: "Buiten", icon: "mdi:tree-outline", temperature: { entity: "sensor.outside_temperature" },
       zones: [
         { entity: "light.outside_lights", name: "Terras", icon: "mdi:outdoor-lamp" },
         { entity: "light.porch_light", name: "Portiek", icon: "mdi:coach-lamp" },
