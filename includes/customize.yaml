@@ -1,0 +1,9 @@
+---
+# Weather station (awnet_local) reports wind direction as a plain
+# `measurement`, so the recorder would average degrees arithmetically
+# (350° and 10° -> 180°) and refuses to extend the existing circular-mean
+# statistics (mean_type_changed). Restore the angle state class so the
+# long-term statistics continue without loss.
+sensor.bunderhome_weerstation_ws_2902c_wind_dir:
+  device_class: wind_direction
+  state_class: measurement_angle
