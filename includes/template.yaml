@@ -364,7 +364,8 @@
 # - airing helps when the room holds more than 1 g/m³ more water than the air
 #   outside (weather station, hourly forecast while the station is offline).
 # State: verluchten (airing helps somewhere), helpt_niet (humid, but outside is
-# as humid), ok (no room above the target). Every 5 min keeps recorder rows low.
+# as humid), ok (no room above the target). Every 5 min keeps recorder rows low
+# and gives the window-close check its 5-minute steps (rh_*min_ago).
 - triggers:
     - trigger: time_pattern
       minutes: "/5"
@@ -418,7 +419,7 @@
               {% set ah = (es_in * rh * 2.1674 / (273.15 + t)) | round(1) %}
               {% set humid = wall_rh >= wall_limit or rh >= room_limit %}
               {% set ns.out = ns.out + [{'key': d.key, 'name': d.name, 'floor': d.floor,
-                  'rh_entity': d.rh, 't_entity': d.t, 'rh': rh | round(0) | int, 't': t | round(1),
+                  'rh_entity': d.rh, 't_entity': d.t, 'rh': rh | round(0) | int, 'rh1': rh | round(1), 't': t | round(1),
                   'ah': ah, 'wall_rh': wall_rh, 'humid': humid, 'helps': humid and ah > ah_out + margin}] %}
             {% endif %}
           {% endfor %}
@@ -442,3 +443,10 @@
         outdoor_source: "{{ 'station' if station else 'forecast' }}"
         room_limit: "{{ room_limit }}"
         wall_limit: "{{ wall_limit }}"
+        # RH per room now, 5 and 10 min ago (one trigger apart), restored across
+        # restarts: "Climate: remind to close the window after ventilating" sends
+        # "Raam mag dicht" once airing stops lowering the humidity.
+        rh_now: >-
+          {% set ns = namespace(d={}) %}{% for r in rooms %}{% set ns.d = dict(ns.d, **{r.key: r.rh1}) %}{% endfor %}{{ ns.d }}
+        rh_5min_ago: "{{ this.attributes.get('rh_now', {}) }}"
+        rh_10min_ago: "{{ this.attributes.get('rh_5min_ago', {}) }}"
