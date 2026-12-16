@@ -21,7 +21,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.8.0";
+const VERSION = "1.9.0";
 
 const STYLE = `
   :host {
@@ -740,6 +740,11 @@ const HUMIDITY_STYLE = `
   .hrow.helps .n small { color: var(--hp-good); }
   .hrow svg { display: block; width: 100%; height: 38px; overflow: visible; }
   .hrow .band { fill: color-mix(in srgb, var(--hp-good) 12%, transparent); }
+  /* window open (tap "Raam staat open") until the "Raam mag dicht" push */
+  .hrow .win { fill: var(--hp-win); fill-opacity: .22; }
+  .hrow .win-edge { stroke: var(--hp-win); stroke-opacity: .8; stroke-width: 1; }
+  .hfoot .key i { display: inline-block; width: 9px; height: 11px; margin: 0 4px -1px 0; border-radius: 2px;
+    background: color-mix(in srgb, var(--hp-win) 30%, transparent); box-shadow: inset 1px 0 0 var(--hp-win), inset -1px 0 0 var(--hp-win); }
   .hrow .out { stroke: var(--hp-muted); stroke-opacity: .55; stroke-dasharray: 3 3; }
   .hrow .v { text-align: right; font-size: 17px; font-variant-numeric: tabular-nums; }
   .hrow .v small { display: block; font-size: 11.5px; color: var(--hp-muted); }
@@ -756,7 +761,8 @@ const HUMIDITY_STYLE = `
  *   entity:       the advice sensor (default sensor.ventilation_advice, a trigger template in
  *                 includes/template.yaml); its `rooms` attribute gives the rooms and their sensors
  *   outdoor_humidity / outdoor_temperature: outdoor sensors for the chart (weather station)
- *   timer:        the "window is open" timer of the ventilation reminder
+ *   timer:        the "window is open" timer of the ventilation reminder; its active periods (tap on
+ *                 "Raam staat open" until the "Raam mag dicht" push) are marked on the trend lines
  *   rooms:        optional [{ name, humidity, temperature }] to override the rooms from the sensor
  *   range:        day | week | month (initial range of the trend lines)
  * Each room gets one row: its RH now with g/m³, and a small trend line of its RH against outside
@@ -804,8 +810,11 @@ class HouseHumidityCard extends HousePanelBase {
 
   set hass(hass) {
     const first = !this._hass;
+    const timer = this._config && this._hass?.states[this._config.timer]?.state;
     super.hass = hass;
-    if (first && this._config) this._load();
+    if (!this._config) return;
+    /* reload on start, and when the window timer starts or ends so its mark appears at once */
+    if (first || (timer !== undefined && hass.states[this._config.timer]?.state !== timer)) this._load();
   }
 
   get hass() { return this._hass; }
@@ -874,7 +883,28 @@ class HouseHumidityCard extends HousePanelBase {
         byId[id] = new Map((stats[id] || []).map((p) => [Math.floor(new Date(p.start).getTime() / range.step) * range.step, p.mean]));
       }
       const times = [...new Set(ids.flatMap((id) => [...byId[id].keys()]))].sort((a, b) => a - b);
-      this._data = { start: start.getTime(), end: end.getTime(), times, byId };
+      /* window periods: "Raam staat open" tapped (timer starts) until the "Raam mag dicht" push (timer ends) */
+      const windows = [];
+      if (this._config.timer) {
+        try {
+          const th = await h.callWS({
+            type: "history/history_during_period",
+            start_time: start.toISOString(), end_time: end.toISOString(), entity_ids: [this._config.timer],
+            minimal_response: true, no_attributes: true, significant_changes_only: false,
+          });
+          let open = null;
+          for (const p of th[this._config.timer] || []) {
+            const t = Math.max(start.getTime(), (p.lc ?? p.lu) * 1000);
+            const running = p.s === "active" || p.s === "paused";
+            if (running && open === null) open = t;
+            else if (!running && open !== null) { windows.push([open, t]); open = null; }
+          }
+          if (open !== null) windows.push([open, null]);
+        } catch (err) {
+          console.warn("house-humidity-card: window history failed", err);
+        }
+      }
+      this._data = { start: start.getTime(), end: end.getTime(), times, byId, windows };
       this._dataKey = key;
       this._loadedAt = Date.now();
     } catch (err) {
@@ -918,6 +948,12 @@ class HouseHumidityCard extends HousePanelBase {
     const line = (vals, attrs) => `<path d="${path(vals)}" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round" ${attrs}/>`;
     return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
       <rect class="band" x="0" width="${W}" y="${y(60)}" height="${y(40) - y(60)}"/>
+      ${(d.windows || []).map(([a, b]) => {
+        const x0 = x(a); const x1 = x(b ?? d.end);
+        return `<rect class="win" x="${x0.toFixed(2)}" width="${Math.max(0.2, x1 - x0).toFixed(2)}" y="0" height="${H}"/>
+          <line class="win-edge" x1="${x0.toFixed(2)}" x2="${x0.toFixed(2)}" y1="0" y2="${H}" vector-effect="non-scaling-stroke"/>
+          ${b ? `<line class="win-edge" x1="${x1.toFixed(2)}" x2="${x1.toFixed(2)}" y1="0" y2="${H}" vector-effect="non-scaling-stroke"/>` : ""}`;
+      }).join("")}
       ${outside && !p.outside ? line(outside.vals, 'class="out" stroke-width="1.2"') : ""}
       ${line(p.vals, `stroke="${p.color}" stroke-width="1.8"`)}</svg>`;
   }
@@ -996,13 +1032,14 @@ class HouseHumidityCard extends HousePanelBase {
       rh: Number.isFinite(outRh) ? outRh : advice.rh_out, p: outsidePts }));
     const seg = Object.entries(HUM_RANGES).map(([k, r]) =>
       `<button class="${k === this._range ? "sel" : ""}" data-hum="range:${k}">${esc(r.label)}</button>`).join("");
-    this.shadowRoot.innerHTML = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;}</style>
+    this.shadowRoot.innerHTML = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;--hp-win:#e0d36e;}</style>
       <div class="card hum">
         <button class="hhead ${ad.cls}" data-act="more-info" data-entity="${esc(c.entity)}">
           <span class="ic"><ha-icon icon="${ad.icon}"></ha-icon></span>
           <span class="t"><b>${esc(ad.text)}</b><small>${esc(ad.sub)}</small></span></button>
         <div class="hwrap"><div class="hrows">${rows.join("")}</div></div>
-        <div class="hfoot"><span>Stippellijn = buiten · groen = gezond 40–60 %</span><div class="seg">${seg}</div></div>
+        <div class="hfoot"><span class="key">Stippellijn = buiten · groen = gezond 40–60 %${this._data?.windows?.length
+          ? " · <i></i>raam open tot ‘mag dicht’" : ""}</span><div class="seg">${seg}</div></div>
       </div>`;
   }
 }
