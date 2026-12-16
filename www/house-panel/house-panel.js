@@ -21,7 +21,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.7.0";
+const VERSION = "1.8.0";
 
 const STYLE = `
   :host {
@@ -707,9 +707,6 @@ class HouseStatusCard extends HousePanelBase {
 
 /* ---------- humidity ---------- */
 
-/* Absolute humidity in g/m³ from temperature (°C) and relative humidity (%), Magnus formula. */
-const absHumidity = (t, rh) => (6.112 * Math.exp((17.67 * t) / (t + 243.5)) * rh * 2.1674) / (273.15 + t);
-
 const HUM_COLORS = ["#6ea8e0", "#a98be0", "#5fb88a", "#e8975a", "#e0c46e", "#e06e9b"];
 const HUM_RANGES = {
   day: { label: "24 u", ms: 86400000, period: "5minute", step: 300000 },
@@ -718,7 +715,7 @@ const HUM_RANGES = {
 };
 
 const HUMIDITY_STYLE = `
-  .card.hum { padding: 14px 18px 12px; display: flex; flex-direction: column; gap: 12px; }
+  .card.hum { padding: 14px 18px 10px; display: flex; flex-direction: column; gap: 10px; }
   .hhead { display: flex; align-items: flex-start; gap: 12px; }
   .hhead .ic {
     flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
@@ -729,40 +726,29 @@ const HUMIDITY_STYLE = `
   .hhead .t { min-width: 0; flex: 1; }
   .hhead .t b { display: block; font-size: 15px; font-weight: 500; }
   .hhead .t small { display: block; margin-top: 2px; font-size: 12.5px; color: var(--hp-muted); line-height: 1.4; }
-  .hrooms { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 24px; }
-  .hroom {
-    display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: baseline; column-gap: 8px;
-    padding: 5px 6px; margin: 0 -6px; border-radius: 8px; font-size: 13.5px;
+  /* one row per room: name, a small trend line against outside, the value now */
+  .hwrap { container-type: inline-size; }
+  .hrows { display: grid; grid-template-columns: 1fr; column-gap: 32px; }
+  @container (min-width: 760px) { .hrows { grid-template-columns: 1fr 1fr; } }
+  .hrow {
+    display: grid; grid-template-columns: minmax(96px, 9em) minmax(60px, 1fr) 5.2em; align-items: center;
+    column-gap: 14px; width: 100%; padding: 7px 6px; border-top: 1px solid var(--hp-line); border-radius: 0;
   }
-  .hroom:hover { background: var(--hp-quiet); }
-  .hroom i { width: 10px; height: 3px; border-radius: 2px; background: var(--c); align-self: center; }
-  .hroom i.dash { background: repeating-linear-gradient(90deg, var(--c) 0 3px, transparent 3px 5px); }
-  .hroom .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hroom .n small { color: var(--hp-muted); font-size: 12px; }
-  .hroom .v { font-variant-numeric: tabular-nums; }
-  .hroom .v small { color: var(--hp-muted); font-size: 12px; margin-left: 4px; }
-  .hroom.helps .n { color: var(--hp-good); }
-  .hbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .hrow:hover { background: var(--hp-quiet); }
+  .hrow .n { min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hrow .n small { display: block; font-size: 12px; color: var(--hp-muted); }
+  .hrow.helps .n small { color: var(--hp-good); }
+  .hrow svg { display: block; width: 100%; height: 38px; overflow: visible; }
+  .hrow .band { fill: color-mix(in srgb, var(--hp-good) 12%, transparent); }
+  .hrow .out { stroke: var(--hp-muted); stroke-opacity: .55; stroke-dasharray: 3 3; }
+  .hrow .v { text-align: right; font-size: 17px; font-variant-numeric: tabular-nums; }
+  .hrow .v small { display: block; font-size: 11.5px; color: var(--hp-muted); }
+  .hrow.outside .n { color: var(--hp-muted); }
+  .hfoot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 12px; color: var(--hp-muted); }
   .seg { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--hp-quiet); }
-  .seg button { padding: 4px 10px; border-radius: 7px; font-size: 12.5px; color: var(--hp-muted); text-align: center; }
+  .seg button { padding: 3px 9px; border-radius: 7px; font-size: 12px; color: var(--hp-muted); text-align: center; }
   .seg button.sel { background: var(--hp-surface); color: var(--hp-text); box-shadow: 0 1px 2px rgba(0,0,0,.25); }
-  .hchart { position: relative; }
-  .hchart svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }
-  .hchart .axis { font-size: 10.5px; fill: var(--hp-muted); font-variant-numeric: tabular-nums; }
-  .hchart .grid { stroke: var(--hp-line); stroke-width: 1; }
-  .hchart .band { fill: color-mix(in srgb, var(--hp-good) 9%, transparent); }
-  .hchart .target { stroke: color-mix(in srgb, var(--hp-good) 70%, transparent); stroke-width: 1; stroke-dasharray: 4 4; }
-  .hchart .cursor { stroke: var(--hp-muted); stroke-width: 1; }
-  .hchart .tip {
-    position: absolute; top: 4px; pointer-events: none; padding: 6px 9px; border-radius: 8px; font-size: 12px;
-    background: var(--hp-surface); box-shadow: 0 2px 10px rgba(0,0,0,.3); border: 1px solid var(--hp-line);
-    white-space: nowrap; font-variant-numeric: tabular-nums; display: none;
-  }
-  .hchart .tip div { display: flex; gap: 8px; justify-content: space-between; }
-  .hchart .tip i { display: inline-block; width: 8px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
-  .hchart .tip .when { color: var(--hp-muted); margin-bottom: 3px; }
-  .hchart .empty { height: 190px; display: grid; place-items: center; color: var(--hp-muted); font-size: 13px; }
-  .hnote { font-size: 12px; color: var(--hp-muted); line-height: 1.45; }
 `;
 
 /*
@@ -772,9 +758,10 @@ const HUMIDITY_STYLE = `
  *   outdoor_humidity / outdoor_temperature: outdoor sensors for the chart (weather station)
  *   timer:        the "window is open" timer of the ventilation reminder
  *   rooms:        optional [{ name, humidity, temperature }] to override the rooms from the sensor
- *   range:        day | week | month (initial chart range), unit: rh | ah
- * The chart reads long-term statistics (5-minute, hourly or daily means) so rooms and outside line up
- * per bucket, which is what absolute humidity (from temperature and RH) needs.
+ *   range:        day | week | month (initial range of the trend lines)
+ * Each room gets one row: its RH now with g/m³, and a small trend line of its RH against outside
+ * (dashed) over the chosen range, with the healthy 40-60 % band. The lines read long-term statistics
+ * (5-minute, hourly or daily means), with state history as fallback.
  */
 class HouseHumidityCard extends HousePanelBase {
   setConfig(config) {
@@ -786,7 +773,6 @@ class HouseHumidityCard extends HousePanelBase {
       ...config,
     };
     this._range = HUM_RANGES[this._config.range] ? this._config.range : "day";
-    this._unit = this._config.unit === "ah" ? "ah" : "rh";
     this._data = null;
     this._dataKey = "";
     this.shadowRoot.addEventListener("click", (ev) => {
@@ -794,29 +780,22 @@ class HouseHumidityCard extends HousePanelBase {
       if (!el) return;
       const [kind, value] = el.dataset.hum.split(":");
       if (kind === "range" && value !== this._range) { this._range = value; this._data = null; this._render(); this._load(); }
-      if (kind === "unit" && value !== this._unit) { this._unit = value; this._render(); }
     });
     if (this._hass) this._render();
   }
 
   getGridOptions() { return { columns: "full", rows: "auto" }; }
 
-  getCardSize() { return 7; }
+  getCardSize() { return 5; }
 
   connectedCallback() {
     clearInterval(this._tick);
     this._tick = setInterval(() => this._load(), 10 * 60000);
-    /* draw the chart at its real pixel width, so text and lines are never stretched */
-    this._ro = this._ro || new ResizeObserver(() => {
-      const w = this.shadowRoot.querySelector(".hchart")?.clientWidth;
-      if (w && Math.abs(w - (this._w || 0)) > 4) { this._w = w; this._render(); }
-    });
-    this._ro.observe(this);
     /* a host that re-renders (mobile panel) moves this card around: only refetch stale data */
     if (this._hass && Date.now() - (this._loadedAt || 0) > 10 * 60000) this._load();
   }
 
-  disconnectedCallback() { clearInterval(this._tick); this._ro?.disconnect(); }
+  disconnectedCallback() { clearInterval(this._tick); }
 
   _watched() {
     const c = this._config;
@@ -908,108 +887,41 @@ class HouseHumidityCard extends HousePanelBase {
   }
 
   /* values per series for the current unit, aligned on the shared bucket times */
+  /* RH per series on the shared bucket times */
   _points() {
     const d = this._data;
     if (!d) return null;
     return this._series().map((s) => {
       const rh = d.byId[s.rh] || new Map();
-      const t = d.byId[s.t] || new Map();
-      const vals = d.times.map((ts) => {
-        const r = rh.get(ts);
-        if (!Number.isFinite(r)) return null;
-        if (this._unit === "rh") return r;
-        const temp = t.get(ts);
-        return Number.isFinite(temp) ? absHumidity(temp, r) : null;
-      });
-      return { ...s, vals };
+      return { ...s, vals: d.times.map((ts) => { const v = rh.get(ts); return Number.isFinite(v) ? v : null; }) };
     });
   }
 
-  _chart() {
+  /* a small trend line: the room (solid), outside (dashed), the 40-60 % band; one y-scale for all rows */
+  _spark(p, outside, lo, hi) {
     const d = this._data;
-    const pts = this._points();
-    if (!d || !pts) return `<div class="empty">${this._loading ? "Geschiedenis laden…" : "Geen geschiedenis"}</div>`;
-    if (!d.times.length) return '<div class="empty">Geen geschiedenis</div>';
-    const ah = this._unit === "ah";
-    const W = Math.max(280, this._w || 640); const H = 190; const L = 30; const R = 6; const T = 8; const B = 20;
-    const all = pts.flatMap((p) => p.vals).filter(Number.isFinite);
-    let lo = Math.min(...all); let hi = Math.max(...all);
-    if (!ah) { lo = Math.min(lo, 40); hi = Math.max(hi, 60); }
-    const stepY = ah ? (hi - lo > 8 ? 2 : 1) : (hi - lo > 50 ? 20 : 10);
-    lo = Math.floor(lo / stepY) * stepY; hi = Math.ceil(hi / stepY) * stepY;
-    if (hi === lo) hi = lo + stepY;
-    const x = (ts) => L + ((W - L - R) * (ts - d.start)) / (d.end - d.start);
-    const y = (v) => T + ((H - T - B) * (hi - v)) / (hi - lo);
+    if (!d || !d.times.length) return "<svg></svg>";
+    const W = 100; const H = 38;
+    const x = (ts) => (W * (ts - d.start)) / (d.end - d.start);
+    const y = (v) => H - (H * (v - lo)) / (hi - lo);
     const gaps = HUM_RANGES[this._range].step * 3;
     const path = (vals) => {
       let out = ""; let prev = null;
       vals.forEach((v, i) => {
         if (!Number.isFinite(v)) return;
         const ts = d.times[i];
-        out += `${prev === null || ts - prev > gaps ? "M" : "L"}${x(ts).toFixed(1)},${y(v).toFixed(1)}`;
+        out += `${prev === null || ts - prev > gaps ? "M" : "L"}${x(ts).toFixed(2)},${y(v).toFixed(2)}`;
         prev = ts;
       });
       return out;
     };
-    const h = this._hass;
-    let grid = "";
-    for (let v = lo; v <= hi + 1e-9; v += stepY) {
-      grid += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>
-        <text class="axis" x="${L - 5}" y="${y(v) + 3.5}" text-anchor="end">${fmtNumber(h, v, 0)}</text>`;
-    }
-    /* time ticks: every 6 h, every day, or every week */
-    const tickMs = { day: 6 * 3600000, week: 86400000, month: 7 * 86400000 }[this._range];
-    const first = new Date(d.start); first.setMinutes(0, 0, 0);
-    if (this._range !== "day") first.setHours(0);
-    let ticks = "";
-    for (let ts = first.getTime(); ts <= d.end; ts += tickMs) {
-      if (x(ts) < L + 16 || x(ts) > W - R - 16) continue;
-      const lbl = this._range === "day"
-        ? new Intl.DateTimeFormat(lang(h), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(ts)
-        : new Intl.DateTimeFormat(lang(h), this._range === "week" ? { weekday: "short" } : { day: "numeric", month: "short" }).format(ts);
-      ticks += `<line class="grid" x1="${x(ts)}" x2="${x(ts)}" y1="${T}" y2="${H - B}" stroke-opacity=".5"/>
-        <text class="axis" x="${x(ts)}" y="${H - 5}" text-anchor="middle">${esc(lbl)}</text>`;
-    }
-    const band = ah ? "" : `<rect class="band" x="${L}" width="${W - L - R}" y="${y(60)}" height="${y(40) - y(60)}"/>
-      <line class="target" x1="${L}" x2="${W - R}" y1="${y(50)}" y2="${y(50)}"/>`;
-    const lines = pts.map((p) => `<path d="${path(p.vals)}" fill="none" stroke="${p.color}" stroke-width="${p.outside ? 2.2 : 1.8}"
-      stroke-linejoin="round" stroke-linecap="round" ${p.outside ? 'stroke-dasharray="5 4"' : ""}/>`).join("");
-    this._geo = { W, L, R, x, d, pts };
-    return `<svg viewBox="0 0 ${W} ${H}" aria-label="Luchtvochtigheid">
-      ${band}${grid}${ticks}${lines}<line class="cursor" y1="${T}" y2="${H - B}" x1="0" x2="0" visibility="hidden"/></svg><div class="tip"></div>`;
+    const line = (vals, attrs) => `<path d="${path(vals)}" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round" ${attrs}/>`;
+    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+      <rect class="band" x="0" width="${W}" y="${y(60)}" height="${y(40) - y(60)}"/>
+      ${outside && !p.outside ? line(outside.vals, 'class="out" stroke-width="1.2"') : ""}
+      ${line(p.vals, `stroke="${p.color}" stroke-width="1.8"`)}</svg>`;
   }
 
-  _hover(ev) {
-    const g = this._geo;
-    const svg = this.shadowRoot.querySelector(".hchart svg");
-    const tip = this.shadowRoot.querySelector(".hchart .tip");
-    if (!g || !svg || !tip) return;
-    const cur = svg.querySelector(".cursor");
-    if (ev.type === "pointerleave") { tip.style.display = "none"; cur.setAttribute("visibility", "hidden"); return; }
-    const box = svg.getBoundingClientRect();
-    const vx = ((ev.clientX - box.left) / box.width) * g.W;
-    const ts = g.d.start + ((vx - g.L) / (g.W - g.L - g.R)) * (g.d.end - g.d.start);
-    let i = 0; let best = Infinity;
-    g.d.times.forEach((t, k) => { const dd = Math.abs(t - ts); if (dd < best) { best = dd; i = k; } });
-    const t = g.d.times[i];
-    if (t === undefined) return;
-    const cx = g.x(t);
-    cur.setAttribute("x1", cx); cur.setAttribute("x2", cx); cur.setAttribute("visibility", "visible");
-    const h = this._hass;
-    const ah = this._unit === "ah";
-    const when = new Intl.DateTimeFormat(lang(h), this._range === "month"
-      ? { weekday: "short", day: "numeric", month: "short" }
-      : { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(t);
-    tip.innerHTML = `<div class="when">${esc(when)}</div>${g.pts.map((p) => {
-      const v = p.vals[i];
-      return `<div><span><i style="background:${p.color}"></i>${esc(p.name)}</span><b>${Number.isFinite(v)
-        ? `${fmtNumber(h, v, ah ? 1 : 0)}${ah ? " g/m³" : " %"}` : "—"}</b></div>`;
-    }).join("")}`;
-    tip.style.display = "block";
-    const px = (cx / g.W) * box.width;
-    const tw = tip.offsetWidth;
-    tip.style.left = `${Math.max(0, Math.min(box.width - tw, px + (px > box.width / 2 ? -tw - 12 : 12)))}px`;
-  }
 
   _advice() {
     const h = this._hass;
@@ -1056,40 +968,42 @@ class HouseHumidityCard extends HousePanelBase {
     const c = this._config;
     const ad = this._advice();
     const advice = h.states[c.entity]?.attributes || {};
-    const rooms = this._rooms().map((r) => {
+    const pts = this._points();
+    const outsidePts = pts?.find((p) => p.outside);
+    const all = (pts || []).flatMap((p) => p.vals).filter(Number.isFinite);
+    const lo = Math.min(35, ...all); const hi = Math.max(65, ...all);
+    const since = { day: "24 u", week: "7 d", month: "30 d" }[this._range];
+    const delta = (p) => {
+      const v = (p?.vals || []).filter(Number.isFinite);
+      if (v.length < 2) return "";
+      const dlt = Math.round(v[v.length - 1] - v[0]);
+      return dlt === 0 ? `±0 in ${since}` : `${dlt > 0 ? "+" : "−"}${Math.abs(dlt)} in ${since}`;
+    };
+    const row = ({ cls, entity, name, sub, rh, p }) => `<button class="hrow ${cls}" data-act="more-info" data-entity="${esc(entity)}">
+      <span class="n">${esc(name)}<small>${sub}</small></span>
+      ${p ? this._spark(p, outsidePts, lo, hi) : "<svg></svg>"}
+      <span class="v">${fmtNumber(h, rh, 0)} %<small>${esc(delta(p))}</small></span></button>`;
+    const rows = this._rooms().map((r, i) => {
       const live = r.live;
-      const rh = live ? live.rh : Number(h.states[r.rh_entity]?.state);
-      const ah = live ? live.ah : null;
-      return `<button class="hroom ${live?.helps ? "helps" : ""}" title="${live?.helps ? "Verluchten helpt hier" : ""}" data-act="more-info" data-entity="${esc(r.rh_entity)}">
-        <i style="--c:${r.color}"></i><span class="n">${esc(r.name)}</span>
-        <span class="v">${fmtNumber(h, rh, 0)} %${ah !== null ? `<small>${fmtNumber(h, ah, 1)} g/m³</small>` : ""}</span></button>`;
-    }).join("");
+      const sub = live?.helps ? "verluchten helpt"
+        : live ? `${fmtNumber(h, live.ah, 1)} g/m³` : "";
+      return row({ cls: live?.helps ? "helps" : "", entity: r.rh_entity, name: r.name, sub,
+        rh: live ? live.rh : Number(h.states[r.rh_entity]?.state), p: pts?.[i] });
+    });
     const outRh = Number(h.states[c.outdoor_humidity]?.state);
-    const outsideRh = Number.isFinite(outRh) ? outRh : advice.rh_out;
-    const outside = `<button class="hroom" data-act="more-info" data-entity="${esc(c.outdoor_humidity)}">
-      <i class="dash" style="--c:var(--hp-muted)"></i><span class="n">Buiten${advice.outdoor_source === "forecast" ? " <small>· voorspelling</small>" : ""}</span>
-      <span class="v">${fmtNumber(h, outsideRh, 0)} %${advice.ah_out !== undefined ? `<small>${fmtNumber(h, advice.ah_out, 1)} g/m³</small>` : ""}</span></button>`;
-    const seg = (kind, items, sel) => `<div class="seg">${items.map(([v, l]) =>
-      `<button class="${v === sel ? "sel" : ""}" data-hum="${kind}:${v}">${esc(l)}</button>`).join("")}</div>`;
-    const note = this._unit === "rh"
-      ? "Groene band: gezond 40–60 %, stippellijn: ideaal 50 %. Buiten is de relatieve vochtigheid bijna altijd hoger, maar koude buitenlucht bevat minder water: vergelijk in g/m³."
-      : "Hoeveel water er echt in de lucht zit. Verluchten helpt wanneer buiten (stippellijn) duidelijk lager ligt dan een kamer.";
+    rows.push(row({ cls: "outside", entity: c.outdoor_humidity, name: "Buiten",
+      sub: advice.ah_out !== undefined ? `${fmtNumber(h, advice.ah_out, 1)} g/m³${advice.outdoor_source === "forecast" ? " · voorspelling" : ""}` : "",
+      rh: Number.isFinite(outRh) ? outRh : advice.rh_out, p: outsidePts }));
+    const seg = Object.entries(HUM_RANGES).map(([k, r]) =>
+      `<button class="${k === this._range ? "sel" : ""}" data-hum="range:${k}">${esc(r.label)}</button>`).join("");
     this.shadowRoot.innerHTML = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;}</style>
       <div class="card hum">
         <button class="hhead ${ad.cls}" data-act="more-info" data-entity="${esc(c.entity)}">
           <span class="ic"><ha-icon icon="${ad.icon}"></ha-icon></span>
           <span class="t"><b>${esc(ad.text)}</b><small>${esc(ad.sub)}</small></span></button>
-        <div class="hrooms">${rooms}${outside}</div>
-        <div class="hbar">${seg("range", Object.entries(HUM_RANGES).map(([k, r]) => [k, r.label]), this._range)}
-          ${seg("unit", [["rh", "% relatief"], ["ah", "g/m³"]], this._unit)}</div>
-        <div class="hchart">${this._chart()}</div>
-        <div class="hnote">${esc(note)}</div>
+        <div class="hwrap"><div class="hrows">${rows.join("")}</div></div>
+        <div class="hfoot"><span>Stippellijn = buiten · groen = gezond 40–60 %</span><div class="seg">${seg}</div></div>
       </div>`;
-    const svg = this.shadowRoot.querySelector(".hchart svg");
-    if (svg) {
-      ["pointermove", "pointerdown"].forEach((t) => svg.addEventListener(t, (ev) => this._hover(ev)));
-      svg.addEventListener("pointerleave", (ev) => this._hover(ev));
-    }
   }
 }
 
