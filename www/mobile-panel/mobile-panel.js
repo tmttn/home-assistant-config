@@ -23,7 +23,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.3.2";
+const VERSION = "1.4.0";
 
 const E = {
   weather: "weather.home",
@@ -40,6 +40,7 @@ const E = {
   washer_left: "sensor.washing_machine_remaining_time",
   vacuum: "vacuum.robot_vacuum",
   vacuum_water: "binary_sensor.robot_vacuum_water_shortage",
+  ventilation: "sensor.ventilation_advice", // trigger template, see includes/template.yaml
   curtain: "cover.curtain_controller_curtain",
   espresso: "switch.espresso_machine",
   garage: "script.garage_door_pulse", // one pulse on the opener: open, stop, close, stop in turn
@@ -600,12 +601,33 @@ class MobilePanelCard extends HTMLElement {
   set hass(hass) {
     const prev = this._hass;
     this._hass = hass;
+    if (this._hum) this._hum.hass = hass;
     if (!this._config) return;
     if (!prev || !this._built) this._render();
     else if (this._watched().some((id) => prev.states[id] !== hass.states[id])) this._schedule();
   }
 
   get hass() { return this._hass; }
+
+  /* the Overview's humidity card (house-panel, loaded by the same panel-loader) on the Rooms tab; one
+     instance is kept and moved back into the fresh slot after each render, so its chart data survives */
+  _mountHumidity() {
+    const slot = this._wrap.querySelector(".humslot");
+    if (!slot) return;
+    if (!customElements.get("house-humidity-card")) {
+      if (!this._humWait) {
+        this._humWait = customElements.whenDefined("house-humidity-card").then(() => this._render());
+      }
+      return;
+    }
+    if (!this._hum) {
+      this._hum = document.createElement("house-humidity-card");
+      this._hum.setConfig({ entity: this._e.ventilation });
+      this._hum.style.setProperty("--ha-card-border-radius", "var(--mp-radius)");
+    }
+    this._hum.hass = this._hass;
+    slot.replaceWith(this._hum);
+  }
 
   /* render at most once per second; the P1 meter reports every second */
   _schedule() {
@@ -651,7 +673,7 @@ class MobilePanelCard extends HTMLElement {
 
   _alertIds() {
     const e = this._e;
-    return [e.alarm, e.washer, e.washer_left, e.vacuum_water, e.car_battery, e.car_charging,
+    return [e.alarm, e.washer, e.washer_left, e.vacuum_water, e.ventilation, e.car_battery, e.car_charging,
       ...DOORS.map(([id]) => id), ...BINS.map(([, id]) => id)];
   }
 
@@ -812,6 +834,12 @@ class MobilePanelCard extends HTMLElement {
     }
     if (isOn(h.states[e.vacuum_water])) {
       out.push({ tone: "var(--mp-warn)", icon: "mdi:water-off-outline", text: "Waterreservoir stofzuiger leeg", entity: e.vacuum });
+    }
+    const vent = h.states[e.ventilation];
+    if (vent?.state === "verluchten") {
+      const rooms = (vent.attributes.rooms || []).filter((r) => r.helps).map((r) => r.name);
+      out.push({ tone: "var(--mp-good)", icon: "mdi:window-open-variant", text: "Verluchten helpt",
+        sub: `${rooms.join(", ")} · buiten is de lucht droger`, tab: "rooms" });
     }
     const w = h.states[e.washer];
     if (isOn(w)) {
@@ -1103,7 +1131,7 @@ class MobilePanelCard extends HTMLElement {
 
     return `${this._top("Kamers", lit.length ? `${lit.length} ${lit.length === 1 ? "licht" : "lichten"} aan` : "Alle lichten uit",
       lit.length ? `<button class="iconbtn" data-act="off" data-entities="${esc(lit.join(","))}" aria-label="Alle lichten uit"><ha-icon icon="mdi:lightbulb-group-off-outline"></ha-icon></button>` : "")}
-      ${floors}<div class="floor">Toestellen</div>${devices}`;
+      <div class="humslot"></div>${floors}<div class="floor">Toestellen</div>${devices}`;
   }
 
   /* ---------- Security ---------- */
@@ -1401,6 +1429,7 @@ class MobilePanelCard extends HTMLElement {
     const page = { home: () => this._home(), rooms: () => this._rooms(), security: () => this._security(),
       energy: () => this._energy(), car: () => this._car() }[this._tab] || (() => this._home());
     this._wrap.innerHTML = page();
+    this._mountHumidity();
     void force;
   }
 }
