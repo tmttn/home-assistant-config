@@ -347,3 +347,98 @@
       attributes:
         occupancy_hours: "{{ states('sensor.occupancy_hall_daily') | float(0) | round(1) }}"
         raw_dd: "{{ states('sensor.degree_day_hall') | float(0) }}"
+
+#  __     __         _ _       _   _
+#  \ \   / /__ _ __ | |_(_) __ _| |_(_) ___  _ __
+#   \ \ / / _ \ '_ \| __| |/ _` | __| |/ _ \| '_ \
+#    \ V /  __/ | | | |_| | (_| | |_| | (_) | | | |
+#     \_/ \___|_| |_|\__|_|\__,_|\__|_|\___/|_| |_|
+#
+
+# Ventilation advice for the dashboards (house-humidity-card, mobile panel).
+# Same rule as automation.climate_ventilation_advice, which pushes it once in
+# the morning and after a shower; keep both in step when tuning:
+# - a room is humid when its RH reaches room_limit (50 %, the target value) or
+#   the estimated RH at its coldest wall reaches wall_limit (80 %, EN ISO 13788
+#   mould criterion; wall temp = t_out + f_rsi x (t_room - t_out), f_rsi 0.7);
+# - airing helps when the room holds more than 1 g/m³ more water than the air
+#   outside (weather station, hourly forecast while the station is offline).
+# State: verluchten (airing helps somewhere), helpt_niet (humid, but outside is
+# as humid), ok (no room above the target). Every 5 min keeps recorder rows low.
+- triggers:
+    - trigger: time_pattern
+      minutes: "/5"
+    - trigger: homeassistant
+      event: start
+    - trigger: event
+      event_type: event_template_reloaded
+  actions:
+    - action: weather.get_forecasts
+      target:
+        entity_id: weather.home
+      data:
+        type: hourly
+      response_variable: fc
+      continue_on_error: true
+    - variables:
+        station: >-
+          {{ has_value('sensor.bunderhome_weerstation_ws_2902c_temp')
+             and has_value('sensor.bunderhome_weerstation_ws_2902c_humidity') }}
+        first: "{{ (fc['weather.home'].forecast | default([]) | first | default({})) if fc is defined else {} }}"
+        t_out: >-
+          {{ states('sensor.bunderhome_weerstation_ws_2902c_temp') | float if station
+             else first.temperature | default(10) | float(10) }}
+        rh_out: >-
+          {{ states('sensor.bunderhome_weerstation_ws_2902c_humidity') | float if station
+             else first.humidity | default(90) | float(90) }}
+        ah_out: "{{ (6.112 * e ** (17.67 * t_out / (t_out + 243.5)) * rh_out * 2.1674 / (273.15 + t_out)) | round(1) }}"
+        f_rsi: 0.7
+        wall_limit: 80
+        room_limit: 50
+        margin: 1
+        rooms: >-
+          {% set defs = [
+            {'key': 'bathroom', 'name': 'Badkamer', 'floor': 1,
+             't': 'sensor.multi_sensor_bathroom_temperature', 'rh': 'sensor.multi_sensor_bathroom_humidity'},
+            {'key': 'marthe_bedroom', 'name': 'Kamer Marthe', 'floor': 1,
+             't': 'sensor.multi_sensor_marthe_bedroom_temperature', 'rh': 'sensor.multi_sensor_marthe_bedroom_humidity'},
+            {'key': 'guest_room', 'name': 'Logeerkamer', 'floor': 1,
+             't': 'sensor.bunderhome_weerstation_ws_2902c_inside_temp', 'rh': 'sensor.bunderhome_weerstation_ws_2902c_humidity_in'},
+            {'key': 'storage', 'name': 'Berging', 'floor': 0,
+             't': 'sensor.multi_sensor_storage_temperature', 'rh': 'sensor.multi_sensor_storage_humidity'}] %}
+          {% set ns = namespace(out=[]) %}
+          {% for d in defs %}
+            {% set rh = states(d.rh) %}{% set t = states(d.t) %}
+            {% if is_number(rh) and is_number(t) %}
+              {% set rh = rh | float %}{% set t = t | float %}
+              {% set es_in = 6.112 * e ** (17.67 * t / (t + 243.5)) %}
+              {% set ts = t_out + f_rsi * (t - t_out) %}
+              {% set es_wall = 6.112 * e ** (17.67 * ts / (ts + 243.5)) %}
+              {% set wall_rh = (rh * es_in / es_wall) | round(0) | int %}
+              {% set ah = (es_in * rh * 2.1674 / (273.15 + t)) | round(1) %}
+              {% set humid = wall_rh >= wall_limit or rh >= room_limit %}
+              {% set ns.out = ns.out + [{'key': d.key, 'name': d.name, 'floor': d.floor,
+                  'rh_entity': d.rh, 't_entity': d.t, 'rh': rh | round(0) | int, 't': t | round(1),
+                  'ah': ah, 'wall_rh': wall_rh, 'humid': humid, 'helps': humid and ah > ah_out + margin}] %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.out }}
+  sensor:
+    - name: Ventilation advice
+      unique_id: ventilation_advice
+      icon: >-
+        {{ 'mdi:window-open-variant' if rooms | selectattr('helps') | list | count
+           else 'mdi:window-closed-variant' }}
+      state: >-
+        {% if rooms | count == 0 %}unknown
+        {% elif rooms | selectattr('helps') | list | count %}verluchten
+        {% elif rooms | selectattr('humid') | list | count %}helpt_niet
+        {% else %}ok{% endif %}
+      attributes:
+        rooms: "{{ rooms }}"
+        t_out: "{{ t_out | round(1) }}"
+        rh_out: "{{ rh_out | round(0) | int }}"
+        ah_out: "{{ ah_out }}"
+        outdoor_source: "{{ 'station' if station else 'forecast' }}"
+        room_limit: "{{ room_limit }}"
+        wall_limit: "{{ wall_limit }}"
