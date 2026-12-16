@@ -21,7 +21,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.9.0";
+const VERSION = "1.9.1";
 
 const STYLE = `
   :host {
@@ -975,7 +975,7 @@ class HouseHumidityCard extends HousePanelBase {
       const at = new Intl.DateTimeFormat(lang(h), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
         .format(new Date(timer.attributes.finishes_at));
       return { cls: "go", icon: "mdi:window-open-variant", text: "Het raam staat open",
-        sub: `Om ${at} krijg je een seintje dat het weer dicht mag.` };
+        sub: `Je krijgt een seintje zodra de vochtigheid niet meer daalt, uiterlijk om ${at}.` };
     }
     switch (st?.state) {
       case "verluchten": {
