@@ -89,6 +89,10 @@ _P = TypeVar("_P", date, datetime)
 # (sensor/recorder.py, reset_detected).
 _RESET_BELOW = 0.9
 
+# Float noise of a change, one sum less another, on a bucket that did not move
+# (2**-39 kWh near 5000 kWh, issue #205): a thousandth of a meter's 1 Wh step.
+SUM_NOISE_KWH = 1e-6
+
 
 # The settings that hold one of the household's own sensors: the entity ids
 # diagnostics redact (diagnostics.py), and what a log line names a meter by.
@@ -227,14 +231,15 @@ async def _read_deltas(
             continue
         if skip_first:
             skip_first = False
-            # Only suspect when a cumulative total already existed: a sensor
-            # whose statistics begin inside the window is seeded from zero, so
-            # its first change is genuinely its own energy.
+            # Only suspect when a cumulative total already existed and moved:
+            # a sensor whose statistics begin inside the window is seeded from
+            # zero, and a first change of float noise carried nothing over.
             total = row.get("sum")
             change = row.get("change")
             if (
                 total is not None
                 and change is not None
+                and abs(float(change)) > SUM_NOISE_KWH
                 and float(change) < float(total)
             ):
                 _LOGGER.warning(
@@ -254,6 +259,8 @@ async def _read_deltas(
         if ts is None or delta is None:
             continue
         value = float(delta)
+        if abs(value) <= SUM_NOISE_KWH:
+            value = 0.0
         if value < 0.0:
             if period == "day":
                 note_restart(_local_day(ts))

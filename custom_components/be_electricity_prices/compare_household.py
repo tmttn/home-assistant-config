@@ -56,6 +56,7 @@ from .compare_inputs import (
     _quote_entry,
     _spots_cover_a_year,
     _target_dso_mode,
+    _window_peak_kw,
 )
 from .compare_quote import (
     _annual_volume,
@@ -281,6 +282,7 @@ class _HouseholdMixin:
         # live sensor bills. Flooring _peak_kw here instead would quote a
         # seasonal household its winter peak against the year.
         peak_kw = coord._billed_peak_kw()
+        monthly_peaks = coord._billed_peaks_by_month() if peak_kw else {}
         # The what-if regime, if the compare_solar step ran, and a proxy
         # entry carrying it. Everything downstream that prices money takes
         # the proxy; the real entry stays for runtime_data and for reading
@@ -317,14 +319,15 @@ class _HouseholdMixin:
         ).days
         days_elapsed = (today_local - ytd_from).days + 1
         fee_proration = days_elapsed / days_in_year
-        # The prosumer fee and the Flanders capacity tariff are both billed
-        # per-month in the live sensor and backfill (each month's charge
-        # prorated by its OWN days), not by the uniform days_in_year fraction,
-        # so mirror that: sum each month's billed days over its own length.
-        # _ytd_prosumer and _ytd_capacity sum exactly this, which is why one
-        # number serves both, and summing it rather than counting whole
-        # months is what carries a window that starts mid-month.
+        # The prosumer fee is billed per month in the live sensor and
+        # backfill (each month's charge prorated by its OWN days), not by the
+        # uniform days_in_year fraction, so mirror that: sum each month's
+        # billed days over its own length. _ytd_prosumer sums exactly this,
+        # and summing it rather than counting whole months is what carries a
+        # window that starts mid-month. The capacity tariff is billed per day
+        # of the year (#203), which fee_proration already counts.
         month_proration = _months_billed(ytd_from, today_local)
+        ytd_peak_kw = _window_peak_kw(monthly_peaks, peak_kw, ytd_from, today_local)
         spot_dict: dict[datetime, float] = (
             dict(coord._spot_cache) if coord._spot_cache else {}
         )
@@ -700,6 +703,8 @@ class _HouseholdMixin:
             current_meter=current_meter,
             dso_mode=dso_mode,
             peak_kw=peak_kw,
+            monthly_peaks=monthly_peaks,
+            ytd_peak_kw=ytd_peak_kw,
             stored_regime=stored_regime,
             regime=regime,
             quote_entry=quote_entry,
