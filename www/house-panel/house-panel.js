@@ -989,10 +989,10 @@ class HouseHumidityCard extends HousePanelBase {
       }
       case "helpt_niet":
         return { cls: "wait", icon: "mdi:window-closed-variant", text: `Vochtig, maar verluchten helpt nu niet`,
-          sub: `${cap(names(rooms.filter((r) => r.humid)))} boven ${a.room_limit ?? 50} %, maar buiten is de lucht even vochtig (${out}). Wacht op drogere lucht.` };
+          sub: `${cap(names(rooms.filter((r) => r.humid)))} boven ${a.room_limit ?? 55} %, maar buiten is de lucht even vochtig (${out}). Wacht op drogere lucht.` };
       case "ok":
         return { cls: "", icon: "mdi:check", text: "Geen verluchting nodig",
-          sub: `Alle kamers zitten rond of onder het ideaal van ${a.room_limit ?? 50} %.` };
+          sub: `Geen kamer zit boven ${a.room_limit ?? 55} % (ideaal is rond 50 %).` };
       default:
         return { cls: "", icon: "mdi:help-circle-outline", text: "Verluchtingsadvies onbekend", sub: "De vochtigheidssensoren geven nu geen waarde." };
     }

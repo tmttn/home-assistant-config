@@ -358,13 +358,14 @@
 # Ventilation advice for the dashboards (house-humidity-card, mobile panel).
 # Same rule as automation.climate_ventilation_advice, which pushes it once in
 # the morning and after a shower; keep both in step when tuning:
-# - a room is humid when its RH reaches room_limit (50 %, the target value) or
+# - a room is humid when its RH is above room_limit (55 %: the 50 % target plus
+#   5 points of tolerance, so a room at or near the target is left alone) or
 #   the estimated RH at its coldest wall reaches wall_limit (80 %, EN ISO 13788
 #   mould criterion; wall temp = t_out + f_rsi x (t_room - t_out), f_rsi 0.7);
 # - airing helps when the room holds more than 1 g/m³ more water than the air
 #   outside (weather station, hourly forecast while the station is offline).
 # State: verluchten (airing helps somewhere), helpt_niet (humid, but outside is
-# as humid), ok (no room above the target). Every 5 min keeps recorder rows low
+# as humid), ok (no room above room_limit). Every 5 min keeps recorder rows low
 # and gives the window-close check its 5-minute steps (rh_*min_ago).
 - triggers:
     - trigger: time_pattern
@@ -395,7 +396,7 @@
         ah_out: "{{ (6.112 * e ** (17.67 * t_out / (t_out + 243.5)) * rh_out * 2.1674 / (273.15 + t_out)) | round(1) }}"
         f_rsi: 0.7
         wall_limit: 80
-        room_limit: 50
+        room_limit: 55
         margin: 1
         rooms: >-
           {% set defs = [
@@ -417,7 +418,7 @@
               {% set es_wall = 6.112 * e ** (17.67 * ts / (ts + 243.5)) %}
               {% set wall_rh = (rh * es_in / es_wall) | round(0) | int %}
               {% set ah = (es_in * rh * 2.1674 / (273.15 + t)) | round(1) %}
-              {% set humid = wall_rh >= wall_limit or rh >= room_limit %}
+              {% set humid = wall_rh >= wall_limit or rh > room_limit %}
               {% set ns.out = ns.out + [{'key': d.key, 'name': d.name, 'floor': d.floor,
                   'rh_entity': d.rh, 't_entity': d.t, 'rh': rh | round(0) | int, 'rh1': rh | round(1), 't': t | round(1),
                   'ah': ah, 'wall_rh': wall_rh, 'humid': humid, 'helps': humid and ah > ah_out + margin}] %}
