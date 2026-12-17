@@ -23,9 +23,11 @@ since about 2026-09-20. It runs only when someone is home, sleep mode is off and
   because the bathroom sits around 70–76 % in winter and 50–55 % in summer, so a fixed 70 % either never resets or
   never fires. The automation pushes "Ventileren helpt" or "Niet ventileren" (tag `ventilation_shower`). It fires
   once per shower: the excess has to drop below 10 before it can fire again.
-- **Daily at 10:30.** It checks the bathroom (above 70 %), Marthe's bedroom (above 65 %) and the storage (above
-  70 %). It pushes "Even verluchten" (tag `ventilation_daily`) only when the outside air is at least 1 g/m³ drier
-  than a humid room. Otherwise it stays silent.
+- **Morning check at wake-up.** It checks the bathroom, Marthe's bedroom, the guest room and the storage. A room is
+  humid when its humidity is above 55 % (the 50 % target plus 5 points of tolerance) or the estimated humidity at its
+  coldest wall reaches 80 %. It pushes "Even verluchten" (tag `ventilation_daily`) only when the outside air is more
+  than 1 g/m³ drier than a humid room. Otherwise it stays silent. `sensor.ventilation_advice` in
+  `includes/template.yaml` repeats the same rule for the dashboards: change both together.
 
 The pushes that say ventilating helps carry a "Raam staat open" button (action `VENTILATION_WINDOW_OPEN`).
 `automation.climate_remind_to_close_the_window_after_ventilating` handles it. It starts `timer.ventilation_window`:
