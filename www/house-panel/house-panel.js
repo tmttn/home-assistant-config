@@ -981,15 +981,36 @@ class HouseHumidityCard extends HousePanelBase {
       case "verluchten": {
         const helps = rooms.filter((r) => r.helps);
         const up = helps.filter((r) => r.floor !== 0);
+        // Same estimate as the morning push of automation.climate_ventilation_advice: the excess
+        // over outside decays at ~0.09/min (fitted 18 Dec 2026), capped at the close-reminder maximum.
+        const excess = Math.max(0.31, ...helps.map((r) => r.ah - a.ah_out));
+        const tOut = Number(a.t_out);
+        const max = tOut < 5 ? 20 : tOut < 12 ? 30 : 45;
+        const min = Math.min(max, Math.max(10, Math.ceil(Math.log(excess / 0.3) / 0.09 / 5) * 5));
         const how = up.length
-          ? "Zet de ramen 5 à 10 minuten tegen elkaar open, met de slaapkamerdeuren open."
-          : "Zet daar even een raam of deur open.";
+          ? `Zet de ramen ongeveer ${min} minuten tegen elkaar open, met de slaapkamerdeuren open.`
+          : `Zet daar ongeveer ${min} minuten een raam of deur open.`;
         return { cls: "go", icon: "mdi:window-open-variant", text: `Verluchten helpt: ${names(helps)}`,
           sub: `Buiten is de lucht droger (${out}), dus verluchten haalt het vocht naar buiten. ${how}` };
       }
-      case "helpt_niet":
-        return { cls: "wait", icon: "mdi:window-closed-variant", text: `Vochtig, maar verluchten helpt nu niet`,
-          sub: `${cap(names(rooms.filter((r) => r.humid)))} boven ${a.room_limit ?? 55} %, maar buiten is de lucht even vochtig (${out}). Wacht op drogere lucht.` };
+      case "helpt_niet": {
+        // Humid by RH, but the air indoors holds no more water than outside (g/m³). After airing
+        // that is the normal end state: the RH stays high only because the rooms are cool.
+        const humid = rooms.filter((r) => r.humid);
+        const es = (t) => 6.112 * Math.exp((17.67 * t) / (t + 243.5));
+        const warm = 18;
+        const cool = humid.filter((r) => r.t < warm);
+        const ended = timer?.state === "idle" && Date.now() - new Date(timer.last_changed).getTime() < 3 * 3600e3;
+        const text = ended ? "Verlucht, meer verluchten helpt nu niet" : "Vochtig, maar verluchten helpt nu niet";
+        const ts = cool.map((r) => r.t);
+        const at = (r) => Math.round((r.rh1 ?? r.rh) * es(r.t) / es(warm));
+        const sub = cool.length
+          ? `${cap(names(humid))} ${humid.length > 1 ? "zitten" : "zit"} boven ${a.room_limit ?? 55} %, maar binnen zit al even weinig vocht in de lucht als buiten (${out}). `
+            + `Het percentage blijft hoog omdat het er koel is (${fmtNumber(h, Math.min(...ts), 0)}${ts.length > 1 && Math.round(Math.min(...ts)) !== Math.round(Math.max(...ts)) ? `–${fmtNumber(h, Math.max(...ts), 0)}` : ""} °C): `
+            + `bij ${warm} °C zou dat ${Math.max(...cool.map(at))} % zijn. Opwarmen helpt dus, verluchten niet.`
+          : `${cap(names(humid))} boven ${a.room_limit ?? 55} %, maar buiten is de lucht even vochtig (${out}). Wacht op drogere lucht.`;
+        return { cls: "wait", icon: "mdi:window-closed-variant", text, sub };
+      }
       case "ok":
         return { cls: "", icon: "mdi:check", text: "Geen verluchting nodig",
           sub: `Geen kamer zit boven ${a.room_limit ?? 55} % (ideaal is rond 50 %).` };
