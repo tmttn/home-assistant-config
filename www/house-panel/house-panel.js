@@ -728,25 +728,39 @@ const HUMIDITY_STYLE = `
   .hhead .t small { display: block; margin-top: 2px; font-size: 12.5px; color: var(--hp-muted); line-height: 1.4; }
   /* one row per room: name, a small trend line against outside, the value now */
   .hwrap { container-type: inline-size; }
-  .hrows { display: grid; grid-template-columns: 1fr; column-gap: 32px; }
-  @container (min-width: 760px) { .hrows { grid-template-columns: 1fr 1fr; } }
-  .hrow {
-    display: grid; grid-template-columns: minmax(96px, 9em) minmax(60px, 1fr) 5.2em; align-items: center;
+  /* one column, so every trend line gets the full card width */
+  .hrows { display: grid; grid-template-columns: 1fr; }
+  .hrow, .haxis {
+    display: grid; grid-template-columns: minmax(88px, 8.5em) minmax(60px, 1fr) 6.6em; align-items: center;
     column-gap: 14px; width: 100%; padding: 7px 6px; border-top: 1px solid var(--hp-line); border-radius: 0;
   }
+  .haxis { padding-top: 2px; padding-bottom: 0; border-top: 0; }
+  .haxis .ax { position: relative; height: 14px; font-size: 11px; color: var(--hp-muted); }
+  .haxis .ax span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+  .haxis .ax span:first-child { transform: none; }
   .hrow:hover { background: var(--hp-quiet); }
   .hrow .n { min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hrow .n small { display: block; font-size: 12px; color: var(--hp-muted); }
   .hrow.helps .n small { color: var(--hp-good); }
-  .hrow svg { display: block; width: 100%; height: 38px; overflow: visible; }
-  .hrow .band { fill: color-mix(in srgb, var(--hp-good) 12%, transparent); }
+  .hrow svg { display: block; width: 100%; height: 64px; overflow: visible; }
+  /* RH zones: 40-60 % healthy, 60-70 % dust mites thrive, above 70 % mould risk, below 30 % too dry */
+  .hrow .z-good { fill: color-mix(in srgb, var(--hp-good) 17%, transparent); }
+  .hrow .z-mites { fill: color-mix(in srgb, var(--hp-warn) 20%, transparent); }
+  .hrow .z-mould { fill: color-mix(in srgb, var(--hp-bad) 22%, transparent); }
+  .hrow .z-dry { fill: color-mix(in srgb, var(--hp-warn) 9%, transparent); }
+  .hrow .grid { stroke: var(--hp-line); stroke-width: 1; }
+  .hrow .v.mites, .hrow .v small.mites { color: var(--hp-warn); }
+  .hrow .v.mould, .hrow .v small.mould { color: var(--hp-bad); }
+  .hrow .v small.good { color: var(--hp-good); }
+  .hfoot .key b { display: inline-block; width: 9px; height: 9px; margin: 0 4px 0 0; border-radius: 2px; }
   /* window open (tap "Raam staat open") until the "Raam mag dicht" push */
   .hrow .win { fill: var(--hp-win); fill-opacity: .22; }
   .hrow .win-edge { stroke: var(--hp-win); stroke-opacity: .8; stroke-width: 1; }
   .hfoot .key i { display: inline-block; width: 9px; height: 11px; margin: 0 4px -1px 0; border-radius: 2px;
     background: color-mix(in srgb, var(--hp-win) 30%, transparent); box-shadow: inset 1px 0 0 var(--hp-win), inset -1px 0 0 var(--hp-win); }
   .hrow .out { stroke: var(--hp-muted); stroke-opacity: .55; stroke-dasharray: 3 3; }
-  .hrow .v { text-align: right; font-size: 17px; font-variant-numeric: tabular-nums; }
+  .hrow .out-own { stroke: var(--hp-muted); }
+  .hrow .v { text-align: right; font-size: 17px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .hrow .v small { display: block; font-size: 11.5px; color: var(--hp-muted); }
   .hrow.outside .n { color: var(--hp-muted); }
   .hfoot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -766,7 +780,8 @@ const HUMIDITY_STYLE = `
  *   rooms:        optional [{ name, humidity, temperature }] to override the rooms from the sensor
  *   range:        day | week | month (initial range of the trend lines)
  * Each room gets one row: its RH now with g/m³, and a small trend line of its RH against outside
- * (dashed) over the chosen range, with the healthy 40-60 % band. The lines read long-term statistics
+ * (dashed) over the chosen range, on the RH zones (40-60 % healthy, 60-70 % dust mites, above 70 % mould
+ * risk, below 30 % too dry) with a shared time axis; the right column gives the time spent in the worst zone. The lines read long-term statistics
  * (5-minute, hourly or daily means), with state history as fallback.
  */
 class HouseHumidityCard extends HousePanelBase {
@@ -927,11 +942,56 @@ class HouseHumidityCard extends HousePanelBase {
     });
   }
 
-  /* a small trend line: the room (solid), outside (dashed), the 40-60 % band; one y-scale for all rows */
-  _spark(p, outside, lo, hi) {
+  /* time ticks for the shared axis: every 6 h (24 u), each midnight (7 d), every 7th midnight (30 d) */
+  _ticks() {
+    const d = this._data;
+    if (!d) return [];
+    const out = [];
+    const t = new Date(d.start);
+    t.setMinutes(0, 0, 0);
+    const fmt = (o) => new Intl.DateTimeFormat(lang(), o);
+    if (this._range === "day") {
+      t.setHours(Math.ceil((t.getHours() + (d.start > t.getTime() ? 1 : 0)) / 6) * 6);
+      for (; t.getTime() < d.end; t.setHours(t.getHours() + 6)) {
+        out.push({ ts: t.getTime(), label: fmt({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(t) });
+      }
+    } else {
+      t.setHours(24, 0, 0, 0);
+      const every = this._range === "week" ? 1 : 7;
+      for (let i = 0; t.getTime() < d.end; t.setDate(t.getDate() + 1), i++) {
+        if (i % every) continue;
+        out.push({ ts: t.getTime(), label: this._range === "week"
+          ? fmt({ weekday: "short" }).format(t) : fmt({ day: "numeric", month: "short" }).format(t) });
+      }
+    }
+    return out;
+  }
+
+  /* how long a room spent in the unhealthy zones over the range, from its bucketed means */
+  _zoneTime(p) {
+    const step = HUM_RANGES[this._range].step;
+    const v = (p?.vals || []).filter(Number.isFinite);
+    if (!v.length || p.outside) return { text: "", cls: "" };
+    const dur = (n) => {
+      const ms = n * step;
+      if (ms < 3600e3) return `${Math.max(5, Math.round(ms / 60000 / 5) * 5)} min`;
+      if (ms < 48 * 3600e3) return `${Math.round(ms / 3600e3)} u`;
+      return `${fmtNumber(this._hass, ms / 86400e3, 1)} d`;
+    };
+    const mould = v.filter((x) => x > 70).length;
+    const mites = v.filter((x) => x > 60).length;
+    const dry = v.filter((x) => x < 30).length;
+    if (mould) return { text: `${dur(mould)} schimmelrisico`, cls: "mould" };
+    if (mites) return { text: `${dur(mites)} te vochtig`, cls: "mites" };
+    if (dry) return { text: `${dur(dry)} te droog`, cls: "mites" };
+    return { text: "altijd gezond", cls: "good" };
+  }
+
+  /* a trend line: the room (solid), outside (dashed), the RH zones and time grid; one y-scale for all rows */
+  _spark(p, outside, lo, hi, ticks) {
     const d = this._data;
     if (!d || !d.times.length) return "<svg></svg>";
-    const W = 100; const H = 38;
+    const W = 100; const H = 64;
     const x = (ts) => (W * (ts - d.start)) / (d.end - d.start);
     const y = (v) => H - (H * (v - lo)) / (hi - lo);
     const gaps = HUM_RANGES[this._range].step * 3;
@@ -947,7 +1007,10 @@ class HouseHumidityCard extends HousePanelBase {
     };
     const line = (vals, attrs) => `<path d="${path(vals)}" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round" ${attrs}/>`;
     return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
-      <rect class="band" x="0" width="${W}" y="${y(60)}" height="${y(40) - y(60)}"/>
+      ${p.outside ? "" : [["z-mould", 70, hi], ["z-mites", 60, 70], ["z-good", 40, 60], ["z-dry", lo, 30]]
+        .filter(([, a, b]) => b > a)
+        .map(([cls, a, b]) => `<rect class="${cls}" x="0" width="${W}" y="${y(b).toFixed(2)}" height="${(y(a) - y(b)).toFixed(2)}"/>`).join("")}
+      ${(ticks || []).map((t) => `<line class="grid" x1="${x(t.ts).toFixed(2)}" x2="${x(t.ts).toFixed(2)}" y1="0" y2="${H}" vector-effect="non-scaling-stroke"/>`).join("")}
       ${(d.windows || []).map(([a, b]) => {
         const x0 = x(a); const x1 = x(b ?? d.end);
         return `<rect class="win" x="${x0.toFixed(2)}" width="${Math.max(0.2, x1 - x0).toFixed(2)}" y="0" height="${H}"/>
@@ -955,7 +1018,7 @@ class HouseHumidityCard extends HousePanelBase {
           ${b ? `<line class="win-edge" x1="${x1.toFixed(2)}" x2="${x1.toFixed(2)}" y1="0" y2="${H}" vector-effect="non-scaling-stroke"/>` : ""}`;
       }).join("")}
       ${outside && !p.outside ? line(outside.vals, 'class="out" stroke-width="1.2"') : ""}
-      ${line(p.vals, `stroke="${p.color}" stroke-width="1.8"`)}</svg>`;
+      ${p.outside ? line(p.vals, 'class="out-own" stroke-width="1.8"') : line(p.vals, `stroke="${p.color}" stroke-width="1.8"`)}</svg>`;
   }
 
 
@@ -1027,19 +1090,21 @@ class HouseHumidityCard extends HousePanelBase {
     const advice = h.states[c.entity]?.attributes || {};
     const pts = this._points();
     const outsidePts = pts?.find((p) => p.outside);
+    /* fixed scale from 25 to 100 % so the zones keep their place and outside (often 85-100 %) fits */
     const all = (pts || []).flatMap((p) => p.vals).filter(Number.isFinite);
-    const lo = Math.min(35, ...all); const hi = Math.max(65, ...all);
-    const since = { day: "24 u", week: "7 d", month: "30 d" }[this._range];
-    const delta = (p) => {
-      const v = (p?.vals || []).filter(Number.isFinite);
-      if (v.length < 2) return "";
-      const dlt = Math.round(v[v.length - 1] - v[0]);
-      return dlt === 0 ? `±0 in ${since}` : `${dlt > 0 ? "+" : "−"}${Math.abs(dlt)} in ${since}`;
+    const lo = Math.min(25, ...all); const hi = 100;
+    const ticks = this._ticks();
+    const zone = (rh) => (rh > 70 ? "mould" : rh > 60 ? "mites" : "");
+    const row = ({ cls, entity, name, sub, rh, p }) => {
+      const zt = this._zoneTime(p);
+      return `<button class="hrow ${cls}" data-act="more-info" data-entity="${esc(entity)}">
+        <span class="n">${esc(name)}<small>${sub}</small></span>
+        ${p ? this._spark(p, outsidePts, lo, hi, ticks) : "<svg></svg>"}
+        <span class="v ${cls === "outside" ? "" : zone(rh)}">${fmtNumber(h, rh, 0)} %<small class="${zt.cls}">${esc(zt.text)}</small></span></button>`;
     };
-    const row = ({ cls, entity, name, sub, rh, p }) => `<button class="hrow ${cls}" data-act="more-info" data-entity="${esc(entity)}">
-      <span class="n">${esc(name)}<small>${sub}</small></span>
-      ${p ? this._spark(p, outsidePts, lo, hi) : "<svg></svg>"}
-      <span class="v">${fmtNumber(h, rh, 0)} %<small>${esc(delta(p))}</small></span></button>`;
+    const d = this._data;
+    const axis = d && ticks.length ? `<div class="haxis"><span></span><div class="ax">${ticks
+      .map((t) => `<span style="left:${((100 * (t.ts - d.start)) / (d.end - d.start)).toFixed(2)}%">${esc(t.label)}</span>`).join("")}</div><span></span></div>` : "";
     const rows = this._rooms().map((r, i) => {
       const live = r.live;
       const sub = live?.helps ? "verluchten helpt"
@@ -1053,14 +1118,16 @@ class HouseHumidityCard extends HousePanelBase {
       rh: Number.isFinite(outRh) ? outRh : advice.rh_out, p: outsidePts }));
     const seg = Object.entries(HUM_RANGES).map(([k, r]) =>
       `<button class="${k === this._range ? "sel" : ""}" data-hum="range:${k}">${esc(r.label)}</button>`).join("");
-    this.shadowRoot.innerHTML = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;--hp-win:#e0d36e;}</style>
+    this.shadowRoot.innerHTML = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;--hp-bad:#e06e6e;--hp-win:#e0d36e;}</style>
       <div class="card hum">
         <button class="hhead ${ad.cls}" data-act="more-info" data-entity="${esc(c.entity)}">
           <span class="ic"><ha-icon icon="${ad.icon}"></ha-icon></span>
           <span class="t"><b>${esc(ad.text)}</b><small>${esc(ad.sub)}</small></span></button>
-        <div class="hwrap"><div class="hrows">${rows.join("")}</div></div>
-        <div class="hfoot"><span class="key">Stippellijn = buiten · groen = gezond 40–60 %${this._data?.windows?.length
-          ? " · <i></i>raam open tot ‘mag dicht’" : ""}</span><div class="seg">${seg}</div></div>
+        <div class="hwrap"><div class="hrows">${rows.join("")}${axis}</div></div>
+        <div class="hfoot"><span class="key"><b style="background:color-mix(in srgb,var(--hp-good) 45%,transparent)"></b>40–60 % gezond ·
+          <b style="background:color-mix(in srgb,var(--hp-warn) 45%,transparent)"></b>60–70 % te vochtig (huisstofmijt) ·
+          <b style="background:color-mix(in srgb,var(--hp-bad) 45%,transparent)"></b>&gt; 70 % schimmelrisico · rechts: hoe lang in de slechtste zone ·
+          stippellijn = buiten${this._data?.windows?.length ? " · <i></i>raam open tot ‘mag dicht’" : ""}</span><div class="seg">${seg}</div></div>
       </div>`;
   }
 }
