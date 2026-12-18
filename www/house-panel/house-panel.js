@@ -21,7 +21,7 @@
  * ?v= bump needed. VERSION is only logged to the console.
  */
 
-const VERSION = "1.9.1";
+const VERSION = "1.10.0";
 
 const STYLE = `
   :host {
@@ -200,7 +200,31 @@ function dayLabel(date, hass) {
   return new Intl.DateTimeFormat(lang(hass), { weekday: "short", day: "numeric", month: "short" }).format(date);
 }
 
-/* Base: watched-entity diffing, actions, long-press. */
+/*
+ * Patch `parent` in place until its children match `next` (a parsed template's content): nodes of
+ * the same kind are kept and only their text and attributes change; others are swapped. A card
+ * that replaced its whole shadow DOM on every update (the status card does so every few seconds
+ * as the grid power changes) made iOS jump back up the page while scrolling the Overview.
+ */
+function morph(parent, next) {
+  const old = [...parent.childNodes];
+  const fresh = [...next.childNodes];
+  fresh.forEach((nb, i) => {
+    const na = old[i];
+    if (!na) { parent.appendChild(nb); return; }
+    if (na.nodeType !== nb.nodeType || na.nodeName !== nb.nodeName) { parent.replaceChild(nb, na); return; }
+    if (na.nodeType === Node.ELEMENT_NODE) {
+      for (const { name } of [...na.attributes]) if (!nb.hasAttribute(name)) na.removeAttribute(name);
+      for (const { name, value } of nb.attributes) if (na.getAttribute(name) !== value) na.setAttribute(name, value);
+      morph(na, nb);
+    } else if (na.nodeValue !== nb.nodeValue) {
+      na.nodeValue = nb.nodeValue;
+    }
+  });
+  for (let i = old.length - 1; i >= fresh.length; i -= 1) old[i].remove();
+}
+
+/* Base: watched-entity diffing, actions, long-press, in-place rendering. */
 class HousePanelBase extends HTMLElement {
   constructor() {
     super();
@@ -225,6 +249,15 @@ class HousePanelBase extends HTMLElement {
   }
 
   get hass() { return this._hass; }
+
+  /* render: patch the shadow DOM to this markup instead of rebuilding it (see morph) */
+  set _markup(html) {
+    if (html === this._lastMarkup) return;
+    this._lastMarkup = html;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    morph(this.shadowRoot, tpl.content);
+  }
 
   _watched() { return []; }
 
@@ -439,7 +472,7 @@ class HouseRoomsCard extends HousePanelBase {
     if (!this._hass) return;
     const body = this._config.floors.map((f) => `<section class="floor">
       ${f.name ? `<div class="fname">${esc(f.name)}</div>` : ""}${(f.rooms || []).map((r) => this._room(r)).join("")}</section>`).join("");
-    this.shadowRoot.innerHTML = `<style>${STYLE}${ROOMS_STYLE}</style><div class="card floors">${body}</div>`;
+    this._markup = `<style>${STYLE}${ROOMS_STYLE}</style><div class="card floors">${body}</div>`;
   }
 }
 
@@ -544,7 +577,7 @@ class HouseActionsCard extends HousePanelBase {
       }
     }
 
-    this.shadowRoot.innerHTML = `<style>${STYLE}${ACTIONS_STYLE}</style><div class="card">${parts.join("")}</div>`;
+    this._markup = `<style>${STYLE}${ACTIONS_STYLE}</style><div class="card">${parts.join("")}</div>`;
   }
 }
 
@@ -696,11 +729,11 @@ class HouseStatusCard extends HousePanelBase {
           : `<div class="gname">${esc(g.title)}</div>`;
         return `<section>${name}<div class="rows">${(g.rows || []).map((r) => this._row(r)).join("")}</div></section>`;
       }).join("");
-      this.shadowRoot.innerHTML = `<style>${STYLE}${STATUS_STYLE}</style>
+      this._markup = `<style>${STYLE}${STATUS_STYLE}</style>
         <div class="card grouped">${title}<div class="gwrap"><div class="groups">${groups}</div></div></div>`;
       return;
     }
-    this.shadowRoot.innerHTML = `<style>${STYLE}${STATUS_STYLE}</style>
+    this._markup = `<style>${STYLE}${STATUS_STYLE}</style>
       <div class="card">${title}<div class="rows">${c.rows.map((r) => this._row(r)).join("")}</div></div>`;
   }
 }
@@ -1118,7 +1151,7 @@ class HouseHumidityCard extends HousePanelBase {
       rh: Number.isFinite(outRh) ? outRh : advice.rh_out, p: outsidePts }));
     const seg = Object.entries(HUM_RANGES).map(([k, r]) =>
       `<button class="${k === this._range ? "sel" : ""}" data-hum="range:${k}">${esc(r.label)}</button>`).join("");
-    this.shadowRoot.innerHTML = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;--hp-bad:#e06e6e;--hp-win:#e0d36e;}</style>
+    this._markup = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;--hp-bad:#e06e6e;--hp-win:#e0d36e;}</style>
       <div class="card hum">
         <button class="hhead ${ad.cls}" data-act="more-info" data-entity="${esc(c.entity)}">
           <span class="ic"><ha-icon icon="${ad.icon}"></ha-icon></span>
