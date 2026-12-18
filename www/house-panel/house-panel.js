@@ -8,7 +8,7 @@
  *                              with `entity` follows that entity: `states: { <state>: { name, icon,
  *                              color } }` overrides the button per state (garage door: open / closed)
  *   custom:house-status-card   quiet label/value rows (security, energy, devices, schedule)
- *   custom:house-humidity-card ventilation advice, humidity per room against outside, history chart
+ *   custom:house-humidity-card ventilation advice, judgement of the last airings, 7-day health per room
  *
  * Text is Dutch with nl-BE number and date formats, whatever language HA itself uses.
  *
@@ -741,14 +741,13 @@ class HouseStatusCard extends HousePanelBase {
 /* ---------- humidity ---------- */
 
 const HUM_COLORS = ["#6ea8e0", "#a98be0", "#5fb88a", "#e8975a", "#e0c46e", "#e06e9b"];
-const HUM_RANGES = {
-  day: { label: "24 u", ms: 86400000, period: "5minute", step: 300000 },
-  week: { label: "7 d", ms: 7 * 86400000, period: "hour", step: 3600000 },
-  month: { label: "30 d", ms: 30 * 86400000, period: "day", step: 86400000 },
-};
+
+/* absolute humidity (g/m³) from temperature (°C) and relative humidity (%), as in the advice sensor */
+const humEs = (t) => 6.112 * Math.exp((17.67 * t) / (t + 243.5));
+const humAh = (t, rh) => (humEs(t) * rh * 2.1674) / (273.15 + t);
 
 const HUMIDITY_STYLE = `
-  .card.hum { padding: 14px 18px 10px; display: flex; flex-direction: column; gap: 10px; }
+  .card.hum { padding: 14px 18px 12px; display: flex; flex-direction: column; gap: 14px; }
   .hhead { display: flex; align-items: flex-start; gap: 12px; }
   .hhead .ic {
     flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
@@ -759,63 +758,76 @@ const HUMIDITY_STYLE = `
   .hhead .t { min-width: 0; flex: 1; }
   .hhead .t b { display: block; font-size: 15px; font-weight: 500; }
   .hhead .t small { display: block; margin-top: 2px; font-size: 12.5px; color: var(--hp-muted); line-height: 1.4; }
-  /* one row per room: name, a small trend line against outside, the value now */
+  .hsec { display: flex; flex-direction: column; gap: 8px; }
+  .hsec > h4 { margin: 0; font-size: 12px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; color: var(--hp-muted); }
+  .hsec > h4 small { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  /* the last airing: a small before/after chart and three verdicts */
+  .air { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 18px; align-items: center; }
   .hwrap { container-type: inline-size; }
-  /* one column, so every trend line gets the full card width */
-  .hrows { display: grid; grid-template-columns: 1fr; }
-  .hrow, .haxis {
-    display: grid; grid-template-columns: minmax(88px, 8.5em) minmax(60px, 1fr) 6.6em; align-items: center;
-    column-gap: 14px; width: 100%; padding: 7px 6px; border-top: 1px solid var(--hp-line); border-radius: 0;
+  @container (max-width: 560px) { .air { grid-template-columns: 1fr; } }
+  .air .chart { position: relative; }
+  .air svg { display: block; width: calc(100% - 44px); height: 110px; overflow: visible; }
+  .air .win { fill: var(--hp-win); fill-opacity: .18; }
+  .air .out { stroke: var(--hp-muted); stroke-dasharray: 3 3; }
+  .air .axis { width: calc(100% - 44px); display: flex; justify-content: space-between; font-size: 11px; color: var(--hp-muted); margin-top: 3px; }
+  .air .lbl { position: absolute; font-size: 11px; color: var(--hp-muted); transform: translateY(-50%); right: 0; }
+  .air .key { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: var(--hp-muted); margin-top: 6px; }
+  .air .key i { display: inline-block; width: 10px; height: 2px; margin: 0 4px 3px 0; vertical-align: middle; }
+  .verd { display: flex; flex-direction: column; gap: 10px; }
+  .verd > div:not(.when) { display: grid; grid-template-columns: 22px 1fr; gap: 8px; align-items: start; }
+  .verd ha-icon { --mdc-icon-size: 20px; color: var(--hp-muted); }
+  .verd .good ha-icon { color: var(--hp-good); }
+  .verd .warn ha-icon { color: var(--hp-warn); }
+  .verd b { display: block; font-size: 14px; font-weight: 500; }
+  .verd small { display: block; font-size: 12.5px; color: var(--hp-muted); line-height: 1.4; }
+  .when { font-size: 12.5px; color: var(--hp-muted); }
+  .older { display: flex; flex-direction: column; }
+  .older div { display: flex; justify-content: space-between; gap: 10px; padding: 6px 2px; border-top: 1px solid var(--hp-line);
+    font-size: 13px; }
+  .older span:last-child { color: var(--hp-muted); text-align: right; }
+  /* health per room: a block per day (daily mean, so a shower does not count), the verdict and the value now */
+  .hrow {
+    display: grid; grid-template-columns: minmax(88px, 8.5em) auto minmax(0, 1fr) auto; align-items: center;
+    column-gap: 14px; width: 100%; padding: 8px 4px; border-top: 1px solid var(--hp-line); border-radius: 0;
   }
-  .haxis { padding-top: 2px; padding-bottom: 0; border-top: 0; }
-  .haxis .ax { position: relative; height: 14px; font-size: 11px; color: var(--hp-muted); }
-  .haxis .ax span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
-  .haxis .ax span:first-child { transform: none; }
   .hrow:hover { background: var(--hp-quiet); }
   .hrow .n { min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hrow .n small { display: block; font-size: 12px; color: var(--hp-muted); }
-  .hrow.helps .n small { color: var(--hp-good); }
-  .hrow svg { display: block; width: 100%; height: 64px; overflow: visible; }
-  /* RH zones: 40-60 % healthy, 60-70 % dust mites thrive, above 70 % mould risk, below 30 % too dry */
-  .hrow .z-good { fill: color-mix(in srgb, var(--hp-good) 17%, transparent); }
-  .hrow .z-mites { fill: color-mix(in srgb, var(--hp-warn) 20%, transparent); }
-  .hrow .z-mould { fill: color-mix(in srgb, var(--hp-bad) 22%, transparent); }
-  .hrow .z-dry { fill: color-mix(in srgb, var(--hp-warn) 9%, transparent); }
-  .hrow .grid { stroke: var(--hp-line); stroke-width: 1; }
-  .hrow .v.mites, .hrow .v small.mites { color: var(--hp-warn); }
-  .hrow .v.mould, .hrow .v small.mould { color: var(--hp-bad); }
-  .hrow .v small.good { color: var(--hp-good); }
-  .hfoot .key b { display: inline-block; width: 9px; height: 9px; margin: 0 4px 0 0; border-radius: 2px; }
-  /* window open (tap "Raam staat open") until the "Raam mag dicht" push */
-  .hrow .win { fill: var(--hp-win); fill-opacity: .22; }
-  .hrow .win-edge { stroke: var(--hp-win); stroke-opacity: .8; stroke-width: 1; }
-  .hfoot .key i { display: inline-block; width: 9px; height: 11px; margin: 0 4px -1px 0; border-radius: 2px;
-    background: color-mix(in srgb, var(--hp-win) 30%, transparent); box-shadow: inset 1px 0 0 var(--hp-win), inset -1px 0 0 var(--hp-win); }
-  .hrow .out { stroke: var(--hp-muted); stroke-opacity: .55; stroke-dasharray: 3 3; }
-  .hrow .out-own { stroke: var(--hp-muted); }
-  .hrow .v { text-align: right; font-size: 17px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .days { display: flex; gap: 3px; }
+  .days i { width: 16px; height: 16px; border-radius: 4px; background: var(--hp-quiet); }
+  .days i.good { background: color-mix(in srgb, var(--hp-good) 55%, transparent); }
+  .days i.mites { background: color-mix(in srgb, var(--hp-warn) 60%, transparent); }
+  .days i.mould { background: color-mix(in srgb, var(--hp-bad) 70%, transparent); }
+  .days i.dry { background: color-mix(in srgb, var(--hp-win) 50%, transparent); }
+  .hrow .s { font-size: 12.5px; color: var(--hp-muted); min-width: 0; }
+  .hrow .s.mites { color: var(--hp-warn); }
+  .hrow .s.mould { color: var(--hp-bad); }
+  .hrow .s.good { color: var(--hp-good); }
+  .hrow .v { text-align: right; font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .hrow .v small { display: block; font-size: 11.5px; color: var(--hp-muted); }
-  .hrow.outside .n { color: var(--hp-muted); }
-  .hfoot { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;
-    font-size: 12px; color: var(--hp-muted); }
-  .seg { display: inline-flex; padding: 2px; border-radius: 9px; background: var(--hp-quiet); }
-  .seg button { padding: 3px 9px; border-radius: 7px; font-size: 12px; color: var(--hp-muted); text-align: center; }
-  .seg button.sel { background: var(--hp-surface); color: var(--hp-text); box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+  .hfoot { font-size: 11.5px; color: var(--hp-muted); line-height: 1.5; }
+  .hfoot b { display: inline-block; width: 9px; height: 9px; margin: 0 4px 0 0; border-radius: 2px; vertical-align: baseline; }
+  @container (max-width: 520px) {
+    .hrow { grid-template-columns: 1fr auto; row-gap: 4px; }
+    .hrow .days { grid-column: 1; }
+    .hrow .s { grid-column: 1 / -1; }
+    .hrow .v { grid-row: 1; grid-column: 2; }
+  }
 `;
 
 /*
- * custom:house-humidity-card: humidity per room against the air outside, with the ventilation advice.
- *   entity:       the advice sensor (default sensor.ventilation_advice, a trigger template in
- *                 includes/template.yaml); its `rooms` attribute gives the rooms and their sensors
- *   outdoor_humidity / outdoor_temperature: outdoor sensors for the chart (weather station)
- *   timer:        the "window is open" timer of the ventilation reminder; its active periods (tap on
- *                 "Raam staat open" until the "Raam mag dicht" push) are marked on the trend lines
- *   rooms:        optional [{ name, humidity, temperature }] to override the rooms from the sensor
- *   range:        day | week | month (initial range of the trend lines)
- * Each room gets one row: its RH now with g/m³, and a small trend line of its RH against outside
- * (dashed) over the chosen range, on the RH zones (40-60 % healthy, 60-70 % dust mites, above 70 % mould
- * risk, below 30 % too dry) with a shared time axis; the right column gives the time spent in the worst zone. The lines read long-term statistics
- * (5-minute, hourly or daily means), with state history as fallback.
+ * custom:house-humidity-card: is the house healthy, and does airing work? Three parts:
+ *   1. the ventilation advice (sensor.ventilation_advice), with the best hour to air today from the
+ *      hourly forecast when a room needs it;
+ *   2. the last airing: every "Raam staat open" tap until the "Raam mag dicht" push (timer runs)
+ *      is judged from 5-minute statistics in absolute humidity (g/m³), which unlike RH does not move
+ *      with temperature: did it work (share of the indoor excess over outside that went), was it long
+ *      enough (still drying when it ended) or too long (no more drying for 10+ minutes, the house only
+ *      cooled), and was it a good moment (outside air that day was not clearly drier at another hour);
+ *   3. health per room over 7 days: one block per day from the DAILY MEAN RH, so a shower or a short
+ *      peak never counts; 40-60 % healthy, above 60 % dust mites thrive, above 70 % (or the estimated
+ *      wall RH of 80 %, EN ISO 13788) mould risk, below 30 % too dry.
+ * Config: entity (advice sensor), outdoor_humidity / outdoor_temperature (weather station), timer
+ * (window timer), weather (hourly forecast for the best hour), rooms (optional override).
  */
 class HouseHumidityCard extends HousePanelBase {
   setConfig(config) {
@@ -824,36 +836,34 @@ class HouseHumidityCard extends HousePanelBase {
       outdoor_humidity: "sensor.bunderhome_weerstation_ws_2902c_humidity",
       outdoor_temperature: "sensor.bunderhome_weerstation_ws_2902c_temp",
       timer: "timer.ventilation_window",
+      weather: "weather.home",
       ...config,
     };
-    this._range = HUM_RANGES[this._config.range] ? this._config.range : "day";
     this._data = null;
-    this._dataKey = "";
-    this.shadowRoot.addEventListener("click", (ev) => {
-      const el = ev.composedPath().find((n) => n.dataset?.hum);
-      if (!el) return;
-      const [kind, value] = el.dataset.hum.split(":");
-      if (kind === "range" && value !== this._range) { this._range = value; this._data = null; this._render(); this._load(); }
-    });
     if (this._hass) this._render();
   }
 
   getGridOptions() { return { columns: "full", rows: "auto" }; }
 
-  getCardSize() { return 5; }
+  getCardSize() { return 6; }
 
   connectedCallback() {
     clearInterval(this._tick);
     this._tick = setInterval(() => this._load(), 10 * 60000);
     /* a host that re-renders (mobile panel) moves this card around: only refetch stale data */
     if (this._hass && Date.now() - (this._loadedAt || 0) > 10 * 60000) this._load();
+    this._subscribe();
   }
 
-  disconnectedCallback() { clearInterval(this._tick); }
+  disconnectedCallback() {
+    clearInterval(this._tick);
+    this._unsub?.then((u) => u?.()).catch(() => {});
+    this._unsub = null;
+  }
 
   _watched() {
     const c = this._config;
-    return [c.entity, c.timer, c.outdoor_humidity, c.outdoor_temperature];
+    return [c.entity, c.timer];
   }
 
   set hass(hass) {
@@ -861,11 +871,21 @@ class HouseHumidityCard extends HousePanelBase {
     const timer = this._config && this._hass?.states[this._config.timer]?.state;
     super.hass = hass;
     if (!this._config) return;
-    /* reload on start, and when the window timer starts or ends so its mark appears at once */
+    if (first) this._subscribe();
+    /* reload on start, and when the window timer starts or ends so the airing is judged at once */
     if (first || (timer !== undefined && hass.states[this._config.timer]?.state !== timer)) this._load();
   }
 
   get hass() { return this._hass; }
+
+  /* hourly forecast, for the best hour to air today */
+  _subscribe() {
+    const h = this._hass;
+    if (!h?.connection || this._unsub || !this._config?.weather || !h.states[this._config.weather]) return;
+    this._unsub = h.connection.subscribeMessage((ev) => { this._forecast = ev.forecast || []; this._render(); },
+      { type: "weather/subscribe_forecast", entity_id: this._config.weather, forecast_type: "hourly" })
+      .catch((err) => { console.warn("house-humidity-card: forecast failed", err); return null; });
+  }
 
   /* rooms with their sensors: from the card config, else from the advice sensor */
   _rooms() {
@@ -880,178 +900,230 @@ class HouseHumidityCard extends HousePanelBase {
     }));
   }
 
-  _series() {
-    const c = this._config;
-    return [
-      ...this._rooms().map((r) => ({ name: r.name, rh: r.rh_entity, t: r.t_entity, color: r.color })),
-      { name: "Buiten", rh: c.outdoor_humidity, t: c.outdoor_temperature, color: "var(--hp-muted)", outside: true },
-    ];
+  async _stats(ids, start, end, period) {
+    const res = await this._hass.callWS({
+      type: "recorder/statistics_during_period",
+      start_time: new Date(start).toISOString(), end_time: new Date(end).toISOString(),
+      statistic_ids: ids, period, types: ["mean"],
+    });
+    const out = {};
+    for (const id of ids) out[id] = (res[id] || []).map((p) => [new Date(p.start).getTime(), p.mean]).filter(([, v]) => Number.isFinite(v));
+    return out;
   }
 
   async _load() {
     const h = this._hass;
-    if (!h || !this._config || this._loading) return;
-    const series = this._series();
-    if (series.length < 2) return;
-    const range = HUM_RANGES[this._range];
-    const key = `${this._range}|${series.map((s) => s.rh).join(",")}`;
+    const c = this._config;
+    if (!h || !c || this._loading) return;
+    const rooms = this._rooms();
+    if (!rooms.length) return;
     this._loading = true;
     try {
-      const end = new Date();
-      const start = new Date(end.getTime() - range.ms);
-      const ids = [...new Set(series.flatMap((s) => [s.rh, s.t]).filter(Boolean))];
-      const stats = await h.callWS({
-        type: "recorder/statistics_during_period",
-        start_time: start.toISOString(), end_time: end.toISOString(),
-        statistic_ids: ids, period: range.period, types: ["mean"],
+      const now = Date.now();
+      const ids = [...new Set([...rooms.flatMap((r) => [r.rh_entity, r.t_entity]), c.outdoor_humidity, c.outdoor_temperature].filter(Boolean))];
+      /* airings: timer runs over the last 30 days */
+      const sessions = [];
+      const th = await h.callWS({
+        type: "history/history_during_period",
+        start_time: new Date(now - 30 * 86400e3).toISOString(), end_time: new Date(now).toISOString(),
+        entity_ids: [c.timer], minimal_response: true, no_attributes: true, significant_changes_only: false,
       });
-      /* sensors without statistics: bucket their state history into the same periods */
-      const missing = ids.filter((id) => !(stats[id] || []).length);
-      if (missing.length) {
-        const hist = await h.callWS({
-          type: "history/history_during_period",
-          start_time: start.toISOString(), end_time: end.toISOString(), entity_ids: missing,
-          minimal_response: true, no_attributes: true, significant_changes_only: false,
-        });
-        for (const id of missing) {
-          const buckets = new Map();
-          for (const p of hist[id] || []) {
-            const v = Number(p.s);
-            if (!Number.isFinite(v)) continue;
-            const t = Math.floor(((p.lu ?? p.lc) * 1000) / range.step) * range.step;
-            const b = buckets.get(t) || { sum: 0, n: 0 };
-            b.sum += v; b.n += 1;
-            buckets.set(t, b);
-          }
-          stats[id] = [...buckets.entries()].map(([t, b]) => ({ start: t, mean: b.sum / b.n }));
+      let open = null;
+      for (const p of th[c.timer] || []) {
+        const t = (p.lc ?? p.lu) * 1000;
+        const running = p.s === "active" || p.s === "paused";
+        if (running && open === null) open = t;
+        else if (!running && open !== null) { sessions.push({ start: open, end: t }); open = null; }
+      }
+      if (open !== null) sessions.push({ start: open, end: null });
+      const recent = sessions.slice(-5).reverse();
+      /* 5-minute statistics around each airing (kept ~10 days), hourly ones after that */
+      for (const s of recent) {
+        const a = s.start - 20 * 60000; const b = Math.min(now, (s.end ?? now) + 30 * 60000);
+        let st = await this._stats(ids, a, b, "5minute");
+        if (!(st[c.outdoor_humidity] || []).length && !rooms.some((r) => (st[r.rh_entity] || []).length)) {
+          st = await this._stats(ids, a - 3600e3, b + 3600e3, "hour");
+          s.coarse = true;
         }
+        s.series = st;
+        /* outside air over that day, 07-22 h, to judge the moment */
+        const day = new Date(s.start); day.setHours(7, 0, 0, 0);
+        const dEnd = Math.min(now, day.getTime() + 15 * 3600e3);
+        s.day = await this._stats([c.outdoor_humidity, c.outdoor_temperature], day.getTime(), dEnd, "hour");
       }
-      const byId = {};
-      for (const id of ids) {
-        byId[id] = new Map((stats[id] || []).map((p) => [Math.floor(new Date(p.start).getTime() / range.step) * range.step, p.mean]));
-      }
-      const times = [...new Set(ids.flatMap((id) => [...byId[id].keys()]))].sort((a, b) => a - b);
-      /* window periods: "Raam staat open" tapped (timer starts) until the "Raam mag dicht" push (timer ends) */
-      const windows = [];
-      if (this._config.timer) {
-        try {
-          const th = await h.callWS({
-            type: "history/history_during_period",
-            start_time: start.toISOString(), end_time: end.toISOString(), entity_ids: [this._config.timer],
-            minimal_response: true, no_attributes: true, significant_changes_only: false,
-          });
-          let open = null;
-          for (const p of th[this._config.timer] || []) {
-            const t = Math.max(start.getTime(), (p.lc ?? p.lu) * 1000);
-            const running = p.s === "active" || p.s === "paused";
-            if (running && open === null) open = t;
-            else if (!running && open !== null) { windows.push([open, t]); open = null; }
-          }
-          if (open !== null) windows.push([open, null]);
-        } catch (err) {
-          console.warn("house-humidity-card: window history failed", err);
-        }
-      }
-      this._data = { start: start.getTime(), end: end.getTime(), times, byId, windows };
-      this._dataKey = key;
+      /* daily means of the last 7 days for the health blocks */
+      const d0 = new Date(now); d0.setHours(0, 0, 0, 0);
+      const daily = await this._stats(ids, d0.getTime() - 6 * 86400e3, now, "day");
+      this._data = { sessions: recent, daily, day0: d0.getTime() - 6 * 86400e3 };
       this._loadedAt = Date.now();
     } catch (err) {
       console.warn("house-humidity-card: history failed", err);
-      if (this._dataKey !== key) this._data = null;
       this._loadedAt = Date.now() - 9 * 60000; // retry in a minute
     }
     this._loading = false;
     this._render();
   }
 
-  /* values per series for the current unit, aligned on the shared bucket times */
-  /* RH per series on the shared bucket times */
-  _points() {
-    const d = this._data;
-    if (!d) return null;
-    return this._series().map((s) => {
-      const rh = d.byId[s.rh] || new Map();
-      return { ...s, vals: d.times.map((ts) => { const v = rh.get(ts); return Number.isFinite(v) ? v : null; }) };
-    });
+  /* absolute humidity over time from an RH and a temperature series */
+  _ahSeries(st, rh, t) {
+    const T = new Map(st[t] || []);
+    const temps = st[t] || [];
+    return (st[rh] || []).map(([ts, v]) => {
+      let tv = T.get(ts);
+      if (!Number.isFinite(tv)) tv = temps.filter(([x]) => x <= ts).pop()?.[1] ?? temps[0]?.[1];
+      return Number.isFinite(tv) ? [ts, humAh(tv, v)] : null;
+    }).filter(Boolean);
   }
 
-  /* time ticks for the shared axis: every 6 h (24 u), each midnight (7 d), every 7th midnight (30 d) */
-  _ticks() {
-    const d = this._data;
-    if (!d) return [];
-    const out = [];
-    const t = new Date(d.start);
-    t.setMinutes(0, 0, 0);
-    const fmt = (o) => new Intl.DateTimeFormat(lang(), o);
-    if (this._range === "day") {
-      t.setHours(Math.ceil((t.getHours() + (d.start > t.getTime() ? 1 : 0)) / 6) * 6);
-      for (; t.getTime() < d.end; t.setHours(t.getHours() + 6)) {
-        out.push({ ts: t.getTime(), label: fmt({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(t) });
-      }
+  /* value at a time: the last bucket that started at or before it */
+  _at(series, ts) {
+    let v = null;
+    for (const [x, y] of series) { if (x <= ts) v = y; else break; }
+    return v ?? series[0]?.[1] ?? null;
+  }
+
+  /* judge one airing: effect, duration and moment (see the class comment) */
+  _judge(s) {
+    const c = this._config;
+    const st = s.series || {};
+    const step = s.coarse ? 3600e3 : 300e3;
+    const end = s.end ?? Date.now();
+    const out = this._ahSeries(st, c.outdoor_humidity, c.outdoor_temperature);
+    const outAt = (ts) => this._at(out, ts);
+    const o0 = outAt(s.start);
+    const rooms = this._rooms().map((r) => {
+      const ah = this._ahSeries(st, r.rh_entity, r.t_entity);
+      if (!ah.length || o0 === null) return null;
+      const before = this._at(ah, s.start - step);
+      /* sensors report late (Aqara on change), so read the end one bucket later */
+      const after = this._at(ah, end + step);
+      const during = ah.filter(([x]) => x >= s.start && x <= end + step).map(([, v]) => v);
+      const peak = Math.max(before, ...during);
+      const low = Math.min(before, ...during);
+      const excess = before - o0;
+      const tSeries = (st[r.t_entity] || []);
+      const t0 = this._at(tSeries, s.start - step);
+      const tLow = Math.min(t0, ...tSeries.filter(([x]) => x >= s.start && x <= end + 15 * 60000).map(([, v]) => v));
+      /* when 90 % of the drop was reached */
+      const goal = before - 0.9 * (before - low);
+      const t90 = ah.find(([x, v]) => x >= s.start && v <= goal)?.[0] ?? end;
+      const late = this._at(ah, end + step) - this._at(ah, end + step - 10 * 60000);
+      return {
+        name: r.name, color: r.color, ah, before, after, excess, cool: t0 - tLow,
+        shower: peak - before >= 0.5, // a shower during the airing: its rise says nothing about airing
+        removed: excess > 0 ? (before - after) / excess : 0,
+        left: after - outAt(end), stillDropping: late <= -0.2, stalledFor: (end - t90) / 60000,
+      };
+    }).filter(Boolean);
+    const needed = rooms.filter((r) => r.excess >= 0.5 && !r.shower);
+    const mins = Math.round((end - s.start) / 60000);
+    const res = { mins, rooms, needed, out, o0, cool: Math.max(0, ...rooms.map((r) => r.cool)) };
+    if (!needed.length) {
+      res.effect = { cls: "", icon: "mdi:information-outline", text: "Verluchten was niet nodig",
+        sub: "Binnen zat al ongeveer even weinig vocht in de lucht als buiten." };
     } else {
-      t.setHours(24, 0, 0, 0);
-      const every = this._range === "week" ? 1 : 7;
-      for (let i = 0; t.getTime() < d.end; t.setDate(t.getDate() + 1), i++) {
-        if (i % every) continue;
-        out.push({ ts: t.getTime(), label: this._range === "week"
-          ? fmt({ weekday: "short" }).format(t) : fmt({ day: "numeric", month: "short" }).format(t) });
-      }
+      const share = needed.reduce((a, r) => a + Math.max(0, Math.min(1, r.removed)), 0) / needed.length;
+      const pct = Math.round(share * 100);
+      const list = needed.map((r) => `${r.name.replace(/^./, (ch) => ch.toLowerCase())} ${fmtNumber(this._hass, r.before, 1)} → ${fmtNumber(this._hass, r.after, 1)}`).join(", ");
+      res.effect = share >= 0.6
+        ? { cls: "good", icon: "mdi:check-circle", text: `Werkte: ${pct} % van het teveel aan vocht is weg`, sub: `g/m³ in de lucht: ${list} (buiten ${fmtNumber(this._hass, o0, 1)}).` }
+        : share >= 0.3
+          ? { cls: "warn", icon: "mdi:progress-check", text: `Werkte deels: ${pct} % van het teveel is weg`, sub: `g/m³ in de lucht: ${list} (buiten ${fmtNumber(this._hass, o0, 1)}).` }
+          : { cls: "warn", icon: "mdi:close-circle-outline", text: `Werkte nauwelijks: ${pct} % van het teveel is weg`, sub: `g/m³ in de lucht: ${list} (buiten ${fmtNumber(this._hass, o0, 1)}). Zet ramen tegenover elkaar open voor doorstroming.` };
     }
-    return out;
+    const shower = rooms.filter((r) => r.shower).map((r) => r.name.toLowerCase());
+    if (shower.length) res.effect.sub += ` ${cap(shower.join(" en "))} niet meegeteld: daar werd tijdens het verluchten gedoucht.`;
+    /* duration */
+    const cool = res.cool >= 0.3 ? ` De kamers koelden ${fmtNumber(this._hass, res.cool, 1)} °C af.` : "";
+    if (s.end === null) {
+      res.duration = { cls: "", icon: "mdi:timer-sand", text: `Raam staat ${mins} min open`, sub: "Je krijgt een seintje zodra het vocht niet meer zakt." };
+    } else if (needed.some((r) => r.stillDropping && r.left >= 0.4)) {
+      const r = needed.find((x) => x.stillDropping && x.left >= 0.4);
+      res.duration = { cls: "warn", icon: "mdi:timer-alert-outline", text: `Te kort (${mins} min)`,
+        sub: `${cap(r.name.toLowerCase())} droogde nog toen het raam dichtging (nog ${fmtNumber(this._hass, r.left, 1)} g/m³ boven buiten).${cool}` };
+    } else if (needed.length && Math.min(...needed.map((r) => r.stalledFor)) >= 10) {
+      const extra = Math.round(Math.min(...needed.map((r) => r.stalledFor)) / 5) * 5;
+      res.duration = { cls: "warn", icon: "mdi:timer-alert-outline", text: `Te lang (${mins} min)`,
+        sub: `De laatste ${extra} min zakte het vocht niet meer, het huis koelde alleen af.${cool}` };
+    } else {
+      res.duration = { cls: needed.length ? "good" : "", icon: "mdi:timer-check-outline", text: `${needed.length ? "Goede duur" : "Duur"}: ${mins} min`,
+        sub: `${needed.length ? "Het raam ging dicht toen het vocht uitgezakt was." : ""}${cool}`.trim() };
+    }
+    /* moment: was the outside air clearly drier at another hour that day (07-22 h)? */
+    const dayOut = this._ahSeries(s.day || {}, c.outdoor_humidity, c.outdoor_temperature);
+    const best = dayOut.reduce((m, p) => (!m || p[1] < m[1] ? p : m), null);
+    if (needed.length && best && o0 !== null && o0 - best[1] >= 0.5) {
+      const hh = new Intl.DateTimeFormat(lang(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(best[0]));
+      const gainNow = needed.reduce((a, r) => a + r.excess, 0) / needed.length;
+      const faster = Math.round(((gainNow + (o0 - best[1])) / gainNow - 1) * 100);
+      res.moment = { cls: "warn", icon: "mdi:clock-alert-outline", text: `Rond ${hh} was een beter moment`,
+        sub: `Buiten was de lucht toen droger (${fmtNumber(this._hass, best[1], 1)} tegen ${fmtNumber(this._hass, o0, 1)} g/m³): verluchten trekt dan ongeveer ${faster} % meer vocht weg.` };
+    } else if (needed.length && o0 !== null) {
+      res.moment = { cls: "good", icon: "mdi:clock-check-outline", text: "Goed moment",
+        sub: `Buiten was de lucht toen ${best ? "(bijna) op zijn droogst van de dag" : "droger dan binnen"} (${fmtNumber(this._hass, o0, 1)} g/m³).` };
+    }
+    return res;
   }
 
-  /* how long a room spent in the unhealthy zones over the range, from its bucketed means */
-  _zoneTime(p) {
-    const step = HUM_RANGES[this._range].step;
-    const v = (p?.vals || []).filter(Number.isFinite);
-    if (!v.length || p.outside) return { text: "", cls: "" };
-    const dur = (n) => {
-      const ms = n * step;
-      if (ms < 3600e3) return `${Math.max(5, Math.round(ms / 60000 / 5) * 5)} min`;
-      if (ms < 48 * 3600e3) return `${Math.round(ms / 3600e3)} u`;
-      return `${fmtNumber(this._hass, ms / 86400e3, 1)} d`;
-    };
-    const mould = v.filter((x) => x > 70).length;
-    const mites = v.filter((x) => x > 60).length;
-    const dry = v.filter((x) => x < 30).length;
-    if (mould) return { text: `${dur(mould)} schimmelrisico`, cls: "mould" };
-    if (mites) return { text: `${dur(mites)} te vochtig`, cls: "mites" };
-    if (dry) return { text: `${dur(dry)} te droog`, cls: "mites" };
-    return { text: "altijd gezond", cls: "good" };
-  }
-
-  /* a trend line: the room (solid), outside (dashed), the RH zones and time grid; one y-scale for all rows */
-  _spark(p, outside, lo, hi, ticks) {
-    const d = this._data;
-    if (!d || !d.times.length) return "<svg></svg>";
-    const W = 100; const H = 64;
-    const x = (ts) => (W * (ts - d.start)) / (d.end - d.start);
+  /* a small before/after chart of the airing: g/m³ per room, outside dashed, the window shaded */
+  _airChart(s, j) {
+    const end = s.end ?? Date.now();
+    const a = s.start - 20 * 60000; const b = Math.max(end + 30 * 60000, a + 3600e3);
+    const lines = (j.needed.length ? j.needed : j.rooms).map((r) => ({ color: r.color, pts: r.ah.filter(([x]) => x >= a && x <= b) }));
+    const outPts = j.out.filter(([x]) => x >= a && x <= b);
+    const vals = [...lines.flatMap((l) => l.pts.map((p) => p[1])), ...outPts.map((p) => p[1])];
+    if (!vals.length) return "";
+    const lo = Math.floor(Math.min(...vals) * 2) / 2 - 0.25; const hi = Math.ceil(Math.max(...vals) * 2) / 2 + 0.25;
+    const W = 100; const H = 100;
+    const x = (ts) => (W * (ts - a)) / (b - a);
     const y = (v) => H - (H * (v - lo)) / (hi - lo);
-    const gaps = HUM_RANGES[this._range].step * 3;
-    const path = (vals) => {
-      let out = ""; let prev = null;
-      vals.forEach((v, i) => {
-        if (!Number.isFinite(v)) return;
-        const ts = d.times[i];
-        out += `${prev === null || ts - prev > gaps ? "M" : "L"}${x(ts).toFixed(2)},${y(v).toFixed(2)}`;
-        prev = ts;
-      });
-      return out;
-    };
-    const line = (vals, attrs) => `<path d="${path(vals)}" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round" ${attrs}/>`;
-    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
-      ${p.outside ? "" : [["z-mould", 70, hi], ["z-mites", 60, 70], ["z-good", 40, 60], ["z-dry", lo, 30]]
-        .filter(([, a, b]) => b > a)
-        .map(([cls, a, b]) => `<rect class="${cls}" x="0" width="${W}" y="${y(b).toFixed(2)}" height="${(y(a) - y(b)).toFixed(2)}"/>`).join("")}
-      ${(ticks || []).map((t) => `<line class="grid" x1="${x(t.ts).toFixed(2)}" x2="${x(t.ts).toFixed(2)}" y1="0" y2="${H}" vector-effect="non-scaling-stroke"/>`).join("")}
-      ${(d.windows || []).map(([a, b]) => {
-        const x0 = x(a); const x1 = x(b ?? d.end);
-        return `<rect class="win" x="${x0.toFixed(2)}" width="${Math.max(0.2, x1 - x0).toFixed(2)}" y="0" height="${H}"/>
-          <line class="win-edge" x1="${x0.toFixed(2)}" x2="${x0.toFixed(2)}" y1="0" y2="${H}" vector-effect="non-scaling-stroke"/>
-          ${b ? `<line class="win-edge" x1="${x1.toFixed(2)}" x2="${x1.toFixed(2)}" y1="0" y2="${H}" vector-effect="non-scaling-stroke"/>` : ""}`;
-      }).join("")}
-      ${outside && !p.outside ? line(outside.vals, 'class="out" stroke-width="1.2"') : ""}
-      ${p.outside ? line(p.vals, 'class="out-own" stroke-width="1.8"') : line(p.vals, `stroke="${p.color}" stroke-width="1.8"`)}</svg>`;
+    const path = (pts) => pts.map(([ts, v], i) => `${i ? "L" : "M"}${x(ts).toFixed(2)},${y(v).toFixed(2)}`).join("");
+    const fmtT = (ts) => new Intl.DateTimeFormat(lang(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ts));
+    const key = (j.needed.length ? j.needed : j.rooms).map((r) => `<span><i style="background:${r.color}"></i>${esc(r.name)}</span>`).join("");
+    return `<div class="chart">
+      <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">
+        <rect class="win" x="${x(s.start).toFixed(2)}" width="${(x(end) - x(s.start)).toFixed(2)}" y="0" height="${H}"/>
+        ${outPts.length ? `<path class="out" d="${path(outPts)}" fill="none" stroke-width="1.4" vector-effect="non-scaling-stroke"/>` : ""}
+        ${lines.map((l) => `<path d="${path(l.pts)}" fill="none" stroke="${l.color}" stroke-width="2" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join("")}
+      </svg>
+      <span class="lbl" style="top:2px">${fmtNumber(this._hass, hi, 1)}</span>
+      <span class="lbl" style="top:108px">${fmtNumber(this._hass, lo, 1)}</span><span class="lbl" style="top:55px">g/m³</span>
+      <div class="axis"><span>${fmtT(a)}</span><span>raam ${fmtT(s.start)}–${s.end ? fmtT(end) : "nu"}</span><span>${fmtT(b)}</span></div>
+      <div class="key">${key}<span><i style="background:var(--hp-muted)"></i>buiten</span></div></div>`;
+  }
+
+  /* health per room over 7 days, from daily means */
+  _health(r) {
+    const d = this._data;
+    const c = this._config;
+    const days = [];
+    const rh = new Map(d?.daily[r.rh_entity] || []);
+    const t = new Map(d?.daily[r.t_entity] || []);
+    const tOut = new Map(d?.daily[c.outdoor_temperature] || []);
+    for (let i = 0; i < 7; i++) {
+      const day = new Date(d.day0); day.setDate(day.getDate() + i);
+      const ts = day.getTime();
+      const v = rh.get(ts);
+      if (!Number.isFinite(v)) { days.push({ ts, cls: "" }); continue; }
+      /* estimated wall RH at the coldest spot, as in the advice sensor (f_rsi 0.7) */
+      const tr = t.get(ts); const to = tOut.get(ts);
+      const wall = Number.isFinite(tr) && Number.isFinite(to) ? (v * humEs(tr)) / humEs(to + 0.7 * (tr - to)) : null;
+      const cls = v > 70 || (wall !== null && wall >= 80) ? "mould" : v > 60 ? "mites" : v < 30 ? "dry" : "good";
+      days.push({ ts, cls, v, wall });
+    }
+    const vals = days.filter((x) => x.v !== undefined).map((x) => x.v);
+    const mean = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+    const n = (cls) => days.filter((x) => x.cls === cls).length;
+    let verdict;
+    if (mean === null) verdict = { cls: "", text: "" };
+    else if (n("mould")) verdict = { cls: "mould", text: `${n("mould")} van 7 dagen schimmelrisico (gem. ${fmtNumber(this._hass, mean, 0)} %)` };
+    else if (n("mites") >= 4) verdict = { cls: "mites", text: `Te vochtig: gem. ${fmtNumber(this._hass, mean, 0)} %, huisstofmijt gedijt` };
+    else if (n("mites")) verdict = { cls: "mites", text: `${n("mites")} van 7 dagen te vochtig (gem. ${fmtNumber(this._hass, mean, 0)} %)` };
+    else if (n("dry")) verdict = { cls: "mites", text: `${n("dry")} van 7 dagen te droog` };
+    else verdict = { cls: "good", text: `Gezond (gem. ${fmtNumber(this._hass, mean, 0)} %)` };
+    const fmtD = new Intl.DateTimeFormat(lang(), { weekday: "short", day: "numeric" });
+    const blocks = days.map((x) => `<i class="${x.cls}" title="${esc(fmtD.format(new Date(x.ts)))}${x.v !== undefined ? `: ${fmtNumber(this._hass, x.v, 0)} %` : ""}"></i>`).join("");
+    return { blocks, verdict };
   }
 
 
@@ -1115,52 +1187,82 @@ class HouseHumidityCard extends HousePanelBase {
     }
   }
 
+  /* the driest outside hour still to come today (07-22 h), from the hourly forecast */
+  _bestHour() {
+    const a = this._hass.states[this._config.entity]?.attributes || {};
+    const now = Date.now();
+    const lim = new Date(); lim.setHours(22, 0, 0, 0);
+    const pts = (this._forecast || []).map((f) => {
+      const ts = new Date(f.datetime).getTime();
+      const hr = new Date(ts).getHours();
+      return ts > now && ts <= lim.getTime() && hr >= 7 && Number.isFinite(f.temperature) && Number.isFinite(f.humidity)
+        ? [ts, humAh(f.temperature, f.humidity)] : null;
+    }).filter(Boolean);
+    const best = pts.reduce((m, p) => (!m || p[1] < m[1] ? p : m), null);
+    if (!best || !Number.isFinite(a.ah_out) || a.ah_out - best[1] < 0.4) return "";
+    const hh = new Intl.DateTimeFormat(lang(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(best[0]));
+    return `Beste moment vandaag: rond ${hh}, dan is de lucht buiten droger (${fmtNumber(this._hass, best[1], 1)} tegen nu ${fmtNumber(this._hass, a.ah_out, 1)} g/m³).`;
+  }
+
   _render() {
     const h = this._hass;
     if (!h || !this._config) return;
     const c = this._config;
     const ad = this._advice();
-    const advice = h.states[c.entity]?.attributes || {};
-    const pts = this._points();
-    const outsidePts = pts?.find((p) => p.outside);
-    /* fixed scale from 25 to 100 % so the zones keep their place and outside (often 85-100 %) fits */
-    const all = (pts || []).flatMap((p) => p.vals).filter(Number.isFinite);
-    const lo = Math.min(25, ...all); const hi = 100;
-    const ticks = this._ticks();
-    const zone = (rh) => (rh > 70 ? "mould" : rh > 60 ? "mites" : "");
-    const row = ({ cls, entity, name, sub, rh, p }) => {
-      const zt = this._zoneTime(p);
-      return `<button class="hrow ${cls}" data-act="more-info" data-entity="${esc(entity)}">
-        <span class="n">${esc(name)}<small>${sub}</small></span>
-        ${p ? this._spark(p, outsidePts, lo, hi, ticks) : "<svg></svg>"}
-        <span class="v ${cls === "outside" ? "" : zone(rh)}">${fmtNumber(h, rh, 0)} %<small class="${zt.cls}">${esc(zt.text)}</small></span></button>`;
-    };
+    const st = h.states[c.entity]?.state;
+    const best = st === "verluchten" || st === "helpt_niet" ? this._bestHour() : "";
     const d = this._data;
-    const axis = d && ticks.length ? `<div class="haxis"><span></span><div class="ax">${ticks
-      .map((t) => `<span style="left:${((100 * (t.ts - d.start)) / (d.end - d.start)).toFixed(2)}%">${esc(t.label)}</span>`).join("")}</div><span></span></div>` : "";
-    const rows = this._rooms().map((r, i) => {
+    const fmtWhen = (ts) => {
+      const day = new Date(ts); const today = new Date();
+      const y = new Date(today); y.setDate(y.getDate() - 1);
+      const dd = day.toDateString() === today.toDateString() ? "Vandaag"
+        : day.toDateString() === y.toDateString() ? "Gisteren"
+          : new Intl.DateTimeFormat(lang(), { weekday: "short", day: "numeric", month: "short" }).format(day);
+      return `${dd} ${new Intl.DateTimeFormat(lang(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(day)}`;
+    };
+    const verdict = (v) => (v ? `<div class="${v.cls}"><ha-icon icon="${v.icon}"></ha-icon><span><b>${esc(v.text)}</b>${v.sub ? `<small>${esc(v.sub)}</small>` : ""}</span></div>` : "");
+    let air = "";
+    if (d) {
+      const [last, ...older] = d.sessions;
+      if (!last) {
+        air = `<div class="when">Nog geen verluchtbeurt in de laatste 30 dagen. Tik op ‘Raam staat open’ in de melding: dan beoordeelt deze kaart elke beurt (werkte het, lang genoeg, juist moment).</div>`;
+      } else {
+        const j = this._judge(last);
+        air = `<div class="air">${this._airChart(last, j)}
+            <div class="verd"><div class="when">${esc(fmtWhen(last.start))} · ${j.mins} min${last.coarse ? " · uurwaarden" : ""}</div>
+              ${verdict(j.effect)}${verdict(j.duration)}${verdict(j.moment)}</div></div>
+          ${older.length ? `<div class="older">${older.map((s) => {
+            const o = this._judge(s);
+            const bits = [o.effect?.text.split(":")[0], o.duration?.text.replace(/ \(.*\)$/, "").replace(/:.*$/, ""), o.moment?.text].filter(Boolean);
+            return `<div><span>${esc(fmtWhen(s.start))} · ${o.mins} min</span><span>${esc(bits.join(" · "))}</span></div>`;
+          }).join("")}</div>` : ""}`;
+      }
+    }
+    const rows = this._rooms().map((r) => {
       const live = r.live;
-      const sub = live?.helps ? "verluchten helpt"
-        : live ? `${fmtNumber(h, live.ah, 1)} g/m³` : "";
-      return row({ cls: live?.helps ? "helps" : "", entity: r.rh_entity, name: r.name, sub,
-        rh: live ? live.rh : Number(h.states[r.rh_entity]?.state), p: pts?.[i] });
-    });
-    const outRh = Number(h.states[c.outdoor_humidity]?.state);
-    rows.push(row({ cls: "outside", entity: c.outdoor_humidity, name: "Buiten",
-      sub: advice.ah_out !== undefined ? `${fmtNumber(h, advice.ah_out, 1)} g/m³${advice.outdoor_source === "forecast" ? " · voorspelling" : ""}` : "",
-      rh: Number.isFinite(outRh) ? outRh : advice.rh_out, p: outsidePts }));
-    const seg = Object.entries(HUM_RANGES).map(([k, r]) =>
-      `<button class="${k === this._range ? "sel" : ""}" data-hum="range:${k}">${esc(r.label)}</button>`).join("");
-    this._markup = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;--hp-bad:#e06e6e;--hp-win:#e0d36e;}</style>
+      const hl = d ? this._health(r) : { blocks: "", verdict: { cls: "", text: "" } };
+      const rh = live ? live.rh : Number(h.states[r.rh_entity]?.state);
+      const t = live ? live.t : Number(h.states[r.t_entity]?.state);
+      return `<button class="hrow" data-act="more-info" data-entity="${esc(r.rh_entity)}">
+        <span class="n">${esc(r.name)}</span>
+        <span class="days">${hl.blocks}</span>
+        <span class="s ${hl.verdict.cls}">${esc(hl.verdict.text)}</span>
+        <span class="v">${fmtNumber(h, rh, 0)} %<small>${Number.isFinite(t) ? `${fmtNumber(h, t, 1)} °C` : ""}</small></span></button>`;
+    }).join("");
+    this.shadowRoot.innerHTML = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;--hp-bad:#e06e6e;--hp-win:#e0d36e;}</style>
       <div class="card hum">
         <button class="hhead ${ad.cls}" data-act="more-info" data-entity="${esc(c.entity)}">
           <span class="ic"><ha-icon icon="${ad.icon}"></ha-icon></span>
-          <span class="t"><b>${esc(ad.text)}</b><small>${esc(ad.sub)}</small></span></button>
-        <div class="hwrap"><div class="hrows">${rows.join("")}${axis}</div></div>
-        <div class="hfoot"><span class="key"><b style="background:color-mix(in srgb,var(--hp-good) 45%,transparent)"></b>40–60 % gezond ·
-          <b style="background:color-mix(in srgb,var(--hp-warn) 45%,transparent)"></b>60–70 % te vochtig (huisstofmijt) ·
-          <b style="background:color-mix(in srgb,var(--hp-bad) 45%,transparent)"></b>&gt; 70 % schimmelrisico · rechts: hoe lang in de slechtste zone ·
-          stippellijn = buiten${this._data?.windows?.length ? " · <i></i>raam open tot ‘mag dicht’" : ""}</span><div class="seg">${seg}</div></div>
+          <span class="t"><b>${esc(ad.text)}</b><small>${esc(ad.sub)}${best ? ` ${esc(best)}` : ""}</small></span></button>
+        <div class="hwrap">
+          <div class="hsec"><h4>Laatste keer verlucht</h4>${d ? air : `<div class="when">Laden…</div>`}</div>
+        </div>
+        <div class="hwrap"><div class="hsec"><h4>Gezondheid per kamer <small>· laatste 7 dagen, daggemiddelde</small></h4>
+          <div>${rows}</div>
+          <div class="hfoot"><b style="background:color-mix(in srgb,var(--hp-good) 55%,transparent)"></b>gezond 40–60 % ·
+            <b style="background:color-mix(in srgb,var(--hp-warn) 60%,transparent)"></b>te vochtig &gt; 60 %, huisstofmijt ·
+            <b style="background:color-mix(in srgb,var(--hp-bad) 70%,transparent)"></b>schimmelrisico &gt; 70 % of koude muur ≥ 80 % ·
+            daggemiddelde, dus een douche of korte piek telt niet mee.</div></div></div>
       </div>`;
   }
 }
