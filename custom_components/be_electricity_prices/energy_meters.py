@@ -75,7 +75,17 @@ from .const import (
     METER_SENSOR_KEYS,
     SOLAR_REGIME_NONE,
 )
-from .meter_outages import note_restart, noting_restarts
+from .meter_held import _held_rows
+from .meter_outages import (
+    LEAD_DAYS,
+    carries_outages,
+    note_restart,
+    noting_restarts,
+    past_end,
+    reading_for_window,
+    spread_outages,
+    window_days,
+)
 from .year_ahead import YEAR_AHEAD, YearAhead, last_year
 
 _LOGGER = logging.getLogger(__name__)
@@ -92,6 +102,10 @@ _RESET_BELOW = 0.9
 # Float noise of a change, one sum less another, on a bucket that did not move
 # (2**-39 kWh near 5000 kWh, issue #205): a thousandth of a meter's 1 Wh step.
 SUM_NOISE_KWH = 1e-6
+
+# What a meter read asks the recorder for: ``state`` only to tell a first row
+# that is a register imported as its sum (_read_deltas).
+METER_FIELDS = frozenset({"change", "sum", "state"})
 
 
 # The settings that hold one of the household's own sensors: the entity ids
@@ -143,6 +157,13 @@ async def _recorder_deltas(
     Each slot keeps its local wall time on the day it lands on. A slot that
     lands twice, the repeated hour of an autumn change or 28 February read
     for a 29th, is summed rather than dropped, so a day keeps its energy.
+
+    Read by the day, a meter that carries its count across an outage has
+    last year's outages shared out over their days, as the measured volumes
+    do (:mod:`meter_outages`): a reading weeks after the last, or one that
+    closes a gap after last year's 31 December, held the energy of days the
+    walk then billed none for. So last year is read from ``LEAD_DAYS``
+    before its first day to ``LEAD_DAYS`` after its last, yesterday bounding.
     """
     ahead = YEAR_AHEAD.get()
     if ahead is None or not _read_ahead(end):
@@ -159,10 +180,22 @@ async def _recorder_deltas(
         by_day.setdefault(last_year(day), []).append(day)
         day += timedelta(days=1)
     moved: dict[datetime, float] = {}
-    with noting_restarts() as restarts:
-        deltas = await _read_deltas(
-            hass, entity_id, last_year(first), last_year(end), period
-        )
+    # What last year's days drop is logged against them.
+    ahead_first, ahead_end = last_year(first), last_year(end)
+    read_first, read_end = ahead_first, ahead_end
+    spread = period == "day" and carries_outages(hass, entity_id)
+    if spread:
+        read_first -= timedelta(days=LEAD_DAYS)
+        read_end = past_end(ahead_end)
+    with noting_restarts() as restarts, reading_for_window((ahead_first, ahead_end)):
+        deltas = await _read_deltas(hass, entity_id, read_first, read_end, period)
+    if spread:
+        days = {_local_day(when.timestamp()): kwh for when, kwh in deltas}
+        deltas = [
+            (dt_util.start_of_local_day(day).astimezone(UTC), kwh)
+            for day, kwh in sorted(spread_outages(days, restarts).items())
+            if ahead_first <= day <= ahead_end
+        ]
     for when, delta in deltas:
         local = dt_util.as_local(when)
         for target in by_day.get(local.date(), ()):
@@ -212,7 +245,7 @@ async def _read_deltas(
     # reported day, leaving the contract's own last day out of the bill.
     window_stop = dt_util.start_of_local_day(end + timedelta(days=1)).timestamp()
     rows = await _recorder_rows(
-        hass, entity_id, start - timedelta(days=1), end, period, {"change", "sum"}
+        hass, entity_id, start - timedelta(days=1), end, period, set(METER_FIELDS)
     )
     # By the hour, only the hour right before the window is its run-up. Any
     # earlier one of the day read ahead let a gap ending inside the first hour
@@ -225,6 +258,11 @@ async def _read_deltas(
     out: list[tuple[datetime, float]] = []
     negative = 0.0
     skip_first = not before
+    # A read wider than its window logs only what it drops of the window,
+    # under the window's days (meter_outages.reading_for_window): a first
+    # bucket from its first day on, which carries some of it, and a restart
+    # inside it. Without one, every bucket read is in the window.
+    shown = window_days() or (start, end)
     for row in rows:
         ts = row.get("start")
         if ts is None or ts < window_start.timestamp() or ts >= window_stop:
@@ -236,21 +274,47 @@ async def _read_deltas(
             # zero, and a first change of float noise carried nothing over.
             total = row.get("sum")
             change = row.get("change")
+            state = row.get("state")
+            if (
+                total is not None
+                and change is not None
+                and float(change) == float(total)
+                and (
+                    float(total) < -SUM_NOISE_KWH
+                    or (
+                        state is not None
+                        and float(total) > SUM_NOISE_KWH
+                        and abs(float(state) - float(total)) <= SUM_NOISE_KWH
+                    )
+                )
+            ):
+                # The statistic's first row: Home Assistant counts its change
+                # from zero. An import worked back from a later row starts it
+                # below, and one given the meter's reading as its sum holds the
+                # whole register: a compiled first hour's sum is the use since
+                # the first reading seen, never the reading, unless the sensor
+                # counted from zero, whose first hour goes with it. Not a
+                # restart, and what it holds is not known: by the day, the
+                # hours of the history's first day with it.
+                if period == "day":
+                    note_restart(_local_day(ts))
+                continue
             if (
                 total is not None
                 and change is not None
                 and abs(float(change)) > SUM_NOISE_KWH
                 and float(change) < float(total)
             ):
-                _LOGGER.warning(
-                    "the %s meter has no statistics immediately before %s, so "
-                    "its first bucket carries %.1f kWh accumulated before the "
-                    "window; that bucket is ignored rather than billed to this "
-                    "period",
-                    meter_setting(hass, entity_id),
-                    start,
-                    float(change),
-                )
+                if _local_day(ts) >= shown[0]:
+                    _LOGGER.warning(
+                        "the %s meter has no statistics immediately before %s, "
+                        "so its first bucket carries %.1f kWh accumulated "
+                        "before the window; that bucket is ignored rather than "
+                        "billed to this period",
+                        meter_setting(hass, entity_id),
+                        shown[0],
+                        float(change),
+                    )
                 if period == "day":
                     # Nothing of it is known of the days before it either.
                     note_restart(_local_day(ts))
@@ -272,7 +336,8 @@ async def _read_deltas(
             # energy elsewhere in the window and drags the whole bill down.
             # Measured on a real chain restart: 57% of what the meter moved.
             # Dropping it bills the rest honestly; billing it bills a fiction.
-            negative += value
+            if shown[0] <= _local_day(ts) <= shown[1]:
+                negative += value
             continue
         out.append((datetime.fromtimestamp(ts, tz=UTC), value))
     if negative:
@@ -287,8 +352,8 @@ async def _read_deltas(
             "statistics are rebuilt",
             meter_setting(hass, entity_id),
             negative,
-            start,
-            end,
+            shown[0],
+            shown[1],
         )
     return out
 
@@ -348,86 +413,6 @@ async def _recorder_rows(
     if memo is not None:
         memo.setdefault(key, []).append((period, start, end, rows))
     return rows
-
-
-def _held_rows(
-    held: Iterable[tuple[str, date, date, list[Any]]],
-    start: date,
-    end: date,
-    period: str,
-    wanted: frozenset[str],
-) -> list[Any] | None:
-    """The rows the recorder would return for ``start`` to ``end``, taken
-    from a read ``held`` that covers them, or ``None`` when none does.
-
-    Home Assistant seeds a window's first change from the last row before
-    it and every later one from the row before, so the rows of a narrower
-    window are the same rows, change included, as long as the wider read
-    holds everything from its own start. A daily window is rebuilt from the
-    hours where the read can say which row precedes it.
-
-    A daily query runs a day past ``end``: Home Assistant moves its end to
-    the midnight after the one it is handed, which is already the one after
-    ``end`` (:func:`_query_rows`). The hours have to reach that far, which
-    those read up to today do, since no row lies ahead of the clock.
-    """
-    first = dt_util.start_of_local_day(start).timestamp()
-    reach = end + timedelta(days=2 if period == "day" else 1)
-    stop = dt_util.start_of_local_day(reach).timestamp()
-    today = dt_util.now().date()
-    for held_period, held_start, held_end, rows in held:
-        if held_start > start or held_end < end:
-            continue
-        if held_period == period:
-            return [row for row in rows if first <= row["start"] < stop]
-        if (
-            period == "day"
-            and held_period == "hour"
-            and "sum" in wanted
-            and (held_end > end or held_end >= today)
-        ):
-            days = _days_from_hours(rows, first, stop)
-            if days is not None:
-                return days
-    return None
-
-
-def _days_from_hours(rows: list[Any], first: float, stop: float) -> list[Any] | None:
-    """The daily rows Home Assistant builds out of these hours from
-    ``first`` to ``stop``, or ``None`` when they cannot say what it would.
-
-    Its own two steps, done the same way on the same figures: each local
-    day takes the sum of its last hour (``_reduce_statistics``), and its
-    change is that sum less the one before it, the first day's taken from
-    the last row before the window (``_augment_result_with_change``). That
-    row has to be among the hours: one further back, or none at all, is
-    something only the recorder knows. A missing sum is left to it too.
-    """
-    inside = [row for row in rows if first <= row["start"] < stop]
-    if not inside:
-        return []
-    before = [row for row in rows if row["start"] < first]
-    if not before or any(row.get("sum") is None for row in (before[-1], *inside)):
-        return None
-    local = partial(datetime.fromtimestamp, tz=dt_util.get_default_time_zone())
-    days: list[dict[str, Any]] = []
-    for row in inside:
-        midnight = local(row["start"]).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
-        if not days or days[-1]["start"] != midnight.timestamp():
-            days.append(
-                {
-                    "start": midnight.timestamp(),
-                    "end": (midnight + timedelta(days=1)).timestamp(),
-                }
-            )
-        days[-1]["sum"] = row["sum"]
-    prev = before[-1]["sum"]
-    for day in days:
-        day["change"] = day["sum"] - prev
-        prev = day["sum"]
-    return days
 
 
 async def _query_rows(

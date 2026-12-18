@@ -68,6 +68,10 @@ alongside its "Goedkope Stroom" electricity, which is "exclusief
 voorbehouden aan eigenaars van Brusol-zonnepanelen". The Brussels card is
 linked from the Goedkope Stroom signup page and filed under the month it was
 uploaded: ``/sites/default/files/<YYYY-MM>/EV-<MMYY>-GSG-BXL-nl.pdf``.
+EnergyVision withdraws from Brussels from 31 December 2026 and drops the
+Brusol brand, still supplying its customers there: GSG is sold there until
+then, and is to be withdrawn in Brussels alone from that day
+(``Contract.withdrawn_regions``).
 
 GSG bills "1,02 x ZTP-RLP-M + 4,5 EUR/MWh", excluding VAT: the card states
 only that its prices include 6%, and EnergyVision's parameter document says
@@ -225,6 +229,9 @@ class _ContractDef:
     kind: TariffKind
     code: str
     cards: Mapping[str, _Card]
+    # Regions the product left while still sold in the others, with the
+    # first day it was no longer sold there (``Contract.withdrawn_regions``).
+    withdrawn_regions: tuple[tuple[str, date], ...] = ()
 
 
 _CONTRACTS: tuple[_ContractDef, ...] = (
@@ -887,7 +894,13 @@ EXTRACTOR = SupplierExtractor(
     id="energyvision",
     label="EnergyVision",
     contracts=tuple(
-        Contract(id=c.contract_id, label=c.label, kind=c.kind, regions=frozenset(c.cards))
+        Contract(
+            id=c.contract_id,
+            label=c.label,
+            kind=c.kind,
+            regions=frozenset(c.cards),
+            withdrawn_regions=c.withdrawn_regions,
+        )
         for c in _CONTRACTS
     ),
     fetch=fetch,

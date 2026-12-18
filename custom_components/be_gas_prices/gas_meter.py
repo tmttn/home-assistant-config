@@ -74,6 +74,12 @@ _COMPILED = frozenset(c.value for c in SensorStateClass)
 _ENERGY_MANAGER_TIMEOUT_S = 10.0
 _ENERGY_MANAGER_LOAD: HassKey[asyncio.Task[Any]] = HassKey("be_gas_prices_energy_manager")
 
+# A change is one sum less another, and on a bucket that did not move it
+# can come out a float step off zero after imported or adjusted statistics
+# (2**-40 near 5000): a thousandth of a litre or a watt hour, in m3 or kWh.
+# Within it a change is the meter standing still.
+_SUM_NOISE = 1e-6
+
 
 class RecorderUnavailable(Exception):
     """A running recorder could not answer, or the meter's unit is unusable."""
@@ -208,9 +214,13 @@ async def daily_changes(
     end: date,
 ) -> dict[date, float]:
     """The meter's change in each local day of [start, end], as recorded, in
-    m3 or kWh by ``kind``: a negative one is kept (:func:`consumption`).
+    m3 or kWh by ``kind``: a negative one is kept (:func:`consumption`),
+    and one within float noise of 0 reads 0 (``_SUM_NOISE``).
 
-    Days the recorder holds nothing for are absent. Raises
+    Days the recorder holds nothing for are absent. The first day of a
+    history imported with the meter's reading as its sum holds the whole
+    register (:func:`_imported_register`), gas nobody can count, and reads
+    negative, as a sum the recorder started over. Raises
     :class:`RecorderUnavailable` when a running recorder could not answer;
     returns {} when there is no recorder.
     """
@@ -226,8 +236,9 @@ async def daily_changes(
 
 def consumption(changes: Mapping[date, float]) -> dict[date, float]:
     """The gas used in each day of ``changes``. A negative change is a
-    ``total`` meter that was replaced or re-based, or a sum the recorder
-    started over, never gas flowing back, and counts as none."""
+    ``total`` meter that was replaced or re-based, a sum the recorder
+    started over or the first day of an imported history
+    (:func:`daily_changes`), never gas flowing back, and counts as none."""
     return {day: max(0.0, change) for day, change in changes.items()}
 
 
@@ -278,7 +289,8 @@ def spread_outages(changes: Mapping[date, float], since: date) -> dict[date, flo
     split evenly over them and itself. At exactly 0 the meter stood still,
     and so do the days it was away. A negative one is a sum the recorder
     started over, after an outage longer than it keeps its five-minute
-    rows: that gas is lost and the days stay missing.
+    rows, or the first day of an imported history (:func:`daily_changes`):
+    that gas is lost and the days stay missing.
 
     The recorder measures the first day it returns against the last sum
     before the read, so a first day on record after ``since`` is the day
@@ -309,8 +321,11 @@ async def hourly_changes(
     end: datetime,
 ) -> dict[datetime, float]:
     """The meter's change in each UTC hour of [start, end), as recorded:
-    a negative one is kept, so that a day's hours add up to its change.
-    Raises and returns as :func:`daily_changes` does."""
+    a negative one is kept, so that a day's hours add up to its change,
+    and one within float noise of 0 reads 0. The first hour of a history
+    imported with the meter's reading as its sum reads negative, as its
+    day does, and that day's hours do not add up to it. Raises and returns
+    as :func:`daily_changes` does."""
     return await _changes(hass, statistic_id, kind, start, end, "hour")
 
 
@@ -336,13 +351,38 @@ async def _changes(
             {statistic_id},
             period,
             _target_units(kind),
-            {"change"},
+            {"change", "state", "sum"},
         )
     except Exception as err:
         raise RecorderUnavailable(f"recorder query for {statistic_id} failed: {err}") from err
     out: dict[datetime, float] = {}
     for row in stats.get(statistic_id, []):
         change = row.get("change")
-        if change is not None:
-            out[datetime.fromtimestamp(row["start"], UTC)] = float(change)
+        if change is None:
+            continue
+        value = float(change)
+        if _imported_register(row):
+            value = -value
+        out[datetime.fromtimestamp(row["start"], UTC)] = 0.0 if abs(value) <= _SUM_NOISE else value
     return out
+
+
+def _imported_register(row: Mapping[str, Any]) -> bool:
+    """Whether ``row`` is the first of a history imported with the meter's
+    reading as its sum, its change the whole register.
+
+    The recorder measures a statistic's first row against a sum of 0, so
+    its change is its sum. Its own compile starts the sum at 0 and keeps
+    the reading as the state, so the two differ; an import that gives the
+    reading as both has them equal. A meter counting from 0 (an
+    integration helper, a utility meter) has them equal too, and loses the
+    gas of its first bucket that moved.
+    """
+    change, state, total = row.get("change"), row.get("state"), row.get("sum")
+    if change is None or state is None or total is None:
+        return False
+    return (
+        float(total) > _SUM_NOISE
+        and abs(float(change) - float(total)) <= _SUM_NOISE
+        and abs(float(state) - float(total)) <= _SUM_NOISE
+    )

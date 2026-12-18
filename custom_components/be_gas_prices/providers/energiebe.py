@@ -31,9 +31,11 @@ online (fixed). Neither card has a document key of its own. The contracts
 endpoint the site itself reads names the current card of each product:
 
     https://www.energie.be/api/v1/data/contracts
-        contracts[tariffType == "Variable" | "Fixed"].contractTypeNgRes.tariffDocument
+        contracts[tariffType == "Variable" | "Fixed"].contractTypeNgRes.gasDocument
 
-(contractTypeElRes is the electricity card). The Dynamic contract has no gas
+Until December 2026 the card was the tariffDocument of contractTypeNgRes,
+contractTypeElRes's being the electricity card; since then each of the two
+links every card of the product, by energy. The Dynamic contract has no gas
 card: the site says a gas contract beside it is variable.
 
 The archive is a second endpoint, one row per month with its gas card:
@@ -42,10 +44,13 @@ The archive is a second endpoint, one row per month with its gas card:
         ?isProfessional=false&tariffType=<Variable|Fixed>
         tariffCards[date == "YYYY/MM"].gasDocument
 
-It is published in arrears, so the running month is never on it. Rows go
-back to November 2023, but the cards of January to November 2025 are page
-images without a text layer and the older ones print the Fluvius areas that
-no longer exist, so the readable archive starts at December 2025.
+Since 17 December 2026 it ignores tariffType and answers every product,
+each row naming its own in tariffTypeEnumValue, so the row is matched on
+it. It was published in arrears; that day it listed the running month
+too. Rows go back to November 2023, but the cards of January to November
+2025 are page images without a text layer and the older ones print the
+Fluvius areas that no longer exist, so the readable archive starts at
+December 2025.
 
 The variable card bills the delivery month at (factor x TTF_RLP + base)
 c EUR/kWh excluding VAT, TTF_RLP being that month's RLP-weighted TTF
@@ -139,7 +144,9 @@ _INDEX_URL = "https://www.energie.be/api/v1/data/document?key=Indexation"
 # The storage account the endpoints link every card on.
 _STORAGE = "https://energie.blob.core.windows.net"
 # The endpoints answer a few kB: 3 kB for the contracts and 11 kB for each
-# archive on 6 November 2026, an archive a row longer each month.
+# archive on 6 November 2026, an archive a row longer each month, and 6 kB
+# for the contracts and 34 kB for the archive of every product on
+# 17 December 2026.
 _JSON_LIMIT = 256 * 1024
 
 # The index the variable card names, and the name fetch_index files it under.
@@ -191,7 +198,7 @@ async def _current_card_url(session: aiohttp.ClientSession, contract: _ContractD
         if not isinstance(row, dict) or row.get("tariffType") != contract.tariff_type:
             continue
         gas = row.get("contractTypeNgRes")
-        url = _card_link(gas.get("tariffDocument")) if isinstance(gas, dict) else None
+        url = _card_link(gas.get("gasDocument")) if isinstance(gas, dict) else None
         if url is not None:
             return url
     raise ExtractorError(f"energie.be: no {contract.tariff_type} gas card in the contracts list")
@@ -213,7 +220,11 @@ async def _archive_card_url(
         raise ExtractorError("energie.be: tariff card archive has no tariffCards list")
     wanted = f"{year_month.year:04d}/{year_month.month:02d}"
     for row in rows:
-        if isinstance(row, dict) and row.get("date") == wanted:
+        if not isinstance(row, dict) or row.get("date") != wanted:
+            continue
+        # A row naming no product is the one tariffType asked for, as every
+        # row was before the archive answered them all.
+        if (row.get("tariffTypeEnumValue") or contract.tariff_type) == contract.tariff_type:
             return _card_link(row.get("gasDocument"))
     return None
 

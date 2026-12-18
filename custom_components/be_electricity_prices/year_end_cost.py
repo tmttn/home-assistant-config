@@ -85,6 +85,33 @@ def _unpriceable(card: SupplierSnapshot, entry: ConfigEntry) -> str | None:
     return None
 
 
+async def _uncovered(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    today: date,
+    sides: list[str],
+    breakdown: dict[str, Any],
+    *,
+    as_recorded: bool,
+) -> bool:
+    """Whether a side's history misses last year's remaining days, said in
+    ``breakdown["volume_basis"]`` (:func:`_same_days_last_year`)."""
+    for side in sides:
+        if (
+            await _same_days_last_year(
+                hass, entry, today, side=side, as_recorded=as_recorded
+            )
+            is None
+        ):
+            start, end = _last_year_window(today)
+            breakdown["volume_basis"] = (
+                f"not projected: the {side} meter's history does not cover "
+                f"{start} to {end}"
+            )
+            return True
+    return False
+
+
 async def _compute_year_end_cost(
     hass: HomeAssistant,
     session: aiohttp.ClientSession,
@@ -129,14 +156,8 @@ async def _compute_year_end_cost(
     if not any(_kwh_sensor_ids(entry, "consumption")):
         breakdown["volume_basis"] = "not projected: no consumption meter is wired"
         return None
-    for side in sides:
-        if await _same_days_last_year(hass, entry, today, side=side) is None:
-            start, end = _last_year_window(today)
-            breakdown["volume_basis"] = (
-                f"not projected: the {side} meter's history does not cover "
-                f"{start} to {end}"
-            )
-            return None
+    if await _uncovered(hass, entry, today, sides, breakdown, as_recorded=False):
+        return None
 
     stats: dict[str, float] = {}
     with reading_year_ahead(YearAhead(today, card)):
@@ -163,6 +184,15 @@ async def _compute_year_end_cost(
             today=today,
         )
     if cost is None:
+        return None
+    # The hourly walks read last year's hours as recorded: a gap the days
+    # read begin or end in keeps its energy out of them, the first reading
+    # inside them, which closes the one they begin in, dropped as carrying
+    # what came before, and the one closing the gap they end in unread, which
+    # only the per-day walk shares out. Those days must be covered alone.
+    if "hours_seen" in stats and await _uncovered(
+        hass, entry, today, sides, breakdown, as_recorded=True
+    ):
         return None
 
     breakdown["energy_basis"] = (

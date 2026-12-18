@@ -50,6 +50,7 @@ from itertools import pairwise
 from homeassistant.components.sensor import ATTR_STATE_CLASS, SensorStateClass
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
 
 # How many days ahead of a measured window are read with it, for the day on
 # record before an outage the window begins in. An outage carried for longer
@@ -74,6 +75,58 @@ def noting_restarts() -> Iterator[set[date]]:
         yield restarts
     finally:
         _RESTARTS.reset(token)
+
+
+# The first and last day of the window a read wider than it is made for:
+# what the read drops outside them is no part of the window, and is not
+# logged.
+_WINDOW: ContextVar[tuple[date, date] | None] = ContextVar("_WINDOW", default=None)
+
+
+@contextmanager
+def reading_for_window(days: tuple[date, date]) -> Iterator[None]:
+    """Read inside this block for the window ``days``, its first and last
+    day: a first bucket dropped before it, or a restart outside it, is not
+    reported (``energy_meters._read_deltas``)."""
+    token = _WINDOW.set(days)
+    try:
+        yield
+    finally:
+        _WINDOW.reset(token)
+
+
+def window_days() -> tuple[date, date] | None:
+    return _WINDOW.get()
+
+
+# Whether a measured read also looks before its window, from LEAD_DAYS, for
+# the day on record before a gap the window begins in, and after it, to
+# past_end, for the reading that closes a gap the window ends in.
+_SPAN: ContextVar[tuple[bool, bool]] = ContextVar("_SPAN", default=(True, False))
+
+
+@contextmanager
+def reading_span(*, before: bool, after: bool) -> Iterator[None]:
+    """Measure inside this block with the days ``before`` each window read
+    too, and those ``after`` it (``meter_daily._daily_kwh``). Neither reads
+    the window's days alone, a gap inside them still shared out, which is
+    what a walk that takes the days as recorded reads."""
+    token = _SPAN.set((before, after))
+    try:
+        yield
+    finally:
+        _SPAN.reset(token)
+
+
+def read_span() -> tuple[bool, bool]:
+    return _SPAN.get()
+
+
+def past_end(end: date) -> date:
+    """The last day a read past ``end`` reaches: ``LEAD_DAYS`` after it,
+    yesterday bounding, and never before ``end``."""
+    yesterday = dt_util.now().date() - timedelta(days=1)
+    return max(end, min(end + timedelta(days=LEAD_DAYS), yesterday))
 
 
 def note_restart(day: date) -> None:
@@ -106,14 +159,18 @@ def spread_outages(
     """``days`` with the energy of each outage shared out over its days.
 
     The first day back's figure is split evenly over the days missing
-    before it and itself. An outage holding a day in ``restarts`` lost its
-    energy and keeps its days missing, as do the days before the first one
-    on record.
+    before it and itself, from the day on record before them. A day in
+    ``restarts`` had a row whose own figure is not known: nothing is shared
+    back across it, since the energy before it is lost, but an outage after
+    it is shared out from it. A read ahead's first reading is such a day,
+    and with readings a month apart it is the only one before the window:
+    the next reading kept the whole month as one day. The days before the
+    first one on record stay missing.
     """
     out = dict(days)
-    for before, after in pairwise(sorted(days)):
+    for before, after in pairwise(sorted({*days, *restarts})):
         missed = (after - before).days - 1
-        if missed <= 0 or any(before < day < after for day in restarts):
+        if missed <= 0 or after not in days:
             continue
         share = days[after] / (missed + 1)
         for n in range(1, missed + 2):
