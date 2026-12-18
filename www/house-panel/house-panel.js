@@ -818,8 +818,8 @@ const HUMIDITY_STYLE = `
  * custom:house-humidity-card: is the house healthy, and does airing work? Three parts:
  *   1. the ventilation advice (sensor.ventilation_advice), with the best hour to air today from the
  *      hourly forecast when a room needs it;
- *   2. the last airing: every "Raam staat open" tap until the "Raam mag dicht" push (timer runs)
- *      is judged from 5-minute statistics in absolute humidity (g/m³), which unlike RH does not move
+ *   2. the last airing: every "Raam staat open" tap until "Raam is dicht" is confirmed (timer active,
+ *      then paused from the "Raam mag dicht" push until the confirmation cancels it) is judged from 5-minute statistics in absolute humidity (g/m³), which unlike RH does not move
  *      with temperature: did it work (share of the indoor excess over outside that went), was it long
  *      enough (still drying when it ended) or too long (no more drying for 10+ minutes, the house only
  *      cooled), and was it a good moment (outside air that day was not clearly drier at another hour);
@@ -1036,7 +1036,10 @@ class HouseHumidityCard extends HousePanelBase {
     /* duration */
     const cool = res.cool >= 0.3 ? ` De kamers koelden ${fmtNumber(this._hass, res.cool, 1)} °C af.` : "";
     if (s.end === null) {
-      res.duration = { cls: "", icon: "mdi:timer-sand", text: `Raam staat ${mins} min open`, sub: "Je krijgt een seintje zodra het vocht niet meer zakt." };
+      const paused = this._hass.states[c.timer]?.state === "paused";
+      res.duration = { cls: paused ? "warn" : "", icon: "mdi:timer-sand", text: `Raam staat ${mins} min open`,
+        sub: paused ? "Het mag dicht. Bevestig met ‘Raam is dicht’ (melding of bovenaan deze kaart), dan telt de duur tot dan."
+          : "Je krijgt een seintje zodra het vocht niet meer zakt." };
     } else if (needed.some((r) => r.stillDropping && r.left >= 0.4)) {
       const r = needed.find((x) => x.stillDropping && x.left >= 0.4);
       res.duration = { cls: "warn", icon: "mdi:timer-alert-outline", text: `Te kort (${mins} min)`,
@@ -1145,6 +1148,14 @@ class HouseHumidityCard extends HousePanelBase {
       return { cls: "go", icon: "mdi:window-open-variant", text: "Het raam staat open",
         sub: `Je krijgt een seintje zodra de vochtigheid niet meer daalt, uiterlijk om ${at}.` };
     }
+    if (timer?.state === "paused") {
+      // automation.climate_remind_to_close_the_window_after_ventilating pauses the timer when it sends
+      // "Raam mag dicht"; only "Raam is dicht" cancels it, so the airing ends when the window really shut.
+      const at = new Intl.DateTimeFormat(lang(h), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        .format(new Date(timer.last_changed));
+      return { cls: "wait", icon: "mdi:window-open-variant", text: "Raam mag dicht", close: true,
+        sub: `Sinds ${at} helpt verluchten niet meer. Tik hier als het raam dicht is.` };
+    }
     switch (st?.state) {
       case "verluchten": {
         const helps = rooms.filter((r) => r.helps);
@@ -1210,7 +1221,7 @@ class HouseHumidityCard extends HousePanelBase {
     const c = this._config;
     const ad = this._advice();
     const st = h.states[c.entity]?.state;
-    const best = st === "verluchten" || st === "helpt_niet" ? this._bestHour() : "";
+    const best = !ad.close && (st === "verluchten" || st === "helpt_niet") ? this._bestHour() : "";
     const d = this._data;
     const fmtWhen = (ts) => {
       const day = new Date(ts); const today = new Date();
@@ -1251,9 +1262,11 @@ class HouseHumidityCard extends HousePanelBase {
     }).join("");
     this.shadowRoot.innerHTML = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;--hp-bad:#e06e6e;--hp-win:#e0d36e;}</style>
       <div class="card hum">
-        <button class="hhead ${ad.cls}" data-act="more-info" data-entity="${esc(c.entity)}">
+        <button class="hhead ${ad.cls}" ${ad.close
+          ? `data-act="run" data-confirm="hum-close" data-service="timer.cancel" data-data='${esc(JSON.stringify({ entity_id: c.timer }))}'`
+          : `data-act="more-info" data-entity="${esc(c.entity)}"`}>
           <span class="ic"><ha-icon icon="${ad.icon}"></ha-icon></span>
-          <span class="t"><b>${esc(ad.text)}</b><small>${esc(ad.sub)}${best ? ` ${esc(best)}` : ""}</small></span></button>
+          <span class="t"><b>${esc(ad.close && this._armed === "hum-close" ? "Tik nog eens: raam is dicht" : ad.text)}</b><small>${esc(ad.sub)}${best ? ` ${esc(best)}` : ""}</small></span></button>
         <div class="hwrap">
           <div class="hsec"><h4>Laatste keer verlucht</h4>${d ? air : `<div class="when">Laden…</div>`}</div>
         </div>
