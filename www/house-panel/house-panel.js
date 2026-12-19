@@ -793,7 +793,8 @@ const HUMIDITY_STYLE = `
   .hrow:hover { background: var(--hp-quiet); }
   .hrow .n { min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* 30–80 % scale: healthy band 40–60, ideal 50, dot = week mean, ring = same air at 18 °C */
-  .rbar { position: relative; display: block; width: 170px; height: 16px; }
+  .rbar { position: relative; display: block; width: 170px; height: 30px; }
+  .rbar .lab { top: 18px; transform: translateX(-50%); font-size: 10.5px; font-style: normal; color: var(--hp-muted); font-variant-numeric: tabular-nums; }
   .rbar i { position: absolute; display: block; }
   .rbar::before { content: ""; position: absolute; left: 0; right: 0; top: 7px; height: 2px; border-radius: 1px; background: var(--hp-line); }
   .rbar .band { left: 20%; width: 40%; top: 5px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--hp-good) 35%, transparent); }
@@ -1159,7 +1160,7 @@ class HouseHumidityCard extends HousePanelBase {
     const x = (v) => Math.max(0, Math.min(100, ((v - 30) / 50) * 100)).toFixed(1);
     const showWarm = cool && Math.abs(m18 - mean) >= 1;
     const bar = `<span class="rbar" title="Gemiddeld ${f0(mean)} % bij ${f0(mT)} °C${showWarm ? ` · bij ${warm} °C ${f0(m18)} %` : ""}">
-        <i class="band"></i><i class="ideal"></i>
+        <i class="band"></i><i class="ideal"></i><i class="lab" style="left:20%">40</i><i class="lab" style="left:40%">50 %</i><i class="lab" style="left:60%">60</i>
         ${showWarm ? `<i class="span" style="left:${x(m18)}%;width:${(x(mean) - x(m18)).toFixed(1)}%"></i><i class="ring" style="left:${x(m18)}%"></i>` : ""}
         <i class="dot ${cls}" style="left:${x(mean)}%"></i></span>`;
     return { bar, verdict: { cls, text } };
