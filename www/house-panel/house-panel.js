@@ -792,23 +792,31 @@ const HUMIDITY_STYLE = `
   }
   .hrow:hover { background: var(--hp-quiet); }
   .hrow .n { min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .days { display: flex; gap: 3px; }
-  .days i { width: 16px; height: 16px; border-radius: 4px; background: var(--hp-quiet); }
-  .days i.good { background: color-mix(in srgb, var(--hp-good) 55%, transparent); }
-  .days i.mites { background: color-mix(in srgb, var(--hp-warn) 60%, transparent); }
-  .days i.mould { background: color-mix(in srgb, var(--hp-bad) 70%, transparent); }
-  .days i.dry { background: color-mix(in srgb, var(--hp-win) 50%, transparent); }
+  /* 30–80 % scale: healthy band 40–60, ideal 50, dot = week mean, ring = same air at 18 °C */
+  .rbar { position: relative; display: block; width: 170px; height: 30px; }
+  .rbar .lab { top: 18px; transform: translateX(-50%); font-size: 10.5px; font-style: normal; color: var(--hp-muted); font-variant-numeric: tabular-nums; }
+  .rbar i { position: absolute; display: block; }
+  .rbar::before { content: ""; position: absolute; left: 0; right: 0; top: 7px; height: 2px; border-radius: 1px; background: var(--hp-line); }
+  .rbar .band { left: 20%; width: 40%; top: 5px; height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--hp-good) 35%, transparent); }
+  .rbar .ideal { left: 40%; top: 2px; width: 2px; height: 12px; margin-left: -1px; border-radius: 1px; background: var(--hp-good); }
+  .rbar .span { top: 7px; height: 2px; background: repeating-linear-gradient(90deg, var(--hp-muted) 0 3px, transparent 3px 5px); }
+  .rbar .ring { top: 3px; width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; box-sizing: border-box; border: 2px solid var(--hp-muted); }
+  .rbar .dot { top: 2px; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--hp-warn); box-shadow: 0 0 0 2px var(--hp-surface); }
+  .rbar .dot.good { background: var(--hp-good); }
+  .rbar .dot.cool { background: var(--hp-cool); }
+  .rbar .dot.mould { background: var(--hp-bad); }
   .hrow .s { font-size: 12.5px; color: var(--hp-muted); min-width: 0; }
   .hrow .s.mites { color: var(--hp-warn); }
   .hrow .s.mould { color: var(--hp-bad); }
   .hrow .s.good { color: var(--hp-good); }
+  .hrow .s.cool { color: var(--hp-cool); }
   .hrow .v { text-align: right; font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .hrow .v small { display: block; font-size: 11.5px; color: var(--hp-muted); }
   .hfoot { font-size: 11.5px; color: var(--hp-muted); line-height: 1.5; }
   .hfoot b { display: inline-block; width: 9px; height: 9px; margin: 0 4px 0 0; border-radius: 2px; vertical-align: baseline; }
   @container (max-width: 520px) {
     .hrow { grid-template-columns: 1fr auto; row-gap: 4px; }
-    .hrow .days { grid-column: 1; }
+    .hrow .rbar { grid-column: 1 / -1; width: 100%; }
     .hrow .s { grid-column: 1 / -1; }
     .hrow .v { grid-row: 1; grid-column: 2; }
   }
@@ -823,9 +831,11 @@ const HUMIDITY_STYLE = `
  *      with temperature: did it work (share of the indoor excess over outside that went), was it long
  *      enough (still drying when it ended) or too long (no more drying for 10+ minutes, the house only
  *      cooled), and was it a good moment (outside air that day was not clearly drier at another hour);
- *   3. health per room over 7 days: one block per day from the DAILY MEAN RH, so a shower or a short
- *      peak never counts; 40-60 % healthy, above 60 % dust mites thrive, above 70 % (or the estimated
- *      wall RH of 80 %, EN ISO 13788) mould risk, below 30 % too dry.
+ *   3. health per room over 7 days, from DAILY MEANS so a shower or a short peak never counts: the
+ *      mean RH against the 40-60 % band and the 50 % ideal, the RH the same air would have at 18 °C,
+ *      and the cause: water from inside (more g/m³ than outside, airing helps) or only a cool room
+ *      (warming helps); mould risk when a day was above 70 % or the estimated wall RH reached 80 %
+ *      (EN ISO 13788).
  * Config: entity (advice sensor), outdoor_humidity / outdoor_temperature (weather station), timer
  * (window timer), weather (hourly forecast for the best hour), rooms (optional override).
  */
@@ -951,7 +961,7 @@ class HouseHumidityCard extends HousePanelBase {
         const dEnd = Math.min(now, day.getTime() + 15 * 3600e3);
         s.day = await this._stats([c.outdoor_humidity, c.outdoor_temperature], day.getTime(), dEnd, "hour");
       }
-      /* daily means of the last 7 days for the health blocks */
+      /* daily means of the last 7 days for the health rows */
       const d0 = new Date(now); d0.setHours(0, 0, 0, 0);
       const daily = await this._stats(ids, d0.getTime() - 6 * 86400e3, now, "day");
       this._data = { sessions: recent, daily, day0: d0.getTime() - 6 * 86400e3 };
@@ -1095,38 +1105,65 @@ class HouseHumidityCard extends HousePanelBase {
       <div class="key">${key}<span><i style="background:var(--hp-muted)"></i>buiten</span></div></div>`;
   }
 
-  /* health per room over 7 days, from daily means */
+  /* health per room over 7 days, from daily means: where the room sits, where it would sit at 18 °C
+     with the same water in the air, and so whether airing (water from inside) or warming (only cool)
+     brings it to the ideal */
   _health(r) {
     const d = this._data;
     const c = this._config;
-    const days = [];
+    const limit = Number(this._hass.states[c.entity]?.attributes.room_limit ?? 55);
+    const warm = 18;
     const rh = new Map(d?.daily[r.rh_entity] || []);
     const t = new Map(d?.daily[r.t_entity] || []);
+    const rhOut = new Map(d?.daily[c.outdoor_humidity] || []);
     const tOut = new Map(d?.daily[c.outdoor_temperature] || []);
+    const days = [];
     for (let i = 0; i < 7; i++) {
       const day = new Date(d.day0); day.setDate(day.getDate() + i);
       const ts = day.getTime();
-      const v = rh.get(ts);
-      if (!Number.isFinite(v)) { days.push({ ts, cls: "" }); continue; }
-      /* estimated wall RH at the coldest spot, as in the advice sensor (f_rsi 0.7) */
-      const tr = t.get(ts); const to = tOut.get(ts);
-      const wall = Number.isFinite(tr) && Number.isFinite(to) ? (v * humEs(tr)) / humEs(to + 0.7 * (tr - to)) : null;
-      const cls = v > 70 || (wall !== null && wall >= 80) ? "mould" : v > 60 ? "mites" : v < 30 ? "dry" : "good";
-      days.push({ ts, cls, v, wall });
+      const v = rh.get(ts); const tr = t.get(ts);
+      if (!Number.isFinite(v) || !Number.isFinite(tr)) continue;
+      const ro = rhOut.get(ts); const to = tOut.get(ts);
+      const out = Number.isFinite(ro) && Number.isFinite(to);
+      days.push({
+        v, t: tr,
+        /* same water in the air, warmed to 18 °C (a room above 18 °C stays as it is) */
+        v18: tr < warm ? (v * humEs(tr)) / humEs(warm) : v,
+        excess: out ? humAh(tr, v) - humAh(to, ro) : null,
+        /* estimated RH at the coldest wall, as in the advice sensor (f_rsi 0.7) */
+        wall: Number.isFinite(to) ? (v * humEs(tr)) / humEs(to + 0.7 * (tr - to)) : null,
+      });
     }
-    const vals = days.filter((x) => x.v !== undefined).map((x) => x.v);
-    const mean = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-    const n = (cls) => days.filter((x) => x.cls === cls).length;
-    let verdict;
-    if (mean === null) verdict = { cls: "", text: "" };
-    else if (n("mould")) verdict = { cls: "mould", text: `${n("mould")} van 7 dagen schimmelrisico (gem. ${fmtNumber(this._hass, mean, 0)} %)` };
-    else if (n("mites") >= 4) verdict = { cls: "mites", text: `Te vochtig: gem. ${fmtNumber(this._hass, mean, 0)} %, huisstofmijt gedijt` };
-    else if (n("mites")) verdict = { cls: "mites", text: `${n("mites")} van 7 dagen te vochtig (gem. ${fmtNumber(this._hass, mean, 0)} %)` };
-    else if (n("dry")) verdict = { cls: "mites", text: `${n("dry")} van 7 dagen te droog` };
-    else verdict = { cls: "good", text: `Gezond (gem. ${fmtNumber(this._hass, mean, 0)} %)` };
-    const fmtD = new Intl.DateTimeFormat(lang(), { weekday: "short", day: "numeric" });
-    const blocks = days.map((x) => `<i class="${x.cls}" title="${esc(fmtD.format(new Date(x.ts)))}${x.v !== undefined ? `: ${fmtNumber(this._hass, x.v, 0)} %` : ""}"></i>`).join("");
-    return { blocks, verdict };
+    if (!days.length) return { bar: "", verdict: { cls: "", text: "" } };
+    const avg = (k) => { const x = days.map((y) => y[k]).filter(Number.isFinite); return x.length ? x.reduce((p, q) => p + q, 0) / x.length : null; };
+    const mean = avg("v"); const mT = avg("t"); const m18 = avg("v18"); const ex = avg("excess");
+    const mould = days.filter((y) => y.v > 70 || (y.wall !== null && y.wall >= 80)).length;
+    const f0 = (x) => fmtNumber(this._hass, x, 0);
+    const moist = ex !== null && ex > 1;
+    const cool = mT < warm - 0.5 && m18 < mean - 2;
+    let cls; let text;
+    if (mean <= limit) {
+      cls = "good"; text = `Goed: gemiddeld ${f0(mean)} %`;
+    } else if (moist && cool) {
+      cls = "mites"; text = `Gem. ${f0(mean)} %: vocht van binnen (${fmtNumber(this._hass, ex, 1)} g/m³ meer dan buiten) en koel (${f0(mT)} °C). Verluchten én verwarmen`;
+    } else if (moist) {
+      cls = "mites"; text = `Gem. ${f0(mean)} %: vocht van binnen (${fmtNumber(this._hass, ex, 1)} g/m³ meer dan buiten). Verluchten helpt`;
+    } else if (cool && m18 <= limit) {
+      cls = "cool"; text = `Gem. ${f0(mean)} % omdat het koel is (${f0(mT)} °C): bij ${warm} °C ${f0(m18)} %. Verwarmen helpt, verluchten niet`;
+    } else if (cool) {
+      cls = "mites"; text = `Koel (${f0(mT)} °C) en vochtig: ook bij ${warm} °C nog ${f0(m18)} %`;
+    } else {
+      cls = "mites"; text = `Te vochtig: gemiddeld ${f0(mean)} %`;
+    }
+    if (mould) { cls = "mould"; text = `${mould} van ${days.length} dagen schimmelrisico. ${text}`; }
+    /* bar from 30 to 80 %: healthy band, ideal tick, the week mean and where it would be at 18 °C */
+    const x = (v) => Math.max(0, Math.min(100, ((v - 30) / 50) * 100)).toFixed(1);
+    const showWarm = cool && Math.abs(m18 - mean) >= 1;
+    const bar = `<span class="rbar" title="Gemiddeld ${f0(mean)} % bij ${f0(mT)} °C${showWarm ? ` · bij ${warm} °C ${f0(m18)} %` : ""}">
+        <i class="band"></i><i class="ideal"></i><i class="lab" style="left:20%">40</i><i class="lab" style="left:40%">50 %</i><i class="lab" style="left:60%">60</i>
+        ${showWarm ? `<i class="span" style="left:${x(m18)}%;width:${(x(mean) - x(m18)).toFixed(1)}%"></i><i class="ring" style="left:${x(m18)}%"></i>` : ""}
+        <i class="dot ${cls}" style="left:${x(mean)}%"></i></span>`;
+    return { bar, verdict: { cls, text } };
   }
 
 
@@ -1251,16 +1288,16 @@ class HouseHumidityCard extends HousePanelBase {
     }
     const rows = this._rooms().map((r) => {
       const live = r.live;
-      const hl = d ? this._health(r) : { blocks: "", verdict: { cls: "", text: "" } };
+      const hl = d ? this._health(r) : { bar: "", verdict: { cls: "", text: "" } };
       const rh = live ? live.rh : Number(h.states[r.rh_entity]?.state);
       const t = live ? live.t : Number(h.states[r.t_entity]?.state);
       return `<button class="hrow" data-act="more-info" data-entity="${esc(r.rh_entity)}">
         <span class="n">${esc(r.name)}</span>
-        <span class="days">${hl.blocks}</span>
+        ${hl.bar || "<span></span>"}
         <span class="s ${hl.verdict.cls}">${esc(hl.verdict.text)}</span>
         <span class="v">${fmtNumber(h, rh, 0)} %<small>${Number.isFinite(t) ? `${fmtNumber(h, t, 1)} °C` : ""}</small></span></button>`;
     }).join("");
-    this.shadowRoot.innerHTML = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;--hp-bad:#e06e6e;--hp-win:#e0d36e;}</style>
+    this.shadowRoot.innerHTML = `<style>${STYLE}${HUMIDITY_STYLE}:host{--hp-good:#5fb88a;--hp-warn:#e8975a;--hp-bad:#e06e6e;--hp-win:#e0d36e;--hp-cool:#6ea8e0;}</style>
       <div class="card hum">
         <button class="hhead ${ad.cls}" ${ad.close
           ? `data-act="run" data-confirm="hum-close" data-service="timer.cancel" data-data='${esc(JSON.stringify({ entity_id: c.timer }))}'`
@@ -1270,12 +1307,12 @@ class HouseHumidityCard extends HousePanelBase {
         <div class="hwrap">
           <div class="hsec"><h4>Laatste keer verlucht</h4>${d ? air : `<div class="when">Laden…</div>`}</div>
         </div>
-        <div class="hwrap"><div class="hsec"><h4>Gezondheid per kamer <small>· laatste 7 dagen, daggemiddelde</small></h4>
+        <div class="hwrap"><div class="hsec"><h4>Gezondheid per kamer <small>· gemiddelde van de laatste 7 dagen</small></h4>
           <div>${rows}</div>
-          <div class="hfoot"><b style="background:color-mix(in srgb,var(--hp-good) 55%,transparent)"></b>gezond 40–60 % ·
-            <b style="background:color-mix(in srgb,var(--hp-warn) 60%,transparent)"></b>te vochtig &gt; 60 %, huisstofmijt ·
-            <b style="background:color-mix(in srgb,var(--hp-bad) 70%,transparent)"></b>schimmelrisico &gt; 70 % of koude muur ≥ 80 % ·
-            daggemiddelde, dus een douche of korte piek telt niet mee.</div></div></div>
+          <div class="hfoot"><b style="background:var(--hp-good);border-radius:50%"></b>gemiddelde ·
+            <b style="border:2px solid var(--hp-muted);border-radius:50%;box-sizing:border-box"></b>zelfde lucht bij 18 °C ·
+            groene zone 40–60 %, streep = ideaal 50 %. Daggemiddelden, dus een douche telt niet mee.
+            Vocht van binnen (meer g/m³ dan buiten) los je op met verluchten, vocht door kou met verwarmen.</div></div></div>
       </div>`;
   }
 }
