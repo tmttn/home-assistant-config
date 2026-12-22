@@ -30,8 +30,9 @@ either direction and zero shared state, and a module named for spot prices
 containing _billed_peak_kw would be actively misleading.
 
 This file holds the only back-edge to the concrete coordinator,
-reset_monthly_peak calls _save_persistent and async_request_reprice, so both
-stubs live here, with signatures matching the coordinator exactly."""
+reset_monthly_peak and bank_recorded_peaks call _save_persistent and
+async_request_reprice, so both stubs live here, with signatures matching the
+coordinator exactly."""
 
 from __future__ import annotations
 
@@ -52,6 +53,7 @@ from .const import (
 )
 from .fees import billed_peak_for, bills_capacity
 from .fluvius import capacity_floor_kw
+from .peak_statistics import recorded_monthly_peaks
 from .providers.base import SupplierSnapshot
 from .snapshot_resolve import analog_meter, analog_replaced_on
 
@@ -121,6 +123,54 @@ class _PeakMixin:
         self._peak_history.clear()
         await self._save_persistent()
         await self.async_request_reprice()
+
+    def _unbanked_window(self) -> tuple[date, date]:
+        """The first and last closed month the store keeps, none before the
+        month the analog meter was replaced in. The first is after the last
+        when there is none."""
+        running = self._running_month()
+        first = _months_before(running, _KEPT_MONTHS - 1)
+        replaced = analog_replaced_on(self.entry.data)
+        if replaced is not None:
+            first = max(first, replaced.replace(day=1))
+        return first, _months_before(running, 1)
+
+    async def recorded_peaks(self) -> dict[str, float] | None:
+        """The closed months the store keeps and banked no peak for, as the
+        peak sensor's statistics recorded them (#222); None when the recorder
+        could not answer. Only read off the meter's own monthly peak entity,
+        which the options flow checks before it asks."""
+        entity_id = self.entry.data.get(CONF_CAPACITY_PEAK_SENSOR)
+        first, last = self._unbanked_window()
+        if not entity_id or first > last:
+            return {}
+        found = await recorded_monthly_peaks(self.hass, entity_id, first, last)
+        if found is None:
+            return None
+        return {k: kw for k, kw in found.items() if k not in self._peak_history}
+
+    async def bank_recorded_peaks(self, peaks: dict[str, float]) -> int:
+        """Bank the months of ``peaks`` still unbanked and kept, and say how
+        many. A month the entry measured itself is never replaced, and one
+        that left the window or banked since the form was shown is skipped."""
+        if not self._measures_peak() or analog_meter(self.entry.data):
+            return 0
+        first, last = self._unbanked_window()
+        start, end = first.isoformat(), last.isoformat()
+        added = {
+            key: kw
+            for key, kw in peaks.items()
+            if start <= key <= end and key not in self._peak_history
+        }
+        if not added:
+            return 0
+        # In place and in date order, so the store reads as a calendar.
+        merged = sorted({**self._peak_history, **added}.items())
+        self._peak_history.clear()
+        self._peak_history.update(merged)
+        await self._save_persistent()
+        await self.async_request_reprice()
+        return len(added)
 
     async def _track_monthly_peak(self) -> None:
         if not bills_capacity(self.entry.data) or analog_meter(self.entry.data):
@@ -255,11 +305,18 @@ class _PeakMixin:
         did so on the analog meter, which Fluvius bills the minimum, and only
         the digital meter's own months go into its mean.
         """
+        return list(self._peak_window().values())
+
+    def _peak_window(self) -> dict[str, float]:
+        """The months ``_peak_terms`` averages, keyed by their first day, in
+        date order, as measured: the ``monthly_peaks_kw`` attribute, so the
+        mean can be checked month by month."""
         if not self._measures_peak():
-            return []
-        peaks = self._window_terms(self._running_month())
+            return {}
+        month = self._running_month()
+        peaks = self._window_peaks(month)
         if self._peak_kw > 0.0:
-            peaks.append(self._peak_kw)
+            peaks[month.isoformat()] = self._peak_kw
         return peaks
 
     def _running_month(self) -> date:
@@ -275,12 +332,20 @@ class _PeakMixin:
         included, none before the month the analog meter was replaced in.
         The running month is never banked, so for it these are the eleven
         before it."""
+        return list(self._window_peaks(month).values())
+
+    def _window_peaks(self, month: date) -> dict[str, float]:
+        """``_window_terms`` keyed by each month's first day, in date order."""
         first = _months_before(month, _BILLED_MONTHS - 1)
         replaced = analog_replaced_on(self.entry.data)
         if replaced is not None:
             first = max(first, replaced.replace(day=1))
         start, end = first.isoformat(), month.isoformat()
-        return [kw for key, kw in self._peak_history.items() if start <= key <= end]
+        return {
+            key: kw
+            for key, kw in sorted(self._peak_history.items())
+            if start <= key <= end
+        }
 
     def _billed_peaks_by_month(self) -> dict[str, float]:
         """The kW each of the eleven closed months before the running one was
