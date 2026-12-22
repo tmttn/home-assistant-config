@@ -4,12 +4,14 @@ UI automations (in `automations.yaml`, not in this repo) added on 2026-11-14.
 
 ## Weather: coat advice on school mornings
 
-08:00 on workdays (`binary_sensor.workday_sensor`), someone home and sleep mode off: the Kitchen Display says how
-warm Marthe should dress for the school run to Talentenhuis Beverst and whether rain comes before pick-up. It reads
-the hourly forecast (`weather.get_forecasts`) for 08:00–15:30 (Wednesdays 12:30) and uses the "feels like"
-temperature: below 3 °C winter coat with hat and gloves, below 10 °C warm coat, below 16 °C light jacket. Rain from
-0.2 mm/h names the hour; gusts from 50 km/h add a wind warning. School holidays are not in the workday sensor, so it
-also speaks on holiday weekdays.
+First movement in the kitchen between 08:00 and 08:30 on workdays (`binary_sensor.workday_sensor`), someone home and
+sleep mode off, once per day: the Kitchen Display says how warm Marthe should dress for the school run to Talentenhuis
+Beverst and whether rain comes before pick-up. It reads the hourly forecast (`weather.get_forecasts`) for 08:00–15:30
+(Wednesdays 12:30) and uses the "feels like" temperature: below 3 °C winter coat with hat and gloves, below 10 °C warm
+coat, below 16 °C light jacket. Rain from 0.2 mm/h names the hour; gusts from 50 km/h add a wind warning. It waits for
+movement because nobody is downstairs yet at 08:00 sharp (first movement on school days is around 08:10). School
+holidays are not in the workday sensor, so it can also speak on holiday weekdays when someone is in the kitchen before
+08:30.
 
 ## Climate: ventilation advice
 
