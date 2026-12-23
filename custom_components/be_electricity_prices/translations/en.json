@@ -32,7 +32,7 @@
       },
       "signed_rate": {
         "title": "Signing rate (optional)",
-        "description": "Leave this step empty unless your contract confirmation states figures that differ from your supplier's published tariff card. Many offers, promotions sold through comparison sites among them, have a card of their own, which the integration already reads. Fill in only a figure your contract states: it replaces the card's value, and a box left empty keeps it. When your supplier archives past tariff cards, the card for your signing month fills the empty boxes; otherwise the current card does. The spot factor multiplies the market price in EUR/kWh and the base is in EUR/kWh, so a formula printed in c€/kWh on a Belpex in EUR/MWh has to be converted: (0.1068 × Belpex + 1.5) × 1.06 c€/kWh is a factor of 1.13208 and a base of 0.0159. Per-kWh values include VAT on a residential contract and exclude it on a professional contract and on Ecopower's cards; the yearly fee includes VAT.",
+        "description": "Leave this step empty unless your contract confirmation states figures that differ from your supplier's published tariff card. Many offers, promotions sold through comparison sites among them, have a card of their own, which the integration already reads. Fill in only a figure your contract states: it replaces the card's value, and a box left empty keeps it. When your supplier archives past tariff cards, the card for your signing month fills the empty boxes; otherwise the current card does. The spot factor multiplies the market price in EUR/kWh and the base is in EUR/kWh, so a formula printed in c€/kWh on a Belpex in EUR/MWh has to be converted: (0.1068 × Belpex + 1.5) × 1.06 c€/kWh is a factor of 1.13208 and a base of 0.0159. Per-kWh values include VAT on a residential contract and exclude it on a professional contract and on Ecopower's cards; the yearly fee includes VAT. On a variable, time-of-use or Tarif Impact contract only the yearly fee can be entered; the prices keep following the card. Enter 0 for a fee you do not pay.",
         "data": {
           "manual_energy_single": "Signed energy rate (EUR/kWh)",
           "manual_energy_peak": "Signed peak rate (EUR/kWh)",
@@ -275,7 +275,7 @@
           "quarter_hourly": "Bill per quarter-hour"
         },
         "data_description": {
-          "quarter_hourly": "Only shown where your supplier lets you choose. Frank Energie: off for the hourly prices its card prints, on if you switched your account to quarter-hourly prices in the app. Bolt: off for variable settlement, where your month is billed on the RLP-weighted average of the quarter it falls in, on for dynamic settlement, where each quarter-hour is billed at its own Belpex price. The formula is the same either way, only the market price it reads changes."
+          "quarter_hourly": "Only shown where your supplier lets you choose. Frank Energie: off for the hourly prices its card prints, on if you switched your account to quarter-hourly prices in the app. Bolt: off for variable settlement, where each month is billed on its own RLP-weighted average for each meter register (with day-ahead prices fetched; without them, on the printed rates), on for dynamic settlement, where each quarter-hour is billed at its own Belpex price. The formula is the same either way, only the market price it reads changes."
         }
       }
     },
@@ -453,7 +453,7 @@
       },
       "signed_rate": {
         "title": "Signing rate (optional)",
-        "description": "Leave this step empty unless your contract confirmation states figures that differ from your supplier's published tariff card. Many offers, promotions sold through comparison sites among them, have a card of their own, which the integration already reads. Fill in only a figure your contract states: it replaces the card's value, and a box left empty keeps it. When your supplier archives past tariff cards, the card for your signing month fills the empty boxes; otherwise the current card does. The spot factor multiplies the market price in EUR/kWh and the base is in EUR/kWh, so a formula printed in c€/kWh on a Belpex in EUR/MWh has to be converted: (0.1068 × Belpex + 1.5) × 1.06 c€/kWh is a factor of 1.13208 and a base of 0.0159. Per-kWh values include VAT on a residential contract and exclude it on a professional contract and on Ecopower's cards; the yearly fee includes VAT.",
+        "description": "Leave this step empty unless your contract confirmation states figures that differ from your supplier's published tariff card. Many offers, promotions sold through comparison sites among them, have a card of their own, which the integration already reads. Fill in only a figure your contract states: it replaces the card's value, and a box left empty keeps it. When your supplier archives past tariff cards, the card for your signing month fills the empty boxes; otherwise the current card does. The spot factor multiplies the market price in EUR/kWh and the base is in EUR/kWh, so a formula printed in c€/kWh on a Belpex in EUR/MWh has to be converted: (0.1068 × Belpex + 1.5) × 1.06 c€/kWh is a factor of 1.13208 and a base of 0.0159. Per-kWh values include VAT on a residential contract and exclude it on a professional contract and on Ecopower's cards; the yearly fee includes VAT. On a variable, time-of-use or Tarif Impact contract only the yearly fee can be entered; the prices keep following the card. Enter 0 for a fee you do not pay.",
         "data": {
           "manual_energy_single": "Signed energy rate (EUR/kWh)",
           "manual_energy_peak": "Signed peak rate (EUR/kWh)",
@@ -716,7 +716,7 @@
           "quarter_hourly": "Bill per quarter-hour"
         },
         "data_description": {
-          "quarter_hourly": "Only shown where your supplier lets you choose. Frank Energie: off for the hourly prices its card prints, on if you switched your account to quarter-hourly prices in the app. Bolt: off for variable settlement, where your month is billed on the RLP-weighted average of the quarter it falls in, on for dynamic settlement, where each quarter-hour is billed at its own Belpex price. The formula is the same either way, only the market price it reads changes."
+          "quarter_hourly": "Only shown where your supplier lets you choose. Frank Energie: off for the hourly prices its card prints, on if you switched your account to quarter-hourly prices in the app. Bolt: off for variable settlement, where each month is billed on its own RLP-weighted average for each meter register (with day-ahead prices fetched; without them, on the printed rates), on for dynamic settlement, where each quarter-hour is billed at its own Belpex price. The formula is the same either way, only the market price it reads changes."
         }
       },
       "compare_direct_debit": {
@@ -736,7 +736,7 @@
           "quarter_hourly": "Bill per quarter-hour"
         },
         "data_description": {
-          "quarter_hourly": "Only shown where your supplier lets you choose. Frank Energie: off for the hourly prices its card prints, on if you switched your account to quarter-hourly prices in the app. Bolt: off for variable settlement, where your month is billed on the RLP-weighted average of the quarter it falls in, on for dynamic settlement, where each quarter-hour is billed at its own Belpex price. The formula is the same either way, only the market price it reads changes."
+          "quarter_hourly": "Only shown where your supplier lets you choose. Frank Energie: off for the hourly prices its card prints, on if you switched your account to quarter-hourly prices in the app. Bolt: off for variable settlement, where each month is billed on its own RLP-weighted average for each meter register (with day-ahead prices fetched; without them, on the printed rates), on for dynamic settlement, where each quarter-hour is billed at its own Belpex price. The formula is the same either way, only the market price it reads changes."
         }
       },
       "bill": {

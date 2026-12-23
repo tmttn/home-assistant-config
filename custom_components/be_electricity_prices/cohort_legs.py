@@ -51,12 +51,15 @@ from .const import (
     CONF_MANUAL_YEARLY_FEE,
     CONF_METER,
     DSO_MODE_BI_HORAIRE,
+    MANUAL_PER_KWH_KEYS,
     METER_EXCLUSIVE_NIGHT,
     METER_MONO,
 )
 from .entry_answers import _include_vat
 from .injection import _register_coefficients, _slot_coefficients
+from .month_registers import on_indices_of
 from .pricing import _bills_pair
+from .providers import takes_signing_rate
 from .providers._rates import (
     DynamicRates,
     EnergyRates,
@@ -68,7 +71,6 @@ from .providers._rates import (
     VariableRates,
 )
 from .providers._resolve import card_residential_vat
-from .providers._settle import _register_indices, settled_registers
 from .providers.base import SupplierSnapshot
 from .spot_stats import spots_available
 
@@ -110,15 +112,12 @@ def _manual_energy_leg(
     # override at all": no single box is a master switch, so a bi-hourly
     # customer who has no mono rate to type keeps their day / night rates,
     # and a fee-only override applies on its own.
-    fee_raw = entry.data.get(CONF_MANUAL_YEARLY_FEE)
-    fee = float(fee_raw) if fee_raw is not None else energy.yearly_fixed_fee
-    if fee_raw is not None and card_vat_rate and not _include_vat(entry):
-        # This entry bills ex-VAT; the box asked for a gross figure.
-        fee /= 1.0 + card_vat_rate
+    typed_fee = _typed_yearly_fee(entry, card_vat_rate)
+    fee = energy.yearly_fixed_fee if typed_fee is None else typed_fee
     if isinstance(energy, DynamicRates):
         factor = entry.data.get(CONF_MANUAL_ENERGY_FACTOR)
         base = entry.data.get(CONF_MANUAL_ENERGY_BASE)
-        if factor is None and base is None and fee_raw is None:
+        if factor is None and base is None and typed_fee is None:
             return None
         # A typed base is the formula's, as the contract states it, and the
         # green option the household took stays on top of it.
@@ -137,7 +136,7 @@ def _manual_energy_leg(
         # at a negotiated coefficient had nowhere to put it.
         factor = entry.data.get(CONF_MANUAL_ENERGY_FACTOR)
         base = entry.data.get(CONF_MANUAL_ENERGY_BASE)
-        if factor is None and base is None and fee_raw is None:
+        if factor is None and base is None and typed_fee is None:
             return None
         # Everything the step cannot collect is carried through, the same rule
         # the fixed branch below follows: a typed box replaces its own field
@@ -199,7 +198,7 @@ def _manual_energy_leg(
             and peak is None
             and offpeak is None
             and night is None
-            and fee_raw is None
+            and typed_fee is None
         ):
             return None
         return FixedRates(
@@ -215,12 +214,51 @@ def _manual_energy_leg(
             # which would swallow a typed fee on an exclusive-night entry. A
             # signed fee is the whole standing charge, whatever the circuit.
             yearly_fixed_fee_exclusive_night=(
-                None if fee_raw is not None else energy.yearly_fixed_fee_exclusive_night
+                None
+                if typed_fee is not None
+                else energy.yearly_fixed_fee_exclusive_night
             ),
             single_under_impact=energy.single_under_impact,
             day_night_under_impact=energy.day_night_under_impact,
         )
     return None
+
+
+def _typed_yearly_fee(entry: ConfigEntry, card_vat_rate: float) -> float | None:
+    """The yearly fee typed on the signing-rate step, on the VAT basis this
+    entry bills on, or ``None`` for a box left blank. 0 is a fee."""
+    fee = entry.data.get(CONF_MANUAL_YEARLY_FEE)
+    if fee is None:
+        return None
+    if card_vat_rate and not _include_vat(entry):
+        # This entry bills ex-VAT; the box asked for a gross figure.
+        return float(fee) / (1.0 + card_vat_rate)
+    return float(fee)
+
+
+def _signed_fee_alone(entry: ConfigEntry, card_vat_rate: float) -> float | None:
+    """The typed yearly fee of a contract asked for nothing else (#224), or
+    ``None``: a variable, time-of-use or Tarif Impact card, whose prices no
+    signing rate can replace but whose fee follows no index.
+
+    Never beside a typed per-kWh figure. The step clears those on such a
+    contract, so an entry holding one was moved here from a fixed or dynamic
+    contract before the flow dropped them, and the fee is that contract's.
+    """
+    if takes_signing_rate(entry.data) or any(
+        entry.data.get(key) is not None for key in MANUAL_PER_KWH_KEYS
+    ):
+        return None
+    return _typed_yearly_fee(entry, card_vat_rate)
+
+
+def _with_yearly_fee(energy: EnergyRates, fee: float) -> EnergyRates:
+    """``energy`` billing ``fee`` as its whole standing charge, whatever the
+    circuit: a card's own exclusive-night one would be billed instead of it."""
+    fees: dict[str, Any] = {"yearly_fixed_fee": fee}
+    if hasattr(energy, "yearly_fixed_fee_exclusive_night"):
+        fees["yearly_fixed_fee_exclusive_night"] = None
+    return replace(energy, **fees)
 
 
 def _typed_every_billed_rate(entry: ConfigEntry, leg: EnergyRates) -> bool:
@@ -337,7 +375,7 @@ def _cohort_energy_from_archived(
         return energy
     if (
         isinstance(energy, VariableRates)
-        and energy.quarter_indexed
+        and (energy.quarter_indexed or energy.register_months)
         and energy.formula_factor is not None
     ):
         return _quarter_leg(energy, energy.formula_factor)
@@ -513,7 +551,8 @@ def _with_billed_impact_rule(leg: EnergyRates, card: EnergyRates) -> EnergyRates
 
 
 def _quarter_leg(energy: VariableRates, factor: float) -> SpotMonthlyRates:
-    """The monthly leg of a card indexed on a quarter's per-register indices.
+    """The monthly leg of a card indexed per register, on a quarter's indices
+    or, rebuilt on them (``register_months``), on its month's own.
 
     Bolt prints one formula and bills it on a separate index per meter
     register and per CWaPE band, "Belpex Q3 2026" 139,36 mono, 147,78 day,
@@ -522,11 +561,12 @@ def _quarter_leg(energy: VariableRates, factor: float) -> SpotMonthlyRates:
     spread the card prints between its index and the mono one: a printed
     rate less the printed mono rate is the factor times that spread, so it
     rides on the register's base. Those spreads are the last closed
-    quarter's, which is what the card prints; they moved by 0,6 to 2,4
-    EUR/MWh between the second and third quarter of 2026 (0,06 to 0,32
-    c/kWh, the most on the Eco band), against 39 EUR/MWh for the index. A
-    cohort billed on a settled month of a later quarter is handed its signing
-    card rebuilt on that quarter's indices (:func:`_on_settled_quarter`).
+    quarter's, which is what the card prints, or the month's own on a card
+    rebuilt on them, which is billed as month indexed: from month to month
+    they move a great deal more than from quarter to quarter, July 2026's
+    night register standing above its day one. A cohort is handed its
+    signing card rebuilt on the indices of the month or quarter billed
+    (:func:`_on_settled_quarter`).
 
     Luminus's ComfyFlex prints a formula per meter register instead, all on
     the one quarterly Belpex, and a register with a pair of its own bills it.
@@ -577,7 +617,7 @@ def _quarter_leg(energy: VariableRates, factor: float) -> SpotMonthlyRates:
         base_eco=b_eco,
         rlp_indexed=energy.rlp_indexed,
         rlp_blend=energy.rlp_blend,
-        quarter_indexed=True,
+        quarter_indexed=energy.quarter_indexed,
         yearly_fixed_fee=energy.yearly_fixed_fee,
         yearly_fixed_fee_exclusive_night=energy.yearly_fixed_fee_exclusive_night,
         single_under_impact=energy.single_under_impact,
@@ -588,9 +628,10 @@ def _quarter_leg(energy: VariableRates, factor: float) -> SpotMonthlyRates:
 def _on_settled_quarter(
     archived: SupplierSnapshot, delivery: SupplierSnapshot
 ) -> SupplierSnapshot:
-    """``archived`` with its register rates rebuilt on the indices the
-    quarter of ``delivery`` settled at, where both are Bolt variable cards
-    and that quarter has settled.
+    """``archived`` with its register rates rebuilt on the indices ``delivery``
+    is billed on, where both are Bolt variable cards: the month's own where
+    ``delivery`` was rebuilt on them (``register_months``), settled or still
+    running, else the ones its quarter settled at, once it has.
 
     ``_quarter_leg`` reads each register's spread off the card it is given,
     and the signing card prints the spreads of the quarter before it. A
@@ -600,16 +641,15 @@ def _on_settled_quarter(
     second and third quarter of 2026. ``archived`` as it is otherwise.
     """
     held, energy = delivery.energy, archived.energy
-    if not (
-        isinstance(held, VariableRates)
-        and held.quarter_indexed
-        and held.index_realised is not None
-        and isinstance(energy, VariableRates)
-        and energy.quarter_indexed
+    if isinstance(held, VariableRates) and (
+        held.register_months
+        or getattr(energy, "register_months", False)
+        or (held.quarter_indexed and held.index_realised is not None)
     ):
-        return archived
-    settled = settled_registers(energy, _register_indices(held))
-    return archived if settled is None else replace(archived, energy=settled)
+        # The month billed decides: its own indices where either side was
+        # rebuilt on a month, else those its quarter settled at.
+        return on_indices_of(archived, delivery)
+    return archived
 
 
 def _cohort_injection_from_archived(

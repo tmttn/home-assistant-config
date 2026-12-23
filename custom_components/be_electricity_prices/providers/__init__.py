@@ -147,6 +147,13 @@ def reads_cards_by_day(supplier_id: str | None) -> bool:
     return extractor is not None and extractor.fetch_on_day is not None
 
 
+def bills_register_months(supplier_id: str | None) -> bool:
+    """Whether the supplier bills a quarter-indexed card each month on that
+    month's own index per meter register (``SupplierExtractor.month_registers``)."""
+    extractor = EXTRACTORS.get(supplier_id or "")
+    return extractor is not None and extractor.month_registers
+
+
 def withdrawn_on(supplier_id: str | None, contract_id: str | None) -> date | None:
     """The first day this product was no longer sold (``Contract.withdrawn``),
     or ``None`` while it is, read from the registry for the reason
@@ -305,8 +312,10 @@ def takes_signing_rate(data: Mapping[str, Any]) -> bool:
 
     A fixed card's price and a dynamic or spot-monthly card's coefficient pair
     are what the signing-rate step asks for, so those are the only kinds it
-    is offered on and the only ones it may bill. One rule for both, because
-    they drifted: the step was gated on the registry kind while the rate was
+    asks one on and the only ones it may bill; any other is asked for its
+    yearly fee alone, which follows no index
+    (``cohort_legs._signed_fee_alone``). One rule for both, because they
+    drifted: the step was gated on the registry kind while the rate was
     laid onto whatever shape the card took, and a month-indexed variable card
     re-priced to a spot-monthly leg picked up a rate typed on the entry's
     previous contract.

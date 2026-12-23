@@ -303,7 +303,7 @@ class _PlaceholdersMixin(OptionsFlow):
                 fetched_snapshot = fetched.row.snapshot
             other_raw = fetched_snapshot
             other_snap = await self._engine._resolve_quoted(
-                target_entry, fetched_snapshot
+                target_entry, fetched_snapshot, hh.spot_dict
             )
             other_card = other_snap
             if own_contract:
@@ -780,7 +780,11 @@ class _PlaceholdersMixin(OptionsFlow):
             # credit is left out whole. The own row reads none of it whatever
             # is typed: it is priced on the entry's own day-ahead, as the
             # current_year_cost sensor is (``_own_year``, ``own_day_ahead``).
-            stale = _keyless_stale_spots(current, hist_spots, ytd_from, today_local)
+            # Asked from the first day of the window's quarter, as it is
+            # fetched below: an index reads the whole period the window opens in.
+            stale = _keyless_stale_spots(
+                current, hist_spots, quarter_start(ytd_from), today_local
+            )
             # A key typed on the page, or the keyless setting ticked there.
             typed = bool(
                 self._compare.get(CONF_API_KEY) or self._compare.get(CONF_KEYLESS_SPOTS)
@@ -796,11 +800,7 @@ class _PlaceholdersMixin(OptionsFlow):
                 # spot-indexed target's cost. Fetched into a copy of the
                 # coordinator, so a read-only comparison neither mutates live
                 # coordinator state nor has the next tick persist it.
-                borrowed = self._compare.get(CONF_API_KEY) or current.get(CONF_API_KEY)
-                keyless = bool(
-                    self._compare.get(CONF_KEYLESS_SPOTS)
-                    or current.get(CONF_KEYLESS_SPOTS)
-                )
+                borrowed, keyless = self._engine._page_day_ahead()
                 if borrowed or keyless:
                     # Isolated: this wants the target's own year, not whatever
                     # the entry happens to hold. From the first day of the
