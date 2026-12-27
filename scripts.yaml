@@ -391,7 +391,9 @@ garage_door_close_checked:
     is open, then checks the contact for 60 s and pushes the result. Never sends a
     second pulse: the Sommer opener runs in step mode (open-stop-close-stop) and its
     first move after a power cut is always OPEN, so a retry could reverse the door.
-    Mode single, so a push answer and the departure close can never pulse twice.'
+    Mode single, so a push answer and the departure close can never pulse twice. No
+    retry button either: the contact sometimes misses a closing, and a second pulse
+    would then open the closed door.'
   icon: mdi:garage-alert-variant
   mode: single
   max_exceeded: silent
@@ -430,16 +432,11 @@ garage_door_close_checked:
     else:
     - action: notify.all_iphones
       data:
-        title: Garagepoort sloot niet
-        message: De poort kreeg één sluitpuls maar staat na een minuut nog open. Kijk
-          even na wat er misloopt.
+        title: Garagepoort niet als dicht gemeld
+        message: 'De poort kreeg één sluitpuls, maar de sensor meldt na een minuut
+          nog altijd open. Ga eerst kijken: ze kan dicht zijn, en dan opent een nieuwe
+          puls ze.'
         data:
           tag: garage_door_result
           push:
             interruption-level: time-sensitive
-          actions:
-          - action: GARAGE_DOOR_CLOSE
-            title: Opnieuw proberen
-            activationMode: background
-            authenticationRequired: true
-            destructive: true
