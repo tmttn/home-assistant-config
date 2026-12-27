@@ -28,7 +28,6 @@
 from __future__ import annotations
 
 import asyncio
-import codecs
 import ipaddress
 import json
 import logging
@@ -52,6 +51,7 @@ from yarl import URL
 from ._links import on_hosts
 from ._parse import to_float
 from ._pdf_payload import (
+    _charset,
     _is_pdf_payload,
     _is_web_page,
     _storage_error_code,
@@ -111,6 +111,14 @@ def is_transient_fetch_error(message: str) -> bool:
             status = int(head)
             return status >= 500 or status in (403, 408, 429)
     return False
+
+
+def did_not_answer(err: Exception) -> bool:
+    """Whether a request failed for want of an answer, so that the host's
+    other files would only be waited for as long."""
+    return isinstance(err, (TimeoutError, aiohttp.ClientError)) and not isinstance(
+        err, aiohttp.ClientResponseError
+    )
 
 
 # How _fetch_validated_pdf_bytes's message opens when the payload opens with
@@ -222,26 +230,6 @@ async def read_capped(
     return bytes(payload)
 
 
-# The charsets a body is read in when it declares one; any other, or none,
-# reads as UTF-8. Python decodes in every codec it ships, some slowly enough
-# to stall the event loop on a page a server labels with them: punycode is
-# quadratic, 100 kB of it took 1,8 s on a Raspberry Pi and 200 kB 4,4 s. On
-# 2026-11-06 every source declared utf-8, Justel iso-8859-1, or nothing.
-_CHARSETS = frozenset(
-    codecs.lookup(name).name for name in ("utf-8", "latin-1", "cp1252", "ascii")
-)
-
-
-def _charset(declared: str | None) -> str:
-    """The codec a body declaring ``declared`` is read in."""
-    try:
-        name = codecs.lookup(declared or "utf-8").name
-    except LookupError:
-        # A charset Python does not know, "utf8mb4" for one.
-        return "utf-8"
-    return name if name in _CHARSETS else "utf-8"
-
-
 async def read_text_capped(
     resp: aiohttp.ClientResponse, url: str, *, limit: int = MAX_TEXT_BYTES
 ) -> str:
@@ -254,7 +242,9 @@ async def read_text_capped(
     UnicodeDecodeError.
     """
     payload = await read_capped(resp, url, limit)
-    return payload.decode(_charset(resp.charset), errors="replace")
+    return payload.decode(
+        _charset(resp.headers.get("Content-Type", "")), errors="replace"
+    )
 
 
 def _internal_address(host: str) -> bool:
@@ -430,7 +420,7 @@ async def _fetch_validated_pdf_bytes(
     bubble a bare TimeoutError out of discover/fetch and crash the
     live-check. The ``network error fetching`` prefix is load-bearing -
     :func:`is_transient_fetch_error` keys on it to decide whether to retry -
-    so only this function and :func:`fetch_text` may write it.
+    so it is for a request that failed and nothing else.
     """
     try:
         async with checked_request(
@@ -657,13 +647,14 @@ async def head_or_raise(
     Returns the answer's ``Last-Modified``, or None when it sends none, for
     a lookup that has to tell one upload of a file from a later one.
 
-    ``HTTP <status>`` at 400 and above, ``network error fetching`` on a
-    client error or a timeout (the bare ``TimeoutError`` aiohttp's total
-    ``ClientTimeout`` raises included), so ``is_transient_fetch_error`` can
-    tell a card that is not there from a supplier that is down. For a lookup
-    that probes before it downloads: Eneco tries five volumes a month, and
-    a probe folding both cases into "not there" had a CDN blip cached as a
-    month with no archive.
+    ``HTTP <status>`` at 400 and above, the words of a download for a web
+    page in the card's place, which Mega's CDN answers with 200, and
+    ``network error fetching`` on a client error or a timeout (the bare
+    ``TimeoutError`` aiohttp's total ``ClientTimeout`` raises included), so
+    ``is_transient_fetch_error`` can tell a card that is not there from a
+    supplier that is down. For a lookup that probes before it downloads:
+    Eneco tries five volumes a month, and a probe folding both cases into
+    "not there" had a CDN blip cached as a month with no archive.
 
     Checked hop by hop like the fetches, by :func:`checked_request`.
     """
@@ -677,6 +668,8 @@ async def head_or_raise(
         ) as resp:
             if resp.status >= 400:
                 raise ExtractorError(f"HTTP {resp.status} fetching {shown_text(url)}")
+            if "text/html" in resp.headers.get("Content-Type", "").lower():
+                raise ExtractorError(f"{_A_WEB_PAGE}, at {shown_text(url)}")
             return resp.headers.get("Last-Modified")
     except (aiohttp.ClientError, TimeoutError) as err:
         raise ExtractorError(

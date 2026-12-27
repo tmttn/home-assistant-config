@@ -32,13 +32,13 @@
       },
       "contract": {
         "title": "Contrat",
-        "description": "Choisissez votre produit. La date de début est facultative : pour un contrat fixe ou indexé, la carte tarifaire du mois où la fourniture a commencé donne le prix que vous payez. Si vous avez signé sur la carte d'un mois antérieur, ou sur une carte rééditée en cours de mois (la carte fixe d'Elegant, les cartes fixes de Bolt et d'OCTA+ de mars 2026, les cartes variables de Bolt de juin 2026, celles d'EnergyVision du 2 mars et du 10 novembre 2026), indiquez le jour de votre signature sous Avancé. Un produit marqué † n'est plus vendu : choisissez-le seulement si votre contrat court encore sur ce produit. Il est alors calculé sur sa dernière carte tarifaire, ou, avec une date de début, sur la carte du mois de votre signature.",
+        "description": "Choisissez votre produit. La date de début est facultative : pour un contrat fixe ou indexé, la carte tarifaire en vigueur le jour où la fourniture a commencé donne le prix que vous payez. Si vous avez signé sur une autre carte, celle d'un mois antérieur ou une carte rééditée en cours de mois (la carte fixe d'Elegant, les cartes fixes de Bolt et d'OCTA+ de mars 2026, celles de Mega de mars et avril 2026, les cartes variables de Bolt de juin 2026, celles d'EnergyVision du 2 mars et du 10 novembre 2026), indiquez le jour de votre signature sous Avancé. Un produit marqué † n'est plus vendu : choisissez-le seulement si votre contrat court encore sur ce produit. Il est alors calculé sur sa dernière carte tarifaire, ou, avec une date de début, sur la carte de votre contrat. Si vous avez changé de contrat après le 1er janvier de cette année, ou s'il a été renouvelé après ce jour, configurez celui que vous aviez avant, puis enregistrez le changement via « Configurer » : les mois qui le précèdent sont calculés sur la carte que vous aviez.",
         "data": {
           "contract": "Contrat",
           "contract_start_date": "Date de début du contrat"
         },
         "data_description": {
-          "contract_start_date": "Le premier jour de fourniture, comme sur votre facture."
+          "contract_start_date": "Le premier jour de fourniture, comme sur votre facture. Pour un contrat renouvelé le 1er janvier de cette année ou avant, le premier jour de son dernier renouvellement."
         },
         "sections": {
           "advanced": {
@@ -52,7 +52,7 @@
               "remove_dates": "Supprimer les dates"
             },
             "data_description": {
-              "tariff_card_date": "Le jour de votre signature, quand votre carte n'est pas celle du mois où la fourniture a commencé. Elegant réédite sa carte fixe en cours de mois, les cartes fixes de Bolt et d'OCTA+ ont changé à la mi-mars 2026, les cartes variables de Bolt le 22 juin 2026 et celles d'EnergyVision le 2 mars et le 10 novembre 2026 : le jour choisit alors laquelle. Un renouvellement chez TotalEnergies suit la carte de trois mois plus tôt : indiquez un jour de ce mois.",
+              "tariff_card_date": "Le jour de votre signature, quand votre carte n'est pas celle en vigueur le jour où la fourniture a commencé. Elegant réédite sa carte fixe en cours de mois, les cartes fixes de Bolt et d'OCTA+ ont changé à la mi-mars 2026, celles de Mega le 6 mars et le 22 avril 2026, les cartes variables de Bolt le 22 juin 2026 et celles d'EnergyVision le 2 mars et le 10 novembre 2026 : le jour choisit alors laquelle. Un renouvellement chez TotalEnergies suit la carte de trois mois plus tôt : indiquez un jour de ce mois.",
               "contract_end_date": "Sert seulement à un rappel de renouvellement.",
               "ytd_from_contract_start": "Désactivé : le coût courant et la consommation de l'année commencent au 1er janvier. Activé : ils commencent à la date de début du contrat quand elle est plus tardive.",
               "signed_rate": "Pour un contrat dont le prix diffère de la carte du fournisseur, ou dont la carte est introuvable. L'étape suivante les demande.",
@@ -84,7 +84,7 @@
           "caliber": "Indiqué sur votre compteur de gaz ; la plupart des logements ont un G4 ou un G6. Il détermine une redevance bruxelloise.",
           "gas_meter": "Le capteur qui compte votre consommation de gaz, en m³ ou en kWh. Laissez-le vide pour utiliser celui du tableau de bord Énergie.",
           "conversion_factor": "Le nombre de kWh que vaut un m³ de gaz, indiqué sur votre facture (environ 11 à 12, par exemple 11,6). Laissez-le vide si vous ne l'avez pas : vous choisirez alors votre station de réception de gaz.",
-          "card_archive": "Récupérer les cartes tarifaires dans l'archive de ce projet sur GitHub quand celles du fournisseur sont illisibles ou ne sont plus publiées. Seuls le fournisseur, le contrat, la région et le mois sont envoyés. Lit aussi, une fois par jour, le taux de TVA sur lequel les cartes archivées s'accordent, pour les prix qu'une carte donne sans taux et les chiffres repris d'un contrat, les prélèvements fédéraux que l'archive a conservés pour les mois que la loi et le tarif du SPF Finances ne mentionnent plus, et, pour une entrée personnalisée qui reprend son réseau de la fiche tarifaire de son gestionnaire ou un contrat retiré facturé après l'année de sa dernière carte, le réseau que l'archive a conservé pour un mois que la fiche ne donne plus. Désactivée, l'intégration ne contacte pas GitHub et garde les tables lues en dernier quand l'option était active ; un taux de TVA qu'une carte n'indique pas est sinon de 6 %.",
+          "card_archive": "Récupérer les cartes tarifaires dans l'archive de ce projet sur GitHub quand celles du fournisseur sont illisibles, valent pour un mois écoulé ou ne sont plus publiées. Seuls le fournisseur, le contrat, la région et le mois sont envoyés. Lit aussi, une fois par jour, le taux de TVA sur lequel les cartes archivées s'accordent, pour les prix qu'une carte donne sans taux et les chiffres repris d'un contrat, les prélèvements fédéraux que l'archive a conservés pour les mois que la loi et le tarif du SPF Finances ne mentionnent plus, et, pour une entrée personnalisée qui reprend son réseau de la fiche tarifaire de son gestionnaire ou un contrat retiré facturé après l'année de sa dernière carte, le réseau que l'archive a conservé pour un mois que la fiche ne donne plus. Désactivée, l'intégration ne contacte pas GitHub et garde les tables lues en dernier quand l'option était active ; un taux de TVA qu'une carte n'indique pas est sinon de 6 %.",
           "daily_compare": "Une fois par jour, comparer tous les contrats de votre région et afficher la meilleure économie dans un capteur."
         }
       },
@@ -117,7 +117,11 @@
         "description": "Indiquez les chiffres de votre contrat tels que votre carte ou votre facture les imprime, TVA comprise. C'est à vous de les tenir à jour : il n'y a pas de carte à actualiser.",
         "data": {
           "custom_price": "Prix de l'énergie (c€/kWh, TVA comprise)",
-          "custom_fee": "Redevance fixe du fournisseur (€ par an, TVA comprise)"
+          "custom_fee": "Redevance fixe du fournisseur (€ par an, TVA comprise)",
+          "custom_supplier": "Fournisseur de ce contrat (facultatif)"
+        },
+        "data_description": {
+          "custom_supplier": "Indique si vous restez chez le même fournisseur lorsque vous enregistrez un changement de contrat depuis ou vers celui-ci : certaines cartes tarifaires facturent un montant à qui quitte tôt un fournisseur. Cela ne change pas les prix de ce contrat. Laissez vide si votre fournisseur n'est pas dans la liste."
         }
       },
       "custom_network": {
@@ -182,13 +186,13 @@
       },
       "contract": {
         "title": "Contrat",
-        "description": "Choisissez votre produit. La date de début est facultative : pour un contrat fixe ou indexé, la carte tarifaire du mois où la fourniture a commencé donne le prix que vous payez. Si vous avez signé sur la carte d'un mois antérieur, ou sur une carte rééditée en cours de mois (la carte fixe d'Elegant, les cartes fixes de Bolt et d'OCTA+ de mars 2026, les cartes variables de Bolt de juin 2026, celles d'EnergyVision du 2 mars et du 10 novembre 2026), indiquez le jour de votre signature sous Avancé. Un produit marqué † n'est plus vendu : choisissez-le seulement si votre contrat court encore sur ce produit. Il est alors calculé sur sa dernière carte tarifaire, ou, avec une date de début, sur la carte du mois de votre signature. Choisir un autre produit écarte les dates et montants enregistrés pour le produit actuel, sauf si vous les modifiez.",
+        "description": "Choisissez votre produit. La date de début est facultative : pour un contrat fixe ou indexé, la carte tarifaire en vigueur le jour où la fourniture a commencé donne le prix que vous payez. Si vous avez signé sur une autre carte, celle d'un mois antérieur ou une carte rééditée en cours de mois (la carte fixe d'Elegant, les cartes fixes de Bolt et d'OCTA+ de mars 2026, celles de Mega de mars et avril 2026, les cartes variables de Bolt de juin 2026, celles d'EnergyVision du 2 mars et du 10 novembre 2026), indiquez le jour de votre signature sous Avancé. Un produit marqué † n'est plus vendu : choisissez-le seulement si votre contrat court encore sur ce produit. Il est alors calculé sur sa dernière carte tarifaire, ou, avec une date de début, sur la carte de votre contrat. Choisir un autre produit écarte les dates et montants enregistrés pour le produit actuel, sauf si vous les modifiez. Si votre contrat a été renouvelé après le 1er janvier de cette année, même pour le même produit, le renouvellement s'enregistre dans le menu, sous « Enregistrer un changement de contrat cette année » : une date modifiée sous « Modifier les paramètres » change aussi le prix des mois qui le précèdent.",
         "data": {
           "contract": "Contrat",
           "contract_start_date": "Date de début du contrat"
         },
         "data_description": {
-          "contract_start_date": "Le premier jour de fourniture, comme sur votre facture."
+          "contract_start_date": "Le premier jour de fourniture, comme sur votre facture. Pour un contrat renouvelé le 1er janvier de cette année ou avant, le premier jour de son dernier renouvellement."
         },
         "sections": {
           "advanced": {
@@ -202,7 +206,7 @@
               "remove_dates": "Supprimer les dates"
             },
             "data_description": {
-              "tariff_card_date": "Le jour de votre signature, quand votre carte n'est pas celle du mois où la fourniture a commencé. Elegant réédite sa carte fixe en cours de mois, les cartes fixes de Bolt et d'OCTA+ ont changé à la mi-mars 2026, les cartes variables de Bolt le 22 juin 2026 et celles d'EnergyVision le 2 mars et le 10 novembre 2026 : le jour choisit alors laquelle. Un renouvellement chez TotalEnergies suit la carte de trois mois plus tôt : indiquez un jour de ce mois.",
+              "tariff_card_date": "Le jour de votre signature, quand votre carte n'est pas celle en vigueur le jour où la fourniture a commencé. Elegant réédite sa carte fixe en cours de mois, les cartes fixes de Bolt et d'OCTA+ ont changé à la mi-mars 2026, celles de Mega le 6 mars et le 22 avril 2026, les cartes variables de Bolt le 22 juin 2026 et celles d'EnergyVision le 2 mars et le 10 novembre 2026 : le jour choisit alors laquelle. Un renouvellement chez TotalEnergies suit la carte de trois mois plus tôt : indiquez un jour de ce mois.",
               "contract_end_date": "Sert seulement à un rappel de renouvellement.",
               "ytd_from_contract_start": "Désactivé : le coût courant et la consommation de l'année commencent au 1er janvier. Activé : ils commencent à la date de début du contrat quand elle est plus tardive.",
               "signed_rate": "Pour un contrat dont le prix diffère de la carte du fournisseur, ou dont la carte est introuvable. L'étape suivante les demande.",
@@ -234,7 +238,7 @@
           "caliber": "Indiqué sur votre compteur de gaz ; la plupart des logements ont un G4 ou un G6. Il détermine une redevance bruxelloise.",
           "gas_meter": "Le capteur qui compte votre consommation de gaz, en m³ ou en kWh. Laissez-le vide pour utiliser celui du tableau de bord Énergie.",
           "conversion_factor": "Le nombre de kWh que vaut un m³ de gaz, indiqué sur votre facture (environ 11 à 12, par exemple 11,6). Laissez-le vide si vous ne l'avez pas : vous choisirez alors votre station de réception de gaz.",
-          "card_archive": "Récupérer les cartes tarifaires dans l'archive de ce projet sur GitHub quand celles du fournisseur sont illisibles ou ne sont plus publiées. Seuls le fournisseur, le contrat, la région et le mois sont envoyés. Lit aussi, une fois par jour, le taux de TVA sur lequel les cartes archivées s'accordent, pour les prix qu'une carte donne sans taux et les chiffres repris d'un contrat, les prélèvements fédéraux que l'archive a conservés pour les mois que la loi et le tarif du SPF Finances ne mentionnent plus, et, pour une entrée personnalisée qui reprend son réseau de la fiche tarifaire de son gestionnaire ou un contrat retiré facturé après l'année de sa dernière carte, le réseau que l'archive a conservé pour un mois que la fiche ne donne plus. Désactivée, l'intégration ne contacte pas GitHub et garde les tables lues en dernier quand l'option était active ; un taux de TVA qu'une carte n'indique pas est sinon de 6 %.",
+          "card_archive": "Récupérer les cartes tarifaires dans l'archive de ce projet sur GitHub quand celles du fournisseur sont illisibles, valent pour un mois écoulé ou ne sont plus publiées. Seuls le fournisseur, le contrat, la région et le mois sont envoyés. Lit aussi, une fois par jour, le taux de TVA sur lequel les cartes archivées s'accordent, pour les prix qu'une carte donne sans taux et les chiffres repris d'un contrat, les prélèvements fédéraux que l'archive a conservés pour les mois que la loi et le tarif du SPF Finances ne mentionnent plus, et, pour une entrée personnalisée qui reprend son réseau de la fiche tarifaire de son gestionnaire ou un contrat retiré facturé après l'année de sa dernière carte, le réseau que l'archive a conservé pour un mois que la fiche ne donne plus. Désactivée, l'intégration ne contacte pas GitHub et garde les tables lues en dernier quand l'option était active ; un taux de TVA qu'une carte n'indique pas est sinon de 6 %.",
           "daily_compare": "Une fois par jour, comparer tous les contrats de votre région et afficher la meilleure économie dans un capteur."
         }
       },
@@ -282,20 +286,24 @@
       },
       "compare_all_result": {
         "title": "Tous les contrats, classés",
-        "description": "Une année de {annual_kwh} kWh sur chaque carte vendue dans votre région, telle que publiée aujourd'hui, du moins cher au plus cher, votre contrat en gras et, dès que votre entrée détient sa carte, calculé sur la carte et les chiffres sur lesquels l'entrée le facture. Un contrat indexé est calculé à sa valeur d'index de ce mois ou, tant que son fournisseur ne l'a pas publiée, à celle du mois précédent, sur laquelle la plupart des cartes sont établies, ou pour un index publié par trimestre à celle de ce trimestre ou du trimestre précédent ; sinon au prix imprimé sur sa carte. Votre propre contrat, signé sur un autre index que celui de sa carte, est calculé à la dernière valeur de cet index, comme vos coûts. Un ~ signale un prix que le mois peut encore faire bouger. OCR signale une carte publiée sous forme d'images, calculée sur la lecture qu'en fait l'archive des cartes. Un † signale un produit qui n'est plus vendu. Non atteints dans le temps imparti : {skipped}.\n\n{table}"
+        "description": "Une année de {annual_kwh} kWh sur chaque carte vendue dans votre région, telle que publiée aujourd'hui, du moins cher au plus cher, votre contrat en gras et, dès que votre entrée détient sa carte, calculé sur la carte et les chiffres sur lesquels l'entrée le facture. Un contrat indexé est calculé à sa valeur d'index de ce mois ou, tant que son fournisseur ne l'a pas publiée, à celle du mois précédent, sur laquelle la plupart des cartes sont établies, ou pour un index publié par trimestre à celle de ce trimestre ou du trimestre précédent ; sinon au prix imprimé sur sa carte. Votre propre contrat, signé sur un autre index que celui de sa carte, est calculé à la dernière valeur de cet index, comme vos coûts. Un ~ signale un prix que le mois peut encore faire bouger. OCR signale une carte publiée sous forme d'images, calculée sur la lecture qu'en fait l'archive des cartes. Un † signale un produit qui n'est plus vendu. Les contrats qui ne sont pas ouverts à tous les ménages n'y figurent pas. Non atteints dans le temps imparti : {skipped}.\n\n{table}"
       },
       "compare_all_stored": {
         "title": "Tous les contrats, classés",
-        "description": "Le classement quotidien du {day} : une année de {annual_kwh} kWh sur chaque carte vendue dans votre région, du moins cher au plus cher, votre contrat en gras, calculé comme dans la comparaison complète. Un ~ signale un prix que le mois peut encore faire bouger, OCR une carte publiée sous forme d'images et calculée sur la lecture qu'en fait l'archive des cartes, et un † un produit qui n'est plus vendu. Un contrat qui n'a pas pu être calculé n'y figure pas. Cochez la case pour calculer à nouveau chaque contrat maintenant, ce qui prend environ deux minutes.\n\n{table}",
+        "description": "Le classement quotidien du {day} : une année de {annual_kwh} kWh sur chaque carte vendue dans votre région, du moins cher au plus cher, votre contrat en gras, calculé comme dans la comparaison complète. Un ~ signale un prix que le mois peut encore faire bouger, OCR une carte publiée sous forme d'images et calculée sur la lecture qu'en fait l'archive des cartes, et un † un produit qui n'est plus vendu. Un contrat qui n'a pas pu être calculé n'y figure pas. Les contrats qui ne sont pas ouverts à tous les ménages n'y figurent pas. Cochez la case pour calculer à nouveau chaque contrat maintenant, ce qui prend environ deux minutes.\n\n{table}",
         "data": {
           "price_again": "Calculer à nouveau chaque contrat maintenant"
         }
       },
       "switch": {
         "title": "Enregistrer un changement de contrat",
-        "description": "Indiquez le premier jour de fourniture du nouveau contrat. Les paramètres actuels sont conservés comme contrat précédent jusqu'à la veille, calculé sur les cartes de son fournisseur, et les étapes suivantes configurent le nouveau contrat.",
+        "description": "Indiquez le premier jour de fourniture du nouveau contrat. Un renouvellement est un nouveau contrat, même pour le même produit. Les paramètres actuels sont conservés comme contrat précédent jusqu'à la veille, calculé sur les cartes de son fournisseur, et les étapes suivantes configurent le nouveau contrat.",
         "data": {
-          "switch_date": "Premier jour du nouveau contrat"
+          "switch_date": "Premier jour du nouveau contrat",
+          "renewed": "Le contrat que je quitte était un renouvellement"
+        },
+        "data_description": {
+          "renewed": "La plupart des cartes facturent à un nouveau client qui part trop tôt six mois ou une année entière de la redevance fixe. Le solde encore dû est ajouté au dernier jour du contrat, si celui-ci a une date de début. Cochez si ce contrat avait été renouvelé : rien n'est alors ajouté, sauf pour les contrats fixes de Mega et d'OCTA+, qui facturent chaque année de contrat entamée. Cochez aussi si vous veniez d'un autre produit du même fournisseur, mais pas chez Dots, Elegant, Mega, OCTA+ ou, pour un contrat signé depuis novembre 2026, Belvus : ils comptent à partir de chaque contrat. Ne cochez pas pour un Elegant Zeker & Vast qui en remplaçait un autre dont les douze mois n'étaient pas écoulés."
         }
       },
       "remove_switch": {
@@ -317,7 +325,11 @@
         "description": "Indiquez les chiffres de votre contrat tels que votre carte ou votre facture les imprime, TVA comprise. C'est à vous de les tenir à jour : il n'y a pas de carte à actualiser.",
         "data": {
           "custom_price": "Prix de l'énergie (c€/kWh, TVA comprise)",
-          "custom_fee": "Redevance fixe du fournisseur (€ par an, TVA comprise)"
+          "custom_fee": "Redevance fixe du fournisseur (€ par an, TVA comprise)",
+          "custom_supplier": "Fournisseur de ce contrat (facultatif)"
+        },
+        "data_description": {
+          "custom_supplier": "Indique si vous restez chez le même fournisseur lorsque vous enregistrez un changement de contrat depuis ou vers celui-ci : certaines cartes tarifaires facturent un montant à qui quitte tôt un fournisseur. Cela ne change pas les prix de ce contrat. Laissez vide si votre fournisseur n'est pas dans la liste."
         }
       },
       "custom_network": {
@@ -497,7 +509,7 @@
     },
     "meter_unit": {
       "title": "Le compteur de gaz ne peut pas être lu",
-      "description": "Le compteur de gaz de {entry} ne peut pas être utilisé : {error}. Tant que ce n'est pas corrigé, les coûts courants gardent les derniers chiffres lus, ou restent inconnus s'il n'y en a pas ou si le compteur n'a pas de statistiques."
+      "description": "Le compteur de gaz de {entry} ne peut pas être utilisé : {error}. Tant que ce n'est pas corrigé, les coûts courants gardent les derniers chiffres lus, continuent sans aucun gaz si le compteur a disparu, ou restent inconnus s'il n'y en a pas ou si le compteur n'a pas de statistiques. Si le compteur a été remplacé, supprimez l'ancien capteur et donnez son identifiant d'entité au nouveau : l'année se poursuit. Choisir plutôt le nouveau capteur dans les paramètres facture sans gaz les mois qui précèdent son premier jour."
     },
     "several_meters": {
       "title": "Plusieurs compteurs de gaz dans le tableau de bord Énergie",
@@ -537,17 +549,17 @@
         },
         "start_date": {
           "name": "Date de début",
-          "description": "Par défaut le début de la fenêtre de l'année. Jamais avant le dernier changement de contrat enregistré, ni avant le 1er janvier de l'année dernière, ni dans le futur. Un mois antérieur à la fenêtre n'est écrit que si sa propre carte tarifaire est trouvée."
+          "description": "Par défaut le début de la fenêtre de l'année. Jamais avant le dernier changement de contrat enregistré ou une date de début du contrat jusqu'au 1er janvier de cette année, ni avant le 1er janvier de l'année dernière, ni dans le futur. Un mois antérieur à la fenêtre n'est écrit que si sa propre carte tarifaire est trouvée."
         },
         "clear": {
           "name": "Effacer d'abord",
-          "description": "Efface entièrement les statistiques des capteurs de prix avant d'écrire ; nécessite une entrée. Le coût de l'année est réécrit, pas effacé."
+          "description": "Efface entièrement les statistiques des capteurs de prix avant d'écrire ; nécessite une entrée. Celles d'un capteur dont une heure, à partir de la date de début, relève d'un contrat précédent ou ne peut pas être calculée sont seulement réécrites. Le coût de l'année est réécrit, pas effacé."
         }
       }
     },
     "bill_cost": {
       "name": "Coût d'une facture",
-      "description": "Calcule le prix du gaz que le compteur a enregistré sur une suite de jours révolus, comme le coût de l'année, pour le comparer à la facture d'un fournisseur. Renvoie le coût TVA comprise, les kWh, la part de ces jours que le compteur couvre et le mois où le contrat a été signé si sa carte n'a pas pu être lue à l'instant.",
+      "description": "Calcule le prix du gaz que le compteur a enregistré sur une suite de jours révolus, comme le coût de l'année, pour le comparer à la facture d'un fournisseur. Renvoie le coût TVA comprise, les kWh, la part de ces jours que le compteur couvre, le mois où le contrat a été signé si sa carte n'a pas pu être lue à l'instant, et les mois calculés sur leur propre carte faute de trouver celle du contrat.",
       "fields": {
         "entry_id": {
           "name": "Entrée",
@@ -555,7 +567,7 @@
         },
         "start": {
           "name": "Date de début",
-          "description": "Le premier jour facturé. Pas avant le 1er janvier d'il y a deux ans, ni avant le dernier changement de contrat enregistré."
+          "description": "Le premier jour facturé. Pas avant le 1er janvier d'il y a deux ans, ni avant la date de début du contrat ou le dernier changement de contrat enregistré."
         },
         "end": {
           "name": "Date de fin",
@@ -565,7 +577,7 @@
     },
     "energy_rate": {
       "name": "Prix de l'énergie",
-      "description": "Donne le prix de l'énergie de chaque mois, TVA comprise, tel que le contrat est facturé sur ses cartes et son index, pour projeter la prochaine facture d'un fournisseur. Un mois dont l'index n'est pas encore publié est calculé sur le dernier et marqué provisoire. Indique le mois où le contrat a été signé si sa carte n'a pas pu être lue à l'instant.",
+      "description": "Donne le prix de l'énergie de chaque mois, TVA comprise, tel que le contrat est facturé sur ses cartes et son index, pour projeter la prochaine facture d'un fournisseur. Un mois dont l'index n'est pas encore publié est calculé sur le dernier et marqué provisoire. Indique le mois où le contrat a été signé si sa carte n'a pas pu être lue à l'instant, et les mois calculés sur leur propre carte faute de trouver celle du contrat.",
       "fields": {
         "entry_id": {
           "name": "Entrée",
@@ -573,7 +585,7 @@
         },
         "start": {
           "name": "Premier mois",
-          "description": "Un jour du premier mois. Pas avant le 1er janvier d'il y a deux ans, ni avant le dernier changement de contrat enregistré."
+          "description": "Un jour du premier mois. Pas avant le 1er janvier d'il y a deux ans, ni avant la date de début du contrat ou le dernier changement de contrat enregistré."
         },
         "end": {
           "name": "Dernier mois",

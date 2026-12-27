@@ -34,14 +34,22 @@ the result page prints them; none of it decides anything on its own.
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any, cast
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.util import dt as dt_util
 
+from .annual_volume import (
+    QUOTED_ANNUAL_INJECTION_KWH,
+    QUOTED_ANNUAL_NETTED_KWH,
+    entry_annual_injection_kwh,
+    entry_annual_kwh,
+    measured_export_kwh,
+)
+from .cohort_legs import month_index_leg
 from .compare_table import _row_label
 from .const import (
     CONF_ANNUAL_CONSUMPTION_KWH,
@@ -57,27 +65,24 @@ from .const import (
     MEASURED_FULL_YEAR_DAYS,
     METER_MONO,
     SOLAR_REGIME_COMPENSATION,
+    SOLAR_REGIME_INJECTION,
     SOLAR_REGIME_NONE,
 )
-from .injection import _injection_bakes_to_month_mean, _injection_needs_spot
+from .injection import _injection_bakes_to_month_mean
 from .providers import effective_kind
 from .providers import get as get_extractor
 from .providers._rates import SpotMonthlyRates
 from .providers._settle import credits_registers
 from .providers.base import SupplierSnapshot
-from .snapshot_resolve import (
-    QUOTED_ANNUAL_INJECTION_KWH,
-    entry_annual_injection_kwh,
-    entry_annual_kwh,
-)
 from .spot_stats import (
-    _energy_is_rlp_indexed,
     _injection_is_spp_indexed,
     _rlp_blend_for,
     _spp_weighting_enabled,
+    index_window_start,
     spots_available,
 )
 from .synergrid import RLP_BLENDS, RlpWeights, SppWeights
+from .year_gaps import _spots_cover
 
 
 def _label_for_supplier(supplier_id: str) -> str:
@@ -162,44 +167,23 @@ def _coordinator_rlp_weights(entry: ConfigEntry) -> RlpWeights | None:
     return weights or None
 
 
-def _coordinator_rlp_index_weights(
-    entry: ConfigEntry, snapshot: SupplierSnapshot | None, *, quoted: bool = False
-) -> RlpWeights | None:
-    """The RLP curve the quoted card's own index names, or ``None``.
+def _what_if_load_shape(coord: Any) -> RlpWeights | None:
+    """The curve a home that is not on compensation spreads its net on when the
+    page quotes it there, off what the installation holds: its own coordinator
+    loads none. The blend a compensation entry allocates on where its card
+    names none."""
+    weights: RlpWeights | None = coord.quoted_rlp_weights(_rlp_blend_for(None))
+    return weights
 
-    Its sibling above carries the household's load shape, which is what a
-    compensation net is spread over and a bi-hourly day split by whichever card
-    is being priced. This one carries the INDEX, and that belongs to the card:
-    Eneco's Belpex-RLP-M is the equal mean of the three regional curves,
-    energie.be's Belpex_RLP the column-weighted one, Energy Knights' and
-    Trevion's the Fluvius curve alone. All three sit in one Flanders ranking, so
-    reading the entry's own for every row prices most of them on an index their
-    card never mentions.
 
-    ``None`` for a card that names no RLP index, and for one whose blend is not
-    held; the walk then keeps the plain arithmetic mean, the same fallback an
-    entry with no profile at all gets. ``quoted`` is the comparison pages'
-    question: the entry's blend, else what the installation holds
-    (``quoted_rlp_weights``). Without it, as the backfill and an earlier
-    contract of a switch ask, only what the entry's coordinator loaded. Never
-    downloaded from here.
-
-    Reads the leg with ``getattr`` rather than an attribute, like its sibling
-    reads the coordinator: the caller wraps the whole year-to-date in
-    ``suppress(Exception)``, so anything raised here does not surface as a fault
-    but as the entire column quietly going blank.
-    """
-    energy = getattr(snapshot, "energy", None)
-    if not _energy_is_rlp_indexed(energy):
-        return None
-    coord = getattr(entry, "runtime_data", None)
-    getter = getattr(
-        coord, "quoted_rlp_weights" if quoted else "rlp_weights_for_blend", None
-    )
-    if getter is None:
-        return None
-    weights: RlpWeights | None = getter(_rlp_blend_for(energy))
-    return weights or None
+def _own_rlp_index_weights(entry: ConfigEntry) -> RlpWeights | None:
+    """The RLP curve the entry's own months are indexed on, for the own row of
+    a comparison: what the walk behind ``current_year_cost`` takes
+    (``walk_index_weights``), which an earlier month's card can name where the
+    one priced today names none."""
+    getter = getattr(getattr(entry, "runtime_data", None), "walk_index_weights", None)
+    weights: RlpWeights | None = None if getter is None else getter()
+    return weights
 
 
 def _coordinator_spp_weights(
@@ -317,48 +301,11 @@ def _effective_regime(current: Mapping[str, Any], compare: Mapping[str, Any]) ->
     return str(compare.get(CONF_SOLAR_REGIME, stored))
 
 
-def _months_billed(start: date, today: date) -> float:
-    """Months' worth of a MONTHLY fee billed over ``[start, today]``.
-
-    Each month contributes the fraction of itself that falls inside the
-    window, which is what ``_ytd_prosumer`` sums per month for the compare
-    page's prosumer leg. Counting whole elapsed months instead was equivalent
-    while every window began on 1 January; it is not once a window can begin
-    mid-month.
-    """
-    return sum(days / length for _, days, length in _window_months(start, today))
-
-
-def _window_peak_kw(
-    monthly_peaks: Mapping[str, float], peak_kw: float, start: date, today: date
-) -> float:
-    """The billed peak over ``[start, today]`` as one figure, each day on its
-    month's own (``monthly_peaks``, ``peak_kw`` where it holds none): what
-    the own row's walk bills the window on, for a year-to-date quote that
-    takes a single peak to sit beside it."""
-    if not monthly_peaks or start > today:
-        return peak_kw
-    weighted = sum(
-        days * monthly_peaks.get(first.isoformat(), peak_kw)
-        for first, days, _ in _window_months(start, today)
-    )
-    return weighted / ((today - start).days + 1)
-
-
-def _window_months(start: date, today: date) -> Iterator[tuple[date, int, int]]:
-    """Each month ``[start, today]`` touches: its first day, its days inside
-    the window and its length."""
-    cur = start
-    while cur <= today:
-        first = date(cur.year, cur.month, 1)
-        next_first = (
-            date(cur.year + 1, 1, 1)
-            if cur.month == 12
-            else date(cur.year, cur.month + 1, 1)
-        )
-        billed_to = min(next_first - timedelta(days=1), today)
-        yield first, (billed_to - cur).days + 1, (next_first - first).days
-        cur = next_first
+def _sells_export(hh: Any) -> bool:
+    """Whether the household sells its export at the card's feed-in price:
+    on the injection tariff and with some measured. Netted under
+    compensation, or with none, no feed-in figure moves its bill."""
+    return bool(hh.regime == SOLAR_REGIME_INJECTION and hh.rolling_inj_kwh > 0)
 
 
 def _target_dso_mode(kind: str, dso_mode: str) -> str:
@@ -397,6 +344,7 @@ def _quote_entry(
     quarter_hourly: bool | None = None,
     meter: str | None,
     direct_debit: bool | None = None,
+    volumes: tuple[float, float] | None = None,
 ) -> ConfigEntry:
     """``entry`` itself when the what-if matches it, else a proxy holding
     the overridden regime, DSO tariff mode and settlement.
@@ -442,9 +390,14 @@ def _quote_entry(
     ``_resolve_snapshot`` gates it on the TARGET card's own registry flag, so
     it reaches the reduction only where that card states one and is identity
     everywhere else. The entry holds an answer only where its own card asks
-    the question, though, so the one-to-one page asks when the target prices
-    it and the entry has none, and ``direct_debit`` carries that answer.
+    the question, though, so the one-to-one page asks when either side
+    prices it and the entry has none, and ``direct_debit`` carries that answer.
     ``None`` leaves the household's own.
+
+    ``volumes`` is the yearly draw and export typed on the what-if step, which
+    the page bills: the card is resolved against them too. Split over the
+    register the page asked to replace, 838 kWh where 3.912 were typed,
+    EnergyVision's fixed block covered the whole quoted year, 353 EUR too low.
     """
     overrides: dict[str, Any] = {}
     if regime != entry.data.get(CONF_SOLAR_REGIME, SOLAR_REGIME_NONE):
@@ -463,7 +416,7 @@ def _quote_entry(
         entry.data.get(CONF_DIRECT_DEBIT, DEFAULT_DIRECT_DEBIT)
     ):
         overrides[CONF_DIRECT_DEBIT] = direct_debit
-    if not overrides:
+    if not overrides and volumes is None:
         return entry
     # The yearly volume is the one site fact that does NOT live in entry.data:
     # entry_annual_kwh prefers the coordinator's measured figure, and a proxy
@@ -479,7 +432,11 @@ def _quote_entry(
     # volume "entered on the entry". Every call site passes the real entry: the
     # compare page's household volume, the coordinator's daily measurement and
     # the projection, which only the coordinator's tick runs.
-    overrides[CONF_ANNUAL_CONSUMPTION_KWH] = entry_annual_kwh(entry)
+    drawn, exported = volumes or (
+        entry_annual_kwh(entry),
+        measured_export_kwh(entry) or 0.0,
+    )
+    overrides[CONF_ANNUAL_CONSUMPTION_KWH] = drawn
     # The measured export is the other one, and the year-to-date engine
     # multiplies a first-year feed-in bonus by it. Read off the proxy it was
     # 0.0, so a target quoted on another meter, settlement or direct-debit
@@ -487,51 +444,41 @@ def _quote_entry(
     # it. Frozen as the real entry answers it, so a regime the household is
     # not on still gets none.
     overrides[QUOTED_ANNUAL_INJECTION_KWH] = entry_annual_injection_kwh(entry)
+    # And what a meter on compensation nets away, which fills no tranche: read
+    # only where the quoted regime is that one, whichever the household is on.
+    overrides[QUOTED_ANNUAL_NETTED_KWH] = exported
     # Only entry.data is ever read through this (audited across the quote,
     # fee, injection and year-to-date helpers), so the mapping is a
     # complete stand-in; the cast is what tells mypy that.
     return cast(ConfigEntry, _QuoteEntry({**entry.data, **overrides}))
 
 
-def _needs_missing_spots(
-    snapshot: SupplierSnapshot,
-    entry: ConfigEntry,
-    spots: Mapping[datetime, float],
-) -> bool:
-    """Whether this card's feed-in needs spots the caller does not have.
+def _on_running_index(
+    card: SupplierSnapshot, today: date
+) -> tuple[SupplierSnapshot, date] | None:
+    """``card``, a candidate's, with its energy billed on the running month's
+    index, or the quarter's, and the first day that index reads, or ``None``
+    for a card that prints no rate of an earlier one.
 
-    A static-energy card whose INJECTION is spot-indexed is not caught by
-    the contract-kind test, which describes the energy leg only. The
-    year-to-date engine drops such a credit whole rather than approximating
-    it (``_ytd_spot_injection_credit`` returns 0.0 on an empty cache), so a
-    row priced without spots is a solar household's bill with no solar in
-    it, printed beside rows that have theirs.
+    Such a card prints its rate at an index gone by: the month before's on
+    most, up to three back on some, the quarter before's on Luminus
+    ComfyFlex. The household's own contract is priced on the running one
+    (``cohort_legs._month_indexed_leg``), so a table keeping the printed rate
+    of the others ranked the card with the oldest index first whenever prices
+    rose: in December 2026 ComfyFlex+ stood 220 to 313 EUR a year too low. A
+    Bolt card already rebuilt on the running month (``register_months``) is on
+    it.
 
-    Judged on the SNAPSHOT's own energy kind through
-    ``_injection_needs_spot``, never on the effective one: a
-    cohort-respliced contract whose injection genuinely is month-indexed
-    would otherwise be swept in and lose a figure it could have carried.
+    For the caller to use only where it holds every day of that index so far
+    (``_spots_cover``): a mean over some of them is not the index.
     """
-    return not spots and _injection_needs_spot(snapshot, entry)
-
-
-def _spots_cover(spots: Mapping[datetime, float], start: date, today: date) -> bool:
-    """Whether ``spots`` holds some hour of every local day from ``start`` to
-    the day before ``today``: a cache kept for the window, not one that
-    happens to hold a few days of it. Today is still being filled in.
-
-    A window that is today alone (1 January, or a contract's first day) has
-    no closed day to check, and an empty cache passed it: it is covered only
-    by today's own hours."""
-    held = {dt_util.as_local(when).date() for when in spots}
-    if start >= today:
-        return today in held
-    day = start
-    while day < today:
-        if day not in held:
-            return False
-        day += timedelta(days=1)
-    return True
+    if getattr(card.energy, "register_months", False):
+        return None
+    leg = month_index_leg(card)
+    if leg is None:
+        return None
+    priced = replace(card, energy=leg)
+    return priced, index_window_start(today, priced, {})
 
 
 def _keyless_stale_spots(
@@ -676,10 +623,8 @@ class _HouseholdQuote:
     dso_mode: str
     peak_kw: float
     # Each closed month's own billed peak (``_billed_peaks_by_month``), which
-    # the year-to-date walks bill, and their mean over the window's days,
-    # which the year-to-date quote takes, so every row bills the sensor's.
+    # the year-to-date walks bill, so every row bills the sensor's.
     monthly_peaks: Mapping[str, float]
-    ytd_peak_kw: float
     stored_regime: str
     regime: str
     quote_entry: Any
@@ -689,20 +634,20 @@ class _HouseholdQuote:
     # First day the year-to-date covers: 1 January, or the contract start
     # date on an entry that bills its year-to-date from there.
     ytd_from: date
-    fee_proration: float
-    month_proration: float
     spot_dict: dict[datetime, float]
-    current_kind: str
     avg_spot: float | None
     compare_spot_injection: bool
     ytd_kwh: float | None
     rolling_inj_kwh: float
-    ytd_inj_kwh: float
     annual_kwh: float
     volumes_typed: bool
     placeholders: dict[str, str]
     current_snapshot: Any
     raw_snapshot: Any
+    # The contract as configured, on the volumes typed for the quote, and its
+    # card before the signed legs and after.
+    baseline_entry: Any
+    baseline_raw: Any
     baseline_snapshot: Any
     hour_weights: Any
     inj_hour_weights: Any
@@ -712,12 +657,16 @@ class _HouseholdQuote:
     register_weights: Any
     current_per_kwh: float | None
     current_export_per_kwh: float | None
-    # The card the household's welcome credit is read off (the signing
-    # month's where the supplier keeps an archive), and what is left of that
-    # credit over the coming year. A candidate's is priced per row instead,
-    # since it depends on the card being ranked.
+    # The same on ``baseline_snapshot``, the contract as configured.
+    baseline_per_kwh: float | None
+    baseline_export_per_kwh: float | None
+    # The card the household's credits are read off (the signing month's where
+    # the supplier keeps an archive), and what they take off the coming year:
+    # what is left of its welcome credit, and its loyalty discount. A
+    # candidate's is priced per row instead, since it depends on the card being
+    # ranked.
     signing_snapshot: Any
-    own_welcome_credit: float
+    own_credit: float
     spot_for: Any
     # The index a side's card names that the page could not resolve, by cause
     # (an ``IndexGaps``, ``_resolve_household``), which the page and the
@@ -739,6 +688,9 @@ class _HouseholdQuote:
     # on the ranking, and short of a full year of either, where the window
     # stands and the page says so.
     year_spot: float | None = None
+    # The month the contract was signed in, where the read of its card failed
+    # just now (``signing_card_not_read``): the own side is on the card in hand.
+    signing_unread: date | None = None
     # The entry's card as parsed, which ``raw_snapshot`` was resolved from:
     # the own row's walk bills a month no archive holds on it, with that
     # month's federal levies (``_snapshot_for_month``).

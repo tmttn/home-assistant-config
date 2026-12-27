@@ -57,6 +57,11 @@ def month_before(day: date) -> date:
     return (day.replace(day=1) - timedelta(days=1)).replace(day=1)
 
 
+def month_after(day: date) -> date:
+    """The first day of the month after ``day``'s."""
+    return (day.replace(day=1) + timedelta(days=31)).replace(day=1)
+
+
 async def _stand_in(
     session: aiohttp.ClientSession,
     supplier: str,
@@ -200,12 +205,13 @@ async def newest_archived_card(
 ) -> tuple[date, ArchivedCard] | None:
     """The newest row the archive holds for this card, and its month.
 
-    This month's row first, then back a month at a time, stopping at the
-    first one that holds a card printing the entry's network area. For an entry whose supplier's card cannot be
-    had or has gone stale: the archive walks every supplier daily, and its
-    row may well be newer than what the supplier answered this entry. A
-    transient failure propagates, since a month it could not read may still
-    hold one. Honours the card-archive box like the reader above.
+    The row of ``today``'s month first, then back a month at a time, stopping
+    at the first one that holds a card printing the entry's network area. For
+    an entry whose supplier's card cannot be had or has gone stale: the archive
+    walks every supplier daily, and its row may well be newer than what the
+    supplier answered this entry. A transient failure propagates, since a month
+    it could not read may still hold one. Honours the card-archive box like the
+    reader above.
     """
     if not _archive_allowed(entry):
         return None

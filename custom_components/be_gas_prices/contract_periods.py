@@ -44,16 +44,18 @@ from zoneinfo import ZoneInfo
 import aiohttp
 from homeassistant.util import dt as dt_util
 
-from .bill import LegFor, contract_leg, fee_waiver, merged_index, month_key
+from .bill import LegFor, add_months, contract_leg, fee_waiver, merged_index, month_key
 from .const import (
     CONF_CALIBER,
     CONF_CONTRACT,
     CONF_CONTRACT_END_DATE,
     CONF_CONTRACT_START_DATE,
     CONF_CUSTOM_PRICE,
+    CONF_CUSTOM_SUPPLIER,
     CONF_DSO,
     CONF_PREVIOUS_CONTRACTS,
     CONF_REGION,
+    CONF_RENEWED,
     CONF_SUPPLIER,
     CONF_TARIFF_CARD_DATE,
     CONF_YTD_FROM_CONTRACT_START,
@@ -61,6 +63,7 @@ from .const import (
     DEFAULT_CALIBER,
     MANUAL_RATE_KEYS,
     SUPPLIER_CUSTOM,
+    SUPPLIER_SOCIAL,
 )
 from .month_cards import ArchiveUnavailable, MonthCardCache, current_card, fetch_archived_card
 from .network_sheet import ensure_network_sheet
@@ -80,7 +83,7 @@ from .providers.base import (
     SupplierSnapshot,
 )
 from .providers.custom import build_snapshot as build_custom_snapshot
-from .running_costs import Household, RunningCosts, running_costs
+from .running_costs import Household, RunningCosts, days_in_year, running_costs
 from .running_costs import months_between as _months_between
 from .snapshot_codec import snapshot_to_json
 
@@ -104,8 +107,18 @@ PERIOD_KEYS = (
 )
 
 # What a contract was signed on or typed from, which the next one does not
-# share: its card month, end date and typed figures.
-SIGNED_TERMS = (CONF_TARIFF_CARD_DATE, CONF_CONTRACT_END_DATE, *MANUAL_RATE_KEYS)
+# share: its card month, end date and typed figures, and whose typed card it
+# was.
+SIGNED_TERMS = (
+    CONF_TARIFF_CARD_DATE,
+    CONF_CONTRACT_END_DATE,
+    *MANUAL_RATE_KEYS,
+    CONF_CUSTOM_SUPPLIER,
+)
+
+# A household's contract signed from this day on is billed its supplier's fee
+# by the day until it ends, whatever its card says: the law of 12 July 2026.
+_FEE_BY_THE_DAY_FROM = date(2027, 1, 1)
 
 
 def parse_date(value: Any) -> date | None:
@@ -118,26 +131,29 @@ def parse_date(value: Any) -> date | None:
         return None
 
 
-def signing_month(data: Mapping[str, Any]) -> str | None:
-    """The month of the card a contract was signed on, if its settings say:
-    the tariff card month, else the month the contract started."""
-    signed = parse_date(data.get(CONF_TARIFF_CARD_DATE)) or parse_date(
+def signing_day(data: Mapping[str, Any]) -> date | None:
+    """The day whose card a contract was signed on, if its settings say: the
+    tariff card date, else the day the contract started."""
+    return parse_date(data.get(CONF_TARIFF_CARD_DATE)) or parse_date(
         data.get(CONF_CONTRACT_START_DATE)
     )
-    return None if signed is None else month_key(signed)
 
 
 def signing_keys(data: Mapping[str, Any], extractor: SupplierExtractor) -> list[str]:
     """Where the card a contract was signed on is kept in the month card
-    cache, the most precise first: the day the household signed, for a
-    supplier that reissues its card within a month, then the month."""
-    month = signing_month(data)
-    if month is None:
+    cache, the most precise first: :func:`signing_day`, for a supplier that
+    reissues its card within a month, then the month. A contract supplied
+    from after the supplier sold its last one was signed on the last card."""
+    day = signing_day(data)
+    if day is None:
         return []
-    day = parse_date(data.get(CONF_TARIFF_CARD_DATE))
-    if day is not None and extractor.fetch_on_day is not None:
-        return [day.isoformat(), month]
-    return [month]
+    month = month_key(day)
+    last = last_month_sold(
+        extractor, str(data.get(CONF_CONTRACT, "")), str(data.get(CONF_REGION, ""))
+    )
+    if last is not None and month > last:
+        return [last]
+    return [month] if extractor.fetch_on_day is None else [day.isoformat(), month]
 
 
 def signing_keys_due(
@@ -206,12 +222,16 @@ def previous_contracts(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda period: str(period["until"]))
 
 
-def record_switch(data: dict[str, Any], switched: date) -> dict[str, Any]:
+def record_switch(data: dict[str, Any], switched: date, *, renewed: bool = False) -> dict[str, Any]:
     """The entry's data with its current contract moved into the earlier
     contracts, ending the day before ``switched``, and the new contract
-    starting on it. The caller then asks for the new contract's settings."""
+    starting on it. ``renewed`` says the contract it closes was a renewal
+    (:func:`owed_fee_share`). The caller then asks for the new contract's
+    settings."""
     period = {key: data[key] for key in PERIOD_KEYS if key in data}
     period["until"] = (switched - timedelta(days=1)).isoformat()
+    if renewed:
+        period[CONF_RENEWED] = True
     new = dict(data)
     new[CONF_PREVIOUS_CONTRACTS] = [*previous_contracts(data), period]
     new[CONF_CONTRACT_START_DATE] = switched.isoformat()
@@ -232,6 +252,38 @@ def switch_day(data: Mapping[str, Any]) -> date | None:
     if not periods:
         return None
     return date.fromisoformat(str(periods[-1]["until"])) + timedelta(days=1)
+
+
+def real_supplier(data: Mapping[str, Any]) -> str | None:
+    """Who supplies the contract in ``data``: on a typed card the supplier
+    the household named, ``SUPPLIER_CUSTOM`` where it named none."""
+    supplier: str | None = data.get(CONF_SUPPLIER)
+    if supplier == SUPPLIER_CUSTOM:
+        return data.get(CONF_CUSTOM_SUPPLIER) or supplier
+    return supplier
+
+
+def came_from_another_supplier(data: Mapping[str, Any]) -> bool:
+    """Whether the current contract began on a recorded change from another
+    supplier, so that it cannot be a renewal. The social tariff does not name
+    its own and a typed card may not, and with the same supplier before only
+    the household knows how its contract was signed."""
+    began = parse_date(data.get(CONF_CONTRACT_START_DATE))
+    return (
+        began is not None
+        and began == switch_day(data)
+        and real_supplier(previous_contracts(data)[-1])
+        not in (real_supplier(data), SUPPLIER_SOCIAL, SUPPLIER_CUSTOM)
+    )
+
+
+def contract_day(data: Mapping[str, Any]) -> date | None:
+    """The first day the current contract supplied: its start date, or the
+    last change recorded where the entry names no later one. A contract
+    that took over on 1 January has the date alone, no change being
+    recorded on that day. None where the entry names neither."""
+    days = (switch_day(data), parse_date(data.get(CONF_CONTRACT_START_DATE)))
+    return max((day for day in days if day is not None), default=None)
 
 
 def drop_contract_terms(data: dict[str, Any], today: date) -> None:
@@ -304,6 +356,89 @@ def periods_this_year(data: dict[str, Any], today: date) -> list[tuple[dict[str,
             out.append((period, first, min(until, today)))
         start = max(start, until + timedelta(days=1))
     return out
+
+
+def _months_on(since: date, months: int) -> date:
+    """The day a term of ``months`` from ``since`` is over: where that month
+    is too short for the day, the 1st of the next."""
+    day = add_months(since, months)
+    return day if day.day == since.day else day + timedelta(days=1)
+
+
+def _held_since(
+    period: Mapping[str, Any], before: list[dict[str, Any]], *, same_product: bool
+) -> date | None:
+    """The first day of ``period``'s contract, or of the first of the ones
+    in ``before`` it follows without a break with the same supplier, and for
+    ``same_product`` on the same product. None without a start date, and for
+    a renewal: the household was a customer before it, since when is not
+    known."""
+    for earlier in reversed(before):
+        ended = date.fromisoformat(str(earlier["until"]))
+        if (
+            parse_date(period.get(CONF_CONTRACT_START_DATE)) != ended + timedelta(days=1)
+            or real_supplier(period) != real_supplier(earlier)
+            or (same_product and period.get(CONF_CONTRACT) != earlier.get(CONF_CONTRACT))
+        ):
+            break
+        period = earlier
+    if period.get(CONF_RENEWED):
+        return None
+    return parse_date(period.get(CONF_CONTRACT_START_DATE))
+
+
+def owed_fee_share(
+    data: Mapping[str, Any],
+    period: dict[str, Any],
+    signed: SupplierSnapshot | None,
+    waived: tuple[date, date] | None,
+) -> float:
+    """The share of a year's supplier fee that ``period``, one of the earlier
+    contracts in ``data``, owed when it was left, beside the days it ran, by
+    the card it was ``signed`` on (``MinimumFee``). 0.0 past that term, and
+    without the card or a start date to count from.
+
+    Moving to another product of the supplier owes it only where the card
+    says so, and the social tariff, which the household's own supplier
+    applies, never does. Neither does renewing a product billed per year
+    begun: recorded a day late, it would owe a year. A card that charges for
+    a new contract with the supplier counts each from its own start. The
+    days in ``waived`` (``bill.fee_waiver``) are owed no more than they are
+    billed."""
+    owed = None if signed is None else signed.minimum_fee
+    began = parse_date(period.get(CONF_CONTRACT_START_DATE))
+    day = signing_day(period)
+    if owed is None or began is None or day is None or day >= _FEE_BY_THE_DAY_FROM:
+        return 0.0
+    held = previous_contracts(data)
+    at = held.index(period)
+    after = held[at + 1] if at + 1 < len(held) else data
+    if after.get(CONF_SUPPLIER) == SUPPLIER_SOCIAL:
+        return 0.0
+    if real_supplier(after) == real_supplier(period) and (
+        not owed.on_change or (owed.each_year and after.get(CONF_CONTRACT) == period[CONF_CONTRACT])
+    ):
+        return 0.0
+    left = date.fromisoformat(str(period["until"])) + timedelta(days=1)
+    since: date | None = began
+    if not owed.on_change:
+        since = _held_since(period, held[:at], same_product=not owed.new_customer)
+    elif period.get(CONF_RENEWED) and not owed.each_year:
+        since = None
+    if since is None or since >= left:
+        return 0.0
+    if owed.each_year:
+        years = left.year - since.year
+        since = max(
+            start
+            for start in (_months_on(since, 12 * n) for n in (years - 1, years))
+            if start < left
+        )
+    settled = left if waived is None else max(left, waived[1])
+    if settled >= _months_on(since, owed.months):
+        return 0.0
+    ran = (since + timedelta(days=n) for n in range((settled - since).days))
+    return max(owed.months / 12 - sum(1 / days_in_year(d.year) for d in ran), 0.0)
 
 
 def current_period_start(data: dict[str, Any], default: date, today: date) -> date:
@@ -614,8 +749,8 @@ class PeriodBilling:
             if extractor.id not in tables:
                 tables[extractor.id] = await self._table(session, extractor, today)
             table = tables[extractor.id]
-            # The card of the day signed, where the supplier reissues within
-            # a month and it is held, else the signing month's.
+            # The signing day's card, where the supplier reissues within a
+            # month and it is held, else the signing month's.
             signed = month_card(keys[0]) if len(keys) > 1 else None
             if signed is None and signing is not None:
                 if signing < current:
@@ -642,6 +777,7 @@ class PeriodBilling:
                 annual_kwh=annual_kwh,
             )
             waived = fee_waiver(signed, parse_date(period.get(CONF_CONTRACT_START_DATE)))
+            owed = owed_fee_share(data, period, signed, waived)
 
             def cost_on(
                 card: SupplierSnapshot,
@@ -652,6 +788,7 @@ class PeriodBilling:
                 _energy_for: LegFor = energy_for,
                 _table: IndexTable | None = table,
                 _waived: tuple[date, date] | None = waived,
+                _owed: float = owed,
             ) -> RunningCosts:
                 return running_costs(
                     kwh_days=kwh_days,
@@ -663,6 +800,7 @@ class PeriodBilling:
                     energy_for=_energy_for,
                     table=_table,
                     fee_waived=_waived,
+                    owed_share=_owed,
                 )
 
             cost: RunningCosts | None = None

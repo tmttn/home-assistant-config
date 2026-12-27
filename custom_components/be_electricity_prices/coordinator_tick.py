@@ -33,9 +33,11 @@ tick decides stays here: the repairs it raises and the static band rates.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from calendar import monthrange
 from collections.abc import Iterable
+from contextlib import suppress
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -93,7 +95,12 @@ from .creg_ev import (
 from .energy_fund import ensure_energy_fund, ensure_energy_fund_archive
 from .energy_meters import noting_failed_reads
 from .excise_law import ensure_excise_law
-from .fees import _compute_capacity, _compute_prosumer, bills_capacity, days_in_year
+from .fees import (
+    _compute_capacity,
+    _compute_prosumer,
+    bills_capacity,
+    days_in_year,
+)
 from .fluvius import ensure_analog_surcharge, ensure_tariff_sheet
 from .injection import (
     _compute_injection_price,
@@ -118,7 +125,7 @@ from .providers import (
 )
 from .providers._rates import DynamicRates, EnergyRates, SpotMonthlyRates
 from .signing_card import (
-    cached_signing_card,
+    billed_signing_card,
     signing_card_cached,
     signing_day_card,
 )
@@ -133,6 +140,13 @@ from .spot_stats import _injection_is_quarter_hourly
 from .vat_rates import ensure_vat_rates
 
 _LOGGER = logging.getLogger(__name__)
+
+# How long setup's own refresh may spend on what the regulators and the law
+# publish. Read one after another on a network that swallows packets, they and
+# the card and the day-ahead sources after them passed the 300 s Home Assistant
+# gives the start-up stage setup runs in, and an entry cancelled there is not
+# retried.
+_SETUP_READ_BUDGET = 45.0
 
 
 class _TickMixin:
@@ -169,7 +183,7 @@ class _TickMixin:
         # one mixin composed anywhere else is the profiles mixin, which the
         # spots mixin extends.
         async def _ensure_annual_volume(self) -> None: ...
-        async def async_request_reprice(self) -> None: ...
+        async def async_request_refresh_after_tick(self) -> None: ...
         async def _maybe_refresh_snapshot(self) -> None: ...
         async def _save_persistent(self) -> None: ...
         async def _track_monthly_peak(self) -> None: ...
@@ -178,7 +192,9 @@ class _TickMixin:
         def _refresh_custom_snapshot(self) -> None: ...
         def _reresolve_snapshot(self) -> None: ...
         def _snapshot_age_hours(self) -> float: ...
-        def _snapshot_overdue(self) -> bool: ...
+        def _snapshot_overdue(
+            self, unread_hours: int = ..., ended_days: int = ...
+        ) -> bool: ...
         def _sync_brussels_power_term_issue(self) -> None: ...
         def _sync_connection_fee_issue(self) -> None: ...
         def _sync_excise_law_issue(self) -> bool: ...
@@ -189,6 +205,7 @@ class _TickMixin:
             self, signing: SupplierSnapshot | None
         ) -> None: ...
         def _sync_recorder_issue(self) -> None: ...
+        def _sync_time_zone_issue(self) -> None: ...
         def _sync_exclusive_night_gap_issue(self) -> None: ...
         def _sync_impact_gap_issue(self) -> None: ...
         def _sync_prosumer_gap_issue(self) -> None: ...
@@ -266,39 +283,16 @@ class _TickMixin:
             self.hass, self._session, extractor, contract, region, month, self.entry
         )
         if card is not None and not self._unloaded:
-            await self.async_request_reprice()
+            await self.async_request_refresh_after_tick()
 
-    async def _update_body(self) -> CoordinatorData:
-        # Setup's own refresh reads no meter: the day's results and the costs
-        # come back from the store, and setup asks for the refresh that reads
-        # them once Home Assistant is no longer waiting (issue #107).
-        deferred = self._meter_reads_deferred
-        self._meter_reads_deferred = False
-        # The settings the costs are priced under, stored with them.
-        inputs = settings_digest(self.entry)
-        self._sync_deprecated_supplier_issue()
-        self._sync_withdrawn_contract_issue()
-        # Before the snapshot, because _set_snapshot resolves the volume
-        # tranche and the network ceiling against it; _reresolve_snapshot
-        # below catches the card that was already in hand.
-        if not deferred:
-            # The widest window any read below asks for: the trailing year of
-            # the volume, last year's same days for the projection and the
-            # year to date, each read a day before its first, and from the
-            # days a measured volume looks ahead of its window for an outage
-            # the window begins in (meter_outages.LEAD_DAYS).
-            today = dt_util.now().date()
-            await warm_meter_reads(
-                self.hass,
-                self.entry,
-                min(
-                    today - timedelta(days=MEASURED_FULL_YEAR_DAYS + 3 + LEAD_DAYS),
-                    ytd_window_start(self.entry, today) - timedelta(days=2 + LEAD_DAYS),
-                ),
-                today,
-                self._meter_rows,
-            )
-            await self._ensure_annual_volume()
+    async def _ensure_published_rates(self) -> None:
+        """Read the network sheets, the VAT rate, the excise and the energy
+        fund this entry bills, each once a day at most."""
+        # The excise the law sets, read before the card is resolved, which
+        # cannot await, and for every entry, since every residential card's
+        # excise is resolved against it. First, since a social tariff entry
+        # publishes nothing without it and setup's budget may run out below.
+        await ensure_excise_law(self._session)
         # Sibelga's power term, for a Brussels entry whose card prints only the
         # metering half of the fixed charge. One small PDF a year, cached for
         # the life of the process, and the resolver leaves the card alone
@@ -341,10 +335,6 @@ class _TickMixin:
             # take its network from one: a month its own reading does not cover.
             if reads_network_sheet(self.entry.data):
                 await ensure_network_archive(self._session)
-        # The excise the law sets, read before the card is resolved for the
-        # same reason, and for every entry, since every residential card's
-        # excise is resolved against it.
-        await ensure_excise_law(self._session)
         # The energy fund of a connection nobody is domiciled at, where this
         # one says so, read before the card is resolved for the same reason.
         if reads_energy_fund_table(self.entry.data):
@@ -352,6 +342,45 @@ class _TickMixin:
             # And the years the card archive kept, for one the page dropped.
             if self.entry.data.get(CONF_CARD_ARCHIVE, DEFAULT_CARD_ARCHIVE):
                 await ensure_energy_fund_archive(self._session)
+
+    async def _update_body(self) -> CoordinatorData:
+        # Setup's own refresh reads no meter: the day's results and the costs
+        # come back from the store, and setup asks for the refresh that reads
+        # them once Home Assistant is no longer waiting (issue #107).
+        deferred = self._meter_reads_deferred
+        self._meter_reads_deferred = False
+        # The settings the costs are priced under, stored with them.
+        inputs = settings_digest(self.entry)
+        self._sync_deprecated_supplier_issue()
+        self._sync_withdrawn_contract_issue()
+        # Before the snapshot, because _set_snapshot resolves the volume
+        # tranche and the network ceiling against it; _reresolve_snapshot
+        # below catches the card that was already in hand.
+        if not deferred:
+            # The widest window any read below asks for: the trailing year of
+            # the volume, last year's same days for the projection and the
+            # year to date, each read a day before its first, and from the
+            # days a measured volume looks ahead of its window for an outage
+            # the window begins in (meter_outages.LEAD_DAYS).
+            today = dt_util.now().date()
+            await warm_meter_reads(
+                self.hass,
+                self.entry,
+                min(
+                    today - timedelta(days=MEASURED_FULL_YEAR_DAYS + 3 + LEAD_DAYS),
+                    ytd_window_start(self.entry, today) - timedelta(days=2 + LEAD_DAYS),
+                ),
+                today,
+                self._meter_rows,
+            )
+            await self._ensure_annual_volume()
+        # What the regulators and the law publish, each read in turn. Setup's own
+        # refresh gives them one budget between them and goes on with what the
+        # store holds: the refresh setup asks for next reads the rest.
+        deadline = self.hass.loop.time() + _SETUP_READ_BUDGET if deferred else None
+        with suppress(TimeoutError):
+            async with asyncio.timeout_at(deadline):
+                await self._ensure_published_rates()
         if self.entry.data.get(CONF_SUPPLIER) == SUPPLIER_CUSTOM:
             self._refresh_custom_snapshot()
         else:
@@ -378,7 +407,9 @@ class _TickMixin:
             CONF_EV_HOME_CHARGING_RATE, DEFAULT_EV_HOME_CHARGING_RATE
         ):
             ev_today = dt_util.now().date()
-            await ensure_ev_rates(self.hass, self._session, ev_today)
+            with suppress(TimeoutError):
+                async with asyncio.timeout_at(deadline):
+                    await ensure_ev_rates(self.hass, self._session, ev_today)
             ev_rate = ev_rate_for(self.entry.data.get(CONF_REGION, ""), ev_today)
             ev_quarter = ev_quarter_start(ev_today)
 
@@ -405,11 +436,9 @@ class _TickMixin:
         # below defers: the price table this tick publishes is built from the
         # signing card, so deferring it would serve a cohort entry the current
         # card's rate until the fill came back. _persisted_months keeps that
-        # one row on disk, so a setup fetches it the first time and then only
-        # when the row was not kept: after a schema bump drops the stored rows,
-        # while the card archive still holds it under an older schema or the
-        # extractor flags it provisional (a provisional row is never written),
-        # and when the month had no card, whose marker is trusted for a day.
+        # one row on disk, so a setup fetches it the first time, again after a
+        # schema bump drops the stored rows, and once the row kept is a day old
+        # where it is provisional or says that the month had no card.
         #
         # The card of the day the entry signed is another matter: finding it
         # can mean reading several of the supplier's PDFs, so the first tick
@@ -492,7 +521,8 @@ class _TickMixin:
             )
 
         peak_window = self._peak_window()
-        prosumer_cost = _compute_prosumer(self._snapshot, self.entry)
+        # The supplier's part held at the card signed on, as the bill counts it.
+        prosumer_cost = _compute_prosumer(priced, self.entry)
         injection_snapshot = self._tick_injection_leg(
             priced, spot_prices, plain_mean, spp_weighted
         )
@@ -544,6 +574,7 @@ class _TickMixin:
         stale = self._snapshot_overdue()
         self._sync_stale_issue(stale)
         self._sync_recorder_issue()
+        self._sync_time_zone_issue()
         self._sync_exclusive_night_gap_issue()
         self._sync_impact_gap_issue()
         self._sync_connection_fee_issue()
@@ -554,17 +585,18 @@ class _TickMixin:
         # The signing card as parsed: the resolved one has the unanswered
         # question settled as no, which clears a credit granted only to a
         # direct-debit payer. None while the month's card is not in yet, when
-        # the credit is withheld anyway.
+        # the credit is withheld anyway, and today's where no archive has it.
         signed_on = self._snapshot_raw
         month = _tariff_card_month(self.entry)
         if costs.signing is not self._snapshot and month is not None:
-            signed_on = cached_signing_card(
+            signed_on = billed_signing_card(
                 self.hass,
                 get_extractor(self.entry.data[CONF_SUPPLIER]),
                 self.entry.data[CONF_CONTRACT],
                 self.entry.data.get(CONF_REGION, ""),
                 month,
                 self.entry,
+                self._snapshot_raw,
             )
         self._sync_direct_debit_unanswered_issue(signed_on)
         self._sync_brussels_power_term_issue()

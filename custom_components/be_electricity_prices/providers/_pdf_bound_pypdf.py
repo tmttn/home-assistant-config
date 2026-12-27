@@ -43,7 +43,12 @@ from pypdf import PageObject
 from pypdf import _cmap as pypdf_cmap
 from pypdf import _reader as pypdf_reader
 from pypdf import filters as pypdf_filters
-from pypdf.generic import DecodedStreamObject, EncodedStreamObject, StreamObject
+from pypdf.generic import (
+    DecodedStreamObject,
+    EncodedStreamObject,
+    IndirectObject,
+    StreamObject,
+)
 from pypdf.generic import _data_structures as pypdf_structures
 
 from ._pdf_bound import (
@@ -53,6 +58,7 @@ from ._pdf_bound import (
     _READING,
     _ascii85_held,
     _damaged,
+    _followed,
     _font_range,
     _held_to_the_bound,
     _parsed,
@@ -67,6 +73,13 @@ from ._pdf_bound import (
 # hundred bytes of content, and the most any fixture loads is 321, an OCTA+
 # card of four pages and six forms.
 _FONT_LOAD_BYTES = 1024
+
+# What an entry of a cross-reference table counts, about what pypdf holds
+# for one: it reads every entry a table declares into its dictionaries
+# before anything else counts, 150 to 210 bytes each, so a table of
+# 1 000 000 entries, a 20 MB file, held 170 MB more and took 7,3 s. The
+# most a fixture's tables declare is 5972, a DATS 24 card.
+_TABLE_ENTRY_BYTES = 200
 
 # pypdf's font module, in its generic package from 6.20.0 and beside its
 # CMaps before.
@@ -164,6 +177,22 @@ def _rebuilt(rebuild: Any) -> Any:
             stream.seek(at)
             reading.charge(length)
         return rebuild(self, stream, *args, **kwargs)
+
+    return counted
+
+
+def _sized(handle_size: Any) -> Any:
+    """``_read_standard_xref_table__handle_size``, by which pypdf's reader
+    reads how many entries a section of a cross-reference table declares,
+    counted while a card is read as :data:`_TABLE_ENTRY_BYTES` decoded for
+    each, before pypdf reads them."""
+
+    def counted(self: Any, stream: Any, *args: Any, **kwargs: Any) -> Any:
+        size = handle_size(self, stream, *args, **kwargs)
+        reading = _READING.get()
+        if reading is not None and isinstance(size, int) and size > 0:
+            reading.charge(size * _TABLE_ENTRY_BYTES)
+        return size
 
     return counted
 
@@ -394,6 +423,21 @@ def _count_pypdf_rebuilds() -> None:
     reader._rebuild_xref_table = counted  # type: ignore[method-assign]
 
 
+def _count_pypdf_tables() -> None:
+    """Have pypdf count the entries each section of a cross-reference table
+    declares while a card is read, as :func:`_sized` says, through the
+    method it reads that with from 6.21.2. Done once whatever the copy of
+    this module, over the other wrappers too where a release of either
+    integration from before put them in place without this one."""
+    reader = pypdf_reader.PdfReader
+    handle_size = getattr(reader, "_read_standard_xref_table__handle_size", None)
+    if handle_size is None or hasattr(handle_size, _MARK):
+        return
+    counted = _sized(handle_size)
+    setattr(counted, _MARK, True)
+    reader._read_standard_xref_table__handle_size = counted  # type: ignore[method-assign]
+
+
 def _count_pypdf_content() -> None:
     """Have pypdf count as parsed, while a card is read, each token of a
     content stream it matches through its ``generic`` module's
@@ -405,6 +449,15 @@ def _count_pypdf_content() -> None:
     pattern = structures.get("_CONTENT_STREAM_SIMPLE_TOKEN")
     if pattern is not None and not hasattr(pattern, _MARK):
         structures["_CONTENT_STREAM_SIMPLE_TOKEN"] = _CountedTokens(pattern)
+
+
+def _count_pypdf_references() -> None:
+    """Have pypdf count what each reference it follows names, as
+    :func:`_followed` says. Done once whatever the copy of this module, over
+    the other wrappers too where a release of either integration from before
+    put them in place without this one."""
+    if not hasattr(IndirectObject.get_object, _MARK):
+        IndirectObject.get_object = _followed(IndirectObject.get_object)  # type: ignore[method-assign]
 
 
 def _hold_pypdf_to_the_bound() -> None:
@@ -420,14 +473,16 @@ def _hold_pypdf_to_the_bound() -> None:
     map it builds through ``_parse_to_unicode`` and every loop building a
     font through its font modules' ``range``, every character of text it
     makes as :func:`_count_pypdf_text` and :func:`_count_pypdf_codes` say,
-    and what its reader module reads as :func:`_count_pypdf_reader` and
-    :func:`_count_pypdf_rebuilds` say. Done once whatever the copy of this
-    module."""
+    and what its reader module reads as :func:`_count_pypdf_reader`,
+    :func:`_count_pypdf_rebuilds` and :func:`_count_pypdf_tables` say.
+    Done once whatever the copy of this module."""
     _count_pypdf_text()
     _count_pypdf_codes()
     _count_pypdf_reader()
     _count_pypdf_rebuilds()
+    _count_pypdf_tables()
     _count_pypdf_content()
+    _count_pypdf_references()
     if hasattr(EncodedStreamObject.get_data, _MARK):
         return
     decompress = pypdf_filters.decompress
@@ -578,13 +633,16 @@ def bounded_pypdf() -> Iterator[None]:
     misplaces up to 7.2.0, counts the file's length, and so does the copy
     it makes of the file for each, once a read from 7.3.0, for a line of a
     table it cannot read, and each rebuild of the table, up to once for
-    each generation of a table; and a font load counts
+    each generation of a table; each entry a section of a table declares
+    counts :data:`_TABLE_ENTRY_BYTES` before pypdf reads it, from 6.21.2;
+    and a font load counts
     :data:`_FONT_LOAD_BYTES`, pypdf loading the same dictionary to the same
     font once a read. LZW, run length, CCITT fax and JBIG2 are refused,
     since pypdf never decodes an image to read text, and ASCII85 past
     :data:`_MAX_ASCII85_BYTES`. pypdf parses no more than
     :data:`_MAX_PARSED` operands, operators and elements of arrays and
-    dictionaries, a content stream's each time it is interpreted, bytes
+    dictionaries, a content stream's each time it is interpreted, those of
+    what a reference names each time it is followed, bytes
     its reader module passes over one at a time, fields of the entries of
     a cross-reference stream and bytes read again of an object stream, reads
     no more than :data:`_MAX_LINES_BACK` lines backwards from the end of

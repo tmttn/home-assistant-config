@@ -55,9 +55,7 @@ from datetime import date
 
 import aiohttp
 
-from ..const import (
-    WELCOME_CREDIT_PRO_RATA,
-)
+from ..const import CONNECTION_KVA_TIERS, WELCOME_CREDIT_PRO_RATA
 from ._rates import Contract, EnergyRates, InjectionRates
 from ._vat_basis import vat_basis
 
@@ -183,7 +181,14 @@ def brussels_sibelga_overlay(
     :func:`_parse.parse_brussels_osp`) are supplier-specific: some cards
     print a single databeheer line, others sum a measurement and a
     fixed-term charge, so the caller computes them and passes them in.
+
+    Every Brussels card prints the levy of all eight connection tiers, so a
+    card one of them was not read off is refused: it would bill the homes on
+    that tier no levy at all, without a word.
     """
+    unread = [tier for tier in CONNECTION_KVA_TIERS if tier not in (osp_by_tier or ())]
+    if unread:
+        raise ExtractorError(f"Sibelga: no public service levy read for {unread}")
     return DsoOverlay(
         distribution_single=mono / 100.0,
         distribution_peak=peak / 100.0,
@@ -230,6 +235,11 @@ class TaxOverlay:
     # billed it beside its energy row: that leg leaves it out, so the figure of
     # the newest card printing it is put back (``cohort_green.green_cost_beside``).
     renewables_in_energy: bool = False
+    # True when the card's prices include the renewables figure above, which
+    # the parser took back out of them: TotalEnergies' cards from October 2026.
+    # A contract signed on it holds the price it printed, so this figure with
+    # the rate (``cohort_green``), not each later card's.
+    renewables_signed: bool = False
     region_connection_fee: float = 0.0
     # True when the card is Walloon but prints no connection-fee row, so the
     # fee above is a stand-in rather than a reading. Wallonia still levies it
@@ -288,6 +298,44 @@ class TaxOverlay:
 
 
 @dataclass(frozen=True, kw_only=True)
+class LoyaltyDiscount:
+    """A share of the energy cost a card takes off for a customer it keeps, who
+    pays by direct debit: Luminus's "24 mois apres la date de debut, une
+    reduction annuelle recurrente de 10 % sur les couts energetiques de votre
+    consommation annuelle"."""
+
+    # Whole months after the contract's start, from which it applies until the
+    # card's next one does.
+    after_months: int
+    # Of the price of the energy alone, "prix unitaire de l'energie, hors
+    # redevance fixe", as a fraction and so on no VAT basis.
+    pct_of_energy: float
+    # "non-valable sur un compteur exclusif nuit", which the cards up to
+    # September 2026 say.
+    excludes_night_meter: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class MinimumFee:
+    """The standing charge a card has a customer who leaves early pay, whatever
+    the days supplied: OCTA+'s "sauf si le contrat prend fin endeans les 6
+    premiers mois qui suivent son commencement, auquel cas la redevance est
+    facturee pour une periode de 6 mois"."""
+
+    # The months of it that are owed once supply began.
+    months: int
+    # From every anniversary again: Mega's "payee par annee de contrat
+    # entamee".
+    each_year: bool = False
+    # Counted from the household's first contract with the supplier, "dat men
+    # klant is" at energie.be, and not from the start of this one.
+    new_customer: bool = False
+    # Owed for another product of the supplier too: Elegant's "eveneens
+    # verschuldigd indien de Klant een nieuwe overeenkomst aangaat bij Elegant".
+    on_change: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
 class SupplierSnapshot:
     """Everything extracted from one supplier's tariff card.
 
@@ -343,34 +391,41 @@ class SupplierSnapshot:
     # WHEN that credit lands, which is the rule its own card states:
     #
     #   "pro_rata"    accrued by the day across the first subscription year
-    #                 and capped at what that period charged for energy, the
-    #                 standing charge and the green contribution.
-    #                 EnergyVision's footnote from July 2026.
+    #                 as EnergyVision's footnote says from July 2026.
     #   "anniversary" a lump granted on the invoice once a full year has been
     #                 consumed without interruption. Frank Energie's
     #                 Dynamisch Korting: "De korting wordt toegekend via de
     #                 factuur na een jaar ononderbroken verbruik", and
     #                 EnergyVision's footnote on its cards up to June 2026.
     #
-    # The pro-rata kind always carries its cap. A lump carries one only where
-    # the card states it, which ``welcome_credit_lump_capped`` says.
+    # Either carries a cap only where the card states it, which
+    # ``welcome_credit_lump_capped`` says.
     welcome_credit_kind: str = WELCOME_CREDIT_PRO_RATA
-    # True when the card holds an anniversary lump to what the first year
-    # charged for the components the credit may come off, as the pro-rata kind
-    # always is. EnergyVision's April to June 2026 cards state it beside their
-    # anniversary rule: "Indien de som van deze componenten lager is dan de
+    # True when the card holds the credit to what the first year charged for
+    # the components it may come off: energy, the standing charge and the green
+    # contribution. EnergyVision's April to September 2026 cards state it: "Indien de som van deze componenten lager is dan de
     # vermelde welkomstkorting, wordt de korting beperkt tot maximaal het
     # bedrag van deze som". Its cards before April pay the same lump without
-    # that sentence, and Frank's state none. Read on the anniversary kind only,
-    # and resolved into ``welcome_credit_cap_eur`` on that year's own charges
-    # by a walk that can price it (``fees.lump_held_to_first_year``).
+    # that sentence, and Frank's and Mega's state none. A lump's is resolved
+    # into ``welcome_credit_cap_eur`` on that year's own charges by a walk that
+    # can price it (``welcome_credit.lump_held_to_first_year``); a credit paid
+    # by the day is held to the days it covers.
     welcome_credit_lump_capped: bool = False
+    # True when a contract left within the credit's year is granted the rest of
+    # it on its closing bill. Mega's Cosy Fixed since November 2026: "accordee
+    # integralement et une seule fois par contrat ... le solde eventuel etant
+    # accorde lors de la premiere facture de regularisation periodique ou, si
+    # celle-ci intervient plus tot, lors de la facture de cloture". A contract
+    # that runs on is granted it all within the year either way, and the day of
+    # its first settlement bill is not known, so there it accrues by the day.
+    welcome_credit_rest_on_leaving: bool = False
     # What the supplier takes off the YEARLY STANDING CHARGE when the customer
     # pays by direct debit, in EUR/year, or None where the card offers no such
-    # reduction, which is every card but Brusol's Groene stroom today. Read
-    # off the card like every other euro: "De vaste vergoeding bedraagt
-    # 250 EUR. Indien je kiest voor domiciliering dan krijg je een extra
-    # korting van 20 EUR, zodat je totale vaste vergoeding 230 EUR bedraagt."
+    # reduction, which is every card but Brusol's Groene stroom's of January
+    # to September 2026. Read off the card like every other euro: "De vaste
+    # vergoeding bedraagt 250 EUR. Indien je kiest voor domiciliering dan
+    # krijg je een extra korting van 20 EUR, zodat je totale vaste vergoeding
+    # 230 EUR bedraagt."
     #
     # Held as the REDUCTION rather than the reduced fee, so it cannot silently
     # disagree with ``yearly_fixed_fee`` beside it, and so the extractor can
@@ -457,7 +512,7 @@ class SupplierSnapshot:
     # "La ristourne vous est uniquement accordee apres DOUZE mois
     # ininterrompus de consommation ... et octroyee sur la premiere facture de
     # regularisation apres cette periode". Twelve unless the card says
-    # otherwise, which Mega's Zen Fixed and Smart Flex do: they say fourteen.
+    # otherwise, as Mega's Zen Fixed and Smart Flex did for months: fourteen.
     #
     # Only WHEN it is paid. The amount stays measured over the first year,
     # which is a different sentence on the same card, so this moves the lump
@@ -468,8 +523,8 @@ class SupplierSnapshot:
     # injectez de l'energie, en regime de commercialisation contrainte, vous
     # pouvez egalement beneficier d'un bonus de 1,06 c EUR/kWh (TVA de 6%
     # incluse) ... pour votre injection sur le reseau de distribution pour
-    # votre premiere annee de souscription", on every Mega card with a feed-in
-    # formula. In EUR/kWh of the first year's export, on the card's basis.
+    # votre premiere annee de souscription", on most Mega cards. In EUR/kWh of
+    # the first year's export, on the card's basis.
     #
     # Only a household whose feed-in is SOLD earns it, which is the injection
     # regime: under compensation the meter nets the export and no feed-in
@@ -499,6 +554,21 @@ class SupplierSnapshot:
     # ``signing_month_snapshot`` withholds such a credit from any contract
     # whose card month is not this one.
     welcome_credit_signing_month: date | None = None
+    # True when the card grants the credit to new customers alone: Luminus's
+    # "En tant que nouveau client, vous beneficiez d'une remise de 675 kWh",
+    # which its own site sets apart from "si vous etes deja client et que vous
+    # passez a un autre tarif". Other suppliers name the customers they have
+    # too, or ask only for a new contract. ``snapshot_resolve`` settles it for
+    # the entry and clears the flag, like the meter's above.
+    welcome_credit_new_customers: bool = False
+    # What the card takes off the energy cost of a customer it keeps, by the
+    # months since the contract started: Luminus's Comfy, Comfy+, ComfyFlex and
+    # ComfyFlex+. Empty on every other card. Who it is owed to is a fact about
+    # the entry, which ``entry_answers.resolve_loyalty`` settles.
+    loyalty_discounts: tuple[LoyaltyDiscount, ...] = ()
+    # What a customer who leaves early owes of the standing charge
+    # (``fees.minimum_fee_share``), None where the card bills it by the day.
+    minimum_fee: MinimumFee | None = None
     # The year of the network tariffs the card prints, where its reader knows
     # it is an earlier one than the card's own: Belvus's cards of January to
     # April 2026 print Fluvius's 2025 table. A month of a later year is billed
@@ -598,8 +668,9 @@ class SupplierExtractor:
     # The card in force on one day, for a supplier that issued more than one
     # card within a month: the signing card of a household that names the day
     # it signed (``signing_card.py``). None for a month with one card, which
-    # the month's own card then answers, and a transient failure raises. None
-    # here where no month of the supplier has more than one card.
+    # the month's own card then answers for good, so any failure raises. None
+    # here for a supplier read by the month alone, which Elegant is by choice
+    # though it issued three cards in March 2026 (docs/providers/elegant.md).
     fetch_on_day: ArchivedSnapshotFetcher | None = None
     # Whether ``fetch_for_month`` settles a month-indexed month on the card
     # that follows it, and flags it provisional until that card is out
@@ -636,6 +707,12 @@ class SupplierExtractor:
     # base du prix du marche de l'electricite de ce mois-ci"), which an entry
     # with a day-ahead source computes (``month_registers.py``).
     month_registers: bool = False
+    # Set where every customer on a product is billed the card of the month,
+    # whenever they signed: the social tariff, one card for every protected
+    # customer, and Wase Wind, whose cards apply to what is drawn and fed in
+    # over the year they name. No signing card then holds a price
+    # (``providers.holds_signing_card``).
+    one_card_for_all: bool = False
     # Set when the supplier has announced it is leaving the residential
     # market: the date its contracts stop being supplied, and the registry
     # id of the supplier taking them over. Two effects, both deliberate:
@@ -689,6 +766,14 @@ class SupplierExtractor:
 
 class ExtractorError(Exception):
     """Raised when a supplier's source cannot be fetched or parsed."""
+
+
+def no_card_listed(url: str, message: str, others: object) -> ExtractorError:
+    """The error for a product ``url``, its supplier's listing, links no card
+    of: a card missing while the listing links ``others`` of the supplier's,
+    said as the 404 it amounts to (``_pdf.is_missing_card_error``), and a
+    listing this version no longer reads where it links none."""
+    return ExtractorError(f"HTTP 404 fetching {url}: {message}" if others else message)
 
 
 class CardNotReadableError(ExtractorError):

@@ -34,7 +34,8 @@ through the module so a test that patches one there reaches this code too.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import asyncio
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -62,6 +63,27 @@ from .meter_faults import (
     _total_stands_in,
 )
 from .year_ahead import last_year
+
+# Hours priced between two turns of the event loop. A walk prices up to a year
+# of them in one coroutine on Home Assistant's own loop, and a day at a time
+# keeps each turn to a few milliseconds.
+_HOURS_PER_TURN = 24
+
+
+async def _in_turns(hours: Collection[datetime]) -> AsyncIterator[datetime]:
+    """``hours`` one by one, handing the event loop a turn every day of them.
+
+    No walk awaits anything that actually waits once the month cards are
+    cached, so each held the loop from its first hour to its last: the whole
+    of Home Assistant stood still for as long as a backfill ran or a ranking
+    priced the year of each contract billed on the spot, and a task cancelled
+    on unload could not stop until the pass was over.
+    """
+    for index, hour in enumerate(hours):
+        if index and not index % _HOURS_PER_TURN:
+            await asyncio.sleep(0)
+        yield hour
+
 
 # The fewest past days a side must have moved on before it can count as read
 # once a day. A real hourly feed-in meter moves in a single hour on a dull
@@ -223,9 +245,7 @@ class MeteredSides:
     injection did not report stays billed on consumption without its feed-in.
     ``silent`` names the sensors of the side that went silent, for the
     Repairs card: of a register pair, the halves that did
-    (:func:`_silent_sensors`). ``silent_hours`` are the hours it did not
-    report that the comparison acted on: a silent injection side's, billed
-    without their feed-in, a silent consumption side's, left out of both.
+    (:func:`_silent_sensors`).
 
     ``injection_as_read`` is the injection side before the comparison, for
     the feed-in credit added to the per-day walk, which compares the two
@@ -239,7 +259,6 @@ class MeteredSides:
     injection_as_read: MeteredHours = field(
         default_factory=lambda: MeteredHours({}, ())
     )
-    silent_hours: frozenset[datetime] = frozenset()
 
 
 async def _metered_sides(
@@ -255,6 +274,9 @@ async def _metered_sides(
     not go silent, since today is after the silence.
     """
     cons = await _metered_hourly_kwh(hass, entry, "consumption", start, end)
+    # Each side sorts a year of hours into days, which waits on nothing once
+    # the reads are held: the event loop gets its turn between the two.
+    await asyncio.sleep(0)
     inj = (
         await _metered_hourly_kwh(hass, entry, "injection", start, end)
         if _bills_injection(entry)
@@ -293,7 +315,6 @@ async def _metered_sides(
         ),
         silent,
         inj,
-        frozenset(both if side == "consumption" else feed_in),
     )
 
 

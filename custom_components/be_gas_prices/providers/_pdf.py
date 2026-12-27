@@ -115,14 +115,14 @@ def is_transient_fetch_error(message: str) -> bool:
     one (parse error, 404, non-PDF payload) that needs a code fix.
 
     The fetch helpers in this module wrap aiohttp surface errors with three
-    stable prefixes: ``network error fetching`` (timeout / reset / DNS),
-    ``storage error fetching`` (the object store behind the url refused the
-    read) and ``HTTP <status>``. A bare ``network error`` is always
-    transient. Among HTTP statuses, 5xx plus 408 / 429 / 403 are transient
-    (the Cloudflare-fronted suppliers intermittently answer an otherwise
-    healthy resource with a 403 anti-bot challenge or a 429 that succeeds
-    on retry); 404 / 410 mean the card was renamed or withdrawn and must
-    fail fast.
+    stable prefixes: ``network error fetching`` (timeout / reset / DNS, or a
+    web page that links nowhere), ``storage error fetching`` (the object
+    store behind the url refused the read) and ``HTTP <status>``. A bare
+    ``network error`` is always transient. Among HTTP statuses, 5xx plus
+    408 / 429 / 403 are transient (the Cloudflare-fronted suppliers
+    intermittently answer an otherwise healthy resource with a 403 anti-bot
+    challenge or a 429 that succeeds on retry); 404 / 410 mean the card was
+    renamed or withdrawn and must fail fast.
     """
     if message.startswith("network error fetching"):
         return True
@@ -289,11 +289,21 @@ async def read_capped(resp: aiohttp.ClientResponse, url: str, limit: int | None 
 _CHARSETS = frozenset({"utf-8", "iso8859-1", "cp1252", "ascii"})
 
 
-def _charset(declared: str | None) -> str:
-    """The codec a body that declares ``declared`` is decoded in."""
+# Where a Content-Type names its charset. aiohttp's own reading of the header
+# raises an IndexError on a parameter ending in "*", and takes seconds on
+# thousands of semicolons.
+_CHARSET_RE = re.compile(r";\s*charset\s*=\s*[\"']?([\w.:-]{1,40})", re.IGNORECASE)
+_MAX_CONTENT_TYPE = 256
+
+
+def _charset(content_type: str) -> str:
+    """The codec a body sent as ``content_type`` is decoded in."""
+    declared = _CHARSET_RE.search(content_type[:_MAX_CONTENT_TYPE])
+    if declared is None:
+        return "utf-8"
     try:
-        name = codecs.lookup(declared or "utf-8").name
-    except LookupError:
+        name = codecs.lookup(declared.group(1)).name
+    except (LookupError, ValueError):
         # A charset Python does not know, such as "utf8mb4".
         return "utf-8"
     return name if name in _CHARSETS else "utf-8"
@@ -309,7 +319,41 @@ async def read_text_capped(resp: aiohttp.ClientResponse, url: str, limit: int | 
     rather than raised as a UnicodeDecodeError.
     """
     payload = await read_capped(resp, url, MAX_TEXT_BYTES if limit is None else limit)
-    return payload.decode(_charset(resp.charset), errors="replace")
+    return payload.decode(_charset(resp.headers.get("Content-Type", "")), errors="replace")
+
+
+# A web page, told from an API's answer, a script and an XML document. The
+# runs of blanks here and below are possessive, so a long one is gone
+# through once.
+_WEB_PAGE_RE = re.compile(r"\s*+<(?:!doctype\s++)?+html\b", re.IGNORECASE)
+# An address a web page refers to: a link, a script, an image, or the page a
+# refresh goes on to. A fragment of the page itself, and data or a script
+# written out in it, are none.
+_ADDRESS_RE = re.compile(
+    r"""\b(?:href|src|url)\s*+=\s*+["']?+\s*+(?!data:|javascript:|#)[^\s"'>]""", re.IGNORECASE
+)
+
+
+# A page that asks for itself again, as a bot check does to let a visitor
+# through. A refresh that goes on to another page names its address.
+_RELOADS_RE = re.compile(
+    r"""\blocation\.reload\s*+\(|\bhttp-equiv\s*+=\s*+["']?+refresh\b""", re.IGNORECASE
+)
+# What fetch_text's message ends with for a page that links nowhere and does
+# not reload itself: the site turned the reader away.
+TURNED_AWAY = "the site sent a page without links, such as a refusal"
+
+
+def _links_nowhere(body: str) -> bool:
+    """Whether ``body`` is a web page without a single address in it.
+
+    A supplier's page has a menu, scripts and images: of the 44 the
+    integration read on 24 December 2026 none held fewer than 35 addresses.
+    The bot check that the sites of Sparki, Trevion and the CWaPE sent
+    GitHub's machines at Amazon that month, under a success status and in
+    place of the page asked for, held none.
+    """
+    return _WEB_PAGE_RE.match(body) is not None and _ADDRESS_RE.search(body) is None
 
 
 # Redirects followed in a row at most. On 6 November 2026 none of the 200
@@ -718,11 +762,9 @@ async def head_freshness_key(
         return None
 
 
-async def head_or_raise(
-    session: aiohttp.ClientSession, url: str, *, timeout: int = 10
-) -> str | None:
-    """HEAD ``url`` and return its ``Last-Modified``, or None when it sends
-    none, raising the way the fetch helpers do when it fails.
+async def head_headers(session: aiohttp.ClientSession, url: str) -> Mapping[str, str]:
+    """HEAD ``url`` and return the answer's headers, raising the way the
+    fetch helpers do when it fails.
 
     For a lookup that asks for names before it downloads one. ``HTTP
     <status>`` at 400 and above and ``network error fetching`` on a client
@@ -731,12 +773,18 @@ async def head_or_raise(
     answers None to both.
     """
     try:
-        async with checked_request(session, url, timeout=timeout, head=True) as resp:
+        async with checked_request(session, url, timeout=10, head=True) as resp:
             if resp.status >= 400:
                 raise ExtractorError(f"HTTP {resp.status} fetching {shown_url(url)}")
-            return resp.headers.get("Last-Modified")
+            return resp.headers
     except (aiohttp.ClientError, TimeoutError) as err:
         raise ExtractorError(f"network error fetching {shown_url(url)}: {error_text(err)}") from err
+
+
+async def head_or_raise(session: aiohttp.ClientSession, url: str) -> str | None:
+    """The ``Last-Modified`` of :func:`head_headers`, or None when ``url``
+    sends none."""
+    return (await head_headers(session, url)).get("Last-Modified")
 
 
 def printed_vat_rate(text: str, *patterns: str | re.Pattern[str]) -> float | None:
@@ -836,9 +884,11 @@ async def fetch_text(
     ``limit`` bytes, :data:`MAX_TEXT_BYTES` unless the caller sizes its own.
 
     Raises :class:`ExtractorError` on any HTTP non-2xx, network error,
-    or aiohttp client failure. Use for HTML listing / index pages and
-    other plain-text sources; reach for :func:`fetch_pdf_text` (or its
-    layout variant) when the body is expected to be a PDF.
+    or aiohttp client failure, and on a web page that links nowhere, such as
+    a bot check or a refusal in place of the page asked for. Use for HTML
+    listing / index pages and other plain-text sources; reach for
+    :func:`fetch_pdf_text` (or its layout variant) when the body is expected
+    to be a PDF.
 
     ``params`` is passed straight to :meth:`aiohttp.ClientSession.get`
     for endpoints that carry their query in the URL string (a CMS query,
@@ -862,6 +912,13 @@ async def fetch_text(
             if resp.status >= 400:
                 raise ExtractorError(f"HTTP {resp.status} fetching {shown_url(url)}")
             body = await read_text_capped(resp, url, limit)
+            if _links_nowhere(body):
+                # The page asked for was not seen, which a retry may get past.
+                bot_check = "the site sent a page that only reloads itself, such as a bot check"
+                raise ExtractorError(
+                    f"network error fetching {shown_url(url)}: "
+                    f"{bot_check if _RELOADS_RE.search(body) else TURNED_AWAY}"
+                )
             # Only a success is memoised. A failure is re-attempted by the
             # next caller, which is what the negative cache one layer up is
             # for; caching it here would give it a second, untracked lifetime.

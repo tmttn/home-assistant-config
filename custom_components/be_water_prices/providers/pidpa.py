@@ -109,7 +109,7 @@ from bs4 import BeautifulSoup, Tag
 from .._phantom_blocklists import PIDPA_UNSERVABLE_SLUGS as _UNSERVABLE_COMMUNE_SLUGS
 from ..const import DEFAULT_VAT_RATE, REGION_FLANDERS
 from ._flanders import build_flanders_tariff, leg_total
-from ._html import fetch_and_parse, fetch_html
+from ._html import fetch_and_parse, fetch_html, own_text, parse_page, table_rows
 from ._pdf import fetch_pdf_text_layout, to_float
 from .base import (
     CommuneOption,
@@ -371,43 +371,15 @@ def _is_huishoudelijk_year_tab(div: Tag, *, year: int) -> bool:
     return False
 
 
-def _find_year_table(soup: BeautifulSoup, *, year: int) -> Tag | None:
+def _find_year_table(soup: BeautifulSoup, *, year: int) -> list[list[str]] | None:
+    """The rows of the ``year`` tab's tariff table."""
     for div in soup.find_all("div", class_="tariff-tab-content"):
         if not _is_huishoudelijk_year_tab(div, year=year):
             continue
         for table in div.find_all("table"):
-            if "Integrale waterprijs" in table.get_text(" ", strip=True):
-                return table
+            if "Integrale waterprijs" in own_text(table):
+                return table_rows(table)
     return None
-
-
-_YEAR_TAB_RE = re.compile(r"-tab-(\d{4})$")
-
-
-def _find_latest_year_table(soup: BeautifulSoup, *, before: int) -> tuple[Tag, int] | None:
-    """Return the (table, year) of the highest huishoudelijk year tab up to ``before``.
-
-    Used as a Jan 1 rollover fallback, mirroring the multi-year PDF path,
-    so a per-commune install does not go blank before Pidpa publishes the
-    new-year tab. A tab dated past the year asked for is not a fallback
-    for it: with no tab for this year, next year's card would otherwise
-    be served as this year's.
-    """
-    best: tuple[Tag, int] | None = None
-    for div in soup.find_all("div", class_="tariff-tab-content"):
-        match = _YEAR_TAB_RE.search(str(div.get("id") or ""))
-        if match is None:
-            continue
-        year = int(match.group(1))
-        if year > before or (best is not None and year <= best[1]):
-            continue
-        if not _is_huishoudelijk_year_tab(div, year=year):
-            continue
-        for table in div.find_all("table"):
-            if "Integrale waterprijs" in table.get_text(" ", strip=True):
-                best = (table, year)
-                break
-    return best
 
 
 def parse_commune_tariff(
@@ -424,42 +396,35 @@ def parse_commune_tariff(
     """
     target = year or belgian_today().year
     asked = target
-    soup = BeautifulSoup(html, "html.parser")
-    table = _find_year_table(soup, year=target)
-    if table is None and year is None:
+    soup = parse_page(html)
+    rows = _find_year_table(soup, year=target)
+    if rows is None and year is None:
         # Production path (year not pinned): the page tops out at the
         # current year, so in the Jan 1 window before Pidpa publishes the
-        # new-year tab, fall back to the latest tab present and serve the
-        # still-in-force prior-year rates -- mirroring the PDF path -- so a
-        # fresh per-commune install does not go blank. An explicitly
-        # requested year that is absent stays an error.
-        fallback = _find_latest_year_table(soup, before=target)
-        if fallback is not None:
-            table, fallback_year = fallback
+        # new-year tab, last year's stands in, so a fresh per-commune
+        # install does not go blank. Only last year's: the page keeps every
+        # tab since 2018, and one cut short would offer those. An
+        # explicitly requested year that is absent stays an error.
+        rows = _find_year_table(soup, year=target - 1)
+        if rows is not None:
             # The commune is the household's town: the integration
             # scrubs it everywhere it is published, so it does not go
             # into the log either.
             _LOGGER.warning(
-                "Pidpa per-commune page does not list %d; falling back to %d",
-                target,
-                fallback_year,
+                "Pidpa per-commune page does not list %d; falling back to %d", target, target - 1
             )
-            target = fallback_year
-    if table is None:
+            target -= 1
+    if rows is None:
         raise ExtractorError(
             f"could not locate Pidpa huishoudelijk {target} table for commune {commune_slug!r}"
         )
 
-    rows = table.find_all("tr")
     # Layout (5 rows): header / vastrecht / korting / basistarief / comforttarief.
     if len(rows) < 5:
         raise ExtractorError(
             f"Pidpa per-commune table for {commune_slug!r} has {len(rows)} rows; expected 5"
         )
-    vastrecht_cells = rows[1].find_all(["th", "td"])
-    korting_cells = rows[2].find_all(["th", "td"])
-    basis_cells = rows[3].find_all(["th", "td"])
-    comfort_cells = rows[4].find_all(["th", "td"])
+    vastrecht_cells, korting_cells, basis_cells, comfort_cells = rows[1:5]
     # 5 columns: label / drinkwater / afvoer / zuivering / integrale.
     if any(len(cells) < 5 for cells in (vastrecht_cells, korting_cells)) or (
         len(basis_cells) < 4 or len(comfort_cells) < 4
@@ -467,24 +432,24 @@ def parse_commune_tariff(
         raise ExtractorError(f"Pidpa per-commune table columns malformed for {commune_slug!r}")
     fixed: list[float] = []
     for cells, label in ((vastrecht_cells, "vastrecht"), (korting_cells, "korting")):
-        if label not in cells[0].get_text(" ", strip=True).lower():
+        if label not in cells[0].lower():
             raise ExtractorError(f"Pidpa {label} row is not where it was for {commune_slug!r}")
-        amounts = [_ex_vat_amount(cell.get_text(" ", strip=True)) for cell in cells[1:5]]
+        amounts = [_ex_vat_amount(cell) for cell in cells[1:5]]
         fixed.append(leg_total(UTILITY_ID, target, label, amounts[:3], amounts[3]))
     vastrecht, korting = fixed
     # The integrale vastrecht cell prints its VAT-inclusive twin, whole
     # euros both, which gives the VAT rate the card bills.
-    twin = _WITH_VAT_AMOUNT_RE.search(vastrecht_cells[4].get_text(" ", strip=True))
+    twin = _WITH_VAT_AMOUNT_RE.search(vastrecht_cells[4])
     if twin is None:
         raise ExtractorError(
             f"Pidpa vastrecht carries no VAT-inclusive figure for {commune_slug!r}"
         )
     vat = vat_from_pair("Pidpa", vastrecht, to_float(twin.group(1)))
 
-    drink_basis = _ex_vat_amount(basis_cells[1].get_text(" ", strip=True))
-    afvoer_basis = _ex_vat_amount(basis_cells[2].get_text(" ", strip=True))
-    zuivering_basis = _ex_vat_amount(basis_cells[3].get_text(" ", strip=True))
-    drink_comfort = _ex_vat_amount(comfort_cells[1].get_text(" ", strip=True))
+    drink_basis = _ex_vat_amount(basis_cells[1])
+    afvoer_basis = _ex_vat_amount(basis_cells[2])
+    zuivering_basis = _ex_vat_amount(basis_cells[3])
+    drink_comfort = _ex_vat_amount(comfort_cells[1])
     if abs(drink_comfort - 2.0 * drink_basis) > 0.01:
         raise ExtractorError(
             f"Pidpa drinkwater comforttarief {drink_comfort} is not 2× basistarief"
@@ -496,7 +461,7 @@ def parse_commune_tariff(
     # wrong column, and a Flanders-wide constant would need re-pinning
     # every January.
     if len(basis_cells) >= 5:
-        integrale = _ex_vat_amount(basis_cells[4].get_text(" ", strip=True))
+        integrale = _ex_vat_amount(basis_cells[4])
         if abs(drink_basis + afvoer_basis + zuivering_basis - integrale) > 0.0001:
             raise ExtractorError(
                 f"Pidpa rows {drink_basis} + {afvoer_basis} + {zuivering_basis} do not add "

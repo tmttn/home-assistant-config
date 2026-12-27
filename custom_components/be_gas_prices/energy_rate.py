@@ -43,7 +43,14 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.json import JsonValueType
 
 from .bill import bill_month, month_key
-from .bill_cost import _failed, _invalid, earliest_bill_day, signing_month_not_read
+from .bill_check import ENERGY
+from .bill_cost import (
+    _failed,
+    _invalid,
+    earliest_bill_day,
+    signing_month_not_read,
+    terms_not_held,
+)
 from .contract_periods import belgian_today, card_key_due, published_months, signing_keys_due
 from .pricing import PricingError
 from .providers._pdf import shown_text
@@ -76,9 +83,9 @@ def check_months(coordinator: GasCoordinator, start: date, end: date, today: dat
     latest = _months_after(month_key(today), MONTHS_AHEAD)
     if month_key(end) > latest:
         raise _invalid("rate_end_too_late", latest=latest)
-    switched = coordinator.switch_day()
-    if switched is not None and start < switched:
-        raise _invalid("window_before_switch", switched=switched.isoformat())
+    began = coordinator.contract_day()
+    if began is not None and start < began:
+        raise _invalid("window_before_switch", switched=began.isoformat())
 
 
 async def energy_rates(
@@ -86,8 +93,9 @@ async def energy_rates(
 ) -> dict[str, JsonValueType]:
     """The energy price of every month from ``start``'s to ``end``'s, in EUR
     per kWh VAT included, with whether it is final and whether the month
-    was priced on the card in hand rather than its own, and the signing
-    month whose card could not be read just now, if any."""
+    was priced on the card in hand rather than its own, the signing month
+    whose card could not be read just now, if any, and the months priced
+    without the figures the contract was signed at."""
     today = dt_util.now().date()
     check_months(coordinator, start, end, today)
     snapshot = coordinator._snapshot
@@ -143,11 +151,16 @@ async def energy_rates(
                 "stand_in_card": month < current and card is not own,
             }
         )
+    own_card: list[JsonValueType] = []
+    if ENERGY in terms_not_held(coordinator, due):
+        own_card.extend(months)
     return {
         "start": start.isoformat(),
         "end": end.isoformat(),
         # The month the contract was signed in, where reading its card failed
         # just now: no rate is then on the contract's signed figures.
         "signing_month_not_read": signing_month_not_read(coordinator, due),
+        # Nor where nobody holds that card, whose figures were not typed.
+        "months_on_own_card": own_card,
         "months": rates,
     }

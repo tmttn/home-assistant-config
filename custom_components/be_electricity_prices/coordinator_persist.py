@@ -150,6 +150,7 @@ class _PersistMixin:
     _snapshot: SupplierSnapshot | None
     _snapshot_fetched_at: datetime | None
     _snapshot_probe_key: str | None
+    _snapshot_read_on: str | None
     _snapshot_raw: SupplierSnapshot | None
     _spot_cache: dict[datetime, float]
     _stale_snapshot: dict[str, Any] | None
@@ -171,7 +172,7 @@ class _PersistMixin:
         # one mixin composed anywhere else is the profiles mixin, which the
         # spots mixin extends.
         def _prune_historical_spots(self) -> None: ...
-        def _restore_read_by_ocr(self, blob: dict[str, Any]) -> None: ...
+        def _restore_origin(self, blob: dict[str, Any]) -> None: ...
         def _set_snapshot(self, snap: SupplierSnapshot | None) -> None: ...
 
     async def async_load_persistent(self) -> None:
@@ -236,7 +237,7 @@ class _PersistMixin:
                 self._snapshot_probe_key = (
                     cached_probe if isinstance(cached_probe, str) else None
                 )
-                self._restore_read_by_ocr(snap)
+                self._restore_origin(snap)
             except (KeyError, ValueError, TypeError) as err:
                 _LOGGER.warning(
                     "discarding cached snapshot for %s: %s",
@@ -323,8 +324,8 @@ class _PersistMixin:
                     restored,
                     self.entry.entry_id,
                 )
-        # The card of the day the contract was signed, where the entry names
-        # it (``signing_card``), behind the same gate.
+        # The card of the day the contract was signed on or by
+        # (``signing_card``), behind the same gate.
         stored_days = stored.get("signing_cards")
         if isinstance(stored_days, dict) and not tuple_mismatch:
             restore_signing_rows(self.hass, *self._supplier_tuple, stored_days)
@@ -675,6 +676,10 @@ class _PersistMixin:
                 # Restored with the card, so a restart keeps saying where the
                 # figures came from until a readable card lands.
                 payload["snapshot"]["_read_by_ocr"] = True
+            if self._snapshot_read_on is not None:
+                # The day its supplier last confirmed the card, where that is
+                # not the day it is dated (_card_read_on).
+                payload["snapshot"]["_read_on"] = self._snapshot_read_on
             payload["snapshot"] = _keep_written_stamp(
                 payload["snapshot"],
                 None
@@ -772,7 +777,9 @@ class _PersistMixin:
         # write. The copy kept here is the payload itself, which nothing
         # mutates afterwards: it is rebuilt from scratch each time. Kept only
         # once it is on disk, so a write the Store failed is tried again.
-        if payload == self._saved_payload:
+        # Asked again too: the entry may have been removed, and its store with
+        # it, while the costs before this were written.
+        if payload == self._saved_payload or self._unloaded:
             return
         if await self._store.async_save_checked(payload):
             self._saved_payload = payload
@@ -867,6 +874,7 @@ def _daily_compare_to_dict(result: Any) -> dict[str, Any]:
         "priced": result.priced,
         "total": result.total,
         "inputs": result.inputs,
+        "basis": result.basis,
         "rows": [
             {
                 "label": row.label,
@@ -880,6 +888,8 @@ def _daily_compare_to_dict(result: Any) -> dict[str, Any]:
                 "direct_debit_assumed": row.direct_debit_assumed,
                 "profile_missing": row.profile_missing,
                 "day_ahead_missing": row.day_ahead_missing,
+                "dynamic": row.dynamic,
+                "ytd_gap": row.ytd_gap,
             }
             for row in result.rows
         ],
@@ -920,7 +930,8 @@ def _daily_compare_from_dict(blob: dict[str, Any]) -> Any | None:
     if not isinstance(priced, int) or not isinstance(total, int):
         return None
     inputs = blob.get("inputs", "")
-    if not isinstance(inputs, str):
+    basis = blob.get("basis", "")
+    if not isinstance(inputs, str) or not isinstance(basis, str):
         return None
     raw_rows = blob.get("rows")
     if not isinstance(raw_rows, list):
@@ -930,6 +941,7 @@ def _daily_compare_from_dict(blob: dict[str, Any]) -> Any | None:
         if not isinstance(raw, dict):
             return None
         label, annual = raw.get("label"), raw.get("annual")
+        gap = raw.get("ytd_gap")
         ytd, status, is_own = raw.get("ytd"), raw.get("status", ""), raw.get("is_own")
         if not isinstance(label, str) or not isinstance(status, str):
             return None
@@ -939,6 +951,10 @@ def _daily_compare_from_dict(blob: dict[str, Any]) -> Any | None:
             return None
         if not isinstance(is_own, bool):
             return None
+        if "ytd_gap" not in raw:
+            # Stored by a version that billed a year on whatever card and
+            # index it had and did not say so.
+            ytd = None
         rows.append(
             RankedRow(
                 label=label,
@@ -954,6 +970,8 @@ def _daily_compare_from_dict(blob: dict[str, Any]) -> Any | None:
                 direct_debit_assumed=raw.get("direct_debit_assumed") is True,
                 profile_missing=raw.get("profile_missing") is True,
                 day_ahead_missing=raw.get("day_ahead_missing") is True,
+                dynamic=raw.get("dynamic") is True,
+                ytd_gap=gap if isinstance(gap, str) else "",
             )
         )
     return DailyCompare(
@@ -963,4 +981,5 @@ def _daily_compare_from_dict(blob: dict[str, Any]) -> Any | None:
         total=total,
         ran_at=ran_at,
         inputs=inputs,
+        basis=basis,
     )

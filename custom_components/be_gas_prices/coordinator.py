@@ -32,8 +32,8 @@ gas meter out of the recorder, and prices the household on all of it.
 
 A card that cannot be fetched is never a reason to stop pricing: the last
 good one keeps serving, restored from the entry's store across a restart,
-and when there is none or it has gone stale the card archive stands in. The
-Repairs cards say when either happens.
+and when there is none, or it is over or a day unconfirmed, the card archive
+stands in. The Repairs cards say when the supplier's cannot be read.
 """
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import ssl
-from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -51,7 +50,7 @@ from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from . import (
@@ -89,14 +88,15 @@ from .const import (
 )
 from .contract_periods import (
     PeriodBilling,
+    contract_day,
     current_period_start,
     parse_date,
     periods_this_year,
-    switch_day,
 )
 from .coordinator_card import _CardMixin
 from .coordinator_data import CoordinatorData
 from .coordinator_inputs import _InputsMixin
+from .coordinator_refresh import _RefreshBase
 from .coordinator_store import _StoreMixin
 from .daily_ranking import DailyRanking, ranking_minute
 from .gas_meter import (
@@ -112,18 +112,12 @@ from .gas_meter import (
     statistic_kind,
 )
 from .issues import sync_issues
-from .month_cards import (
-    MonthCardCache,
-)
+from .month_cards import MonthCardCache
 from .pricing import PricingError, fixed_costs
 from .providers import get as get_extractor
 from .providers._pdf import shown_text
 from .providers._resolve import resolve_for_delivery, tier_for
-from .providers.base import (
-    IndexTable,
-    SupplierExtractor,
-    SupplierSnapshot,
-)
+from .providers.base import IndexTable, SupplierExtractor, SupplierSnapshot
 from .running_costs import (
     Household,
     RunningCosts,
@@ -150,7 +144,7 @@ _LOGGER = logging.getLogger(__name__)
 MIN_FETCH_INTERVAL = timedelta(minutes=15)
 
 
-class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinator[CoordinatorData]):
+class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, _RefreshBase):
     """Fetches the card, reads the meter and prices one household."""
 
     def __init__(
@@ -174,11 +168,14 @@ class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinato
         self._probe_key: str | None = None
         self._card_source = "live"
         # The card in hand stands in for the one of the month: restored from
-        # the Store, the card archive's latest row taken after a failure, or
-        # a withdrawn contract's last card.
+        # the Store, the card archive's latest row, or a withdrawn contract's
+        # last card.
         # Due at once, unlike a card read for the month, here or by the
         # card archive, which is due when it changes or ages.
         self._stand_in = False
+        # The store's card was read within the hour and could not price the
+        # household: priced again as it is, for setup's tick.
+        self._just_read = False
         self._force_refresh = False
         self._reread_last_card = False
         self._failures = 0
@@ -241,6 +238,8 @@ class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinato
         # made: one asked for since is still to be made (_make_forced_fetch).
         self._force_asked = 0
         self._force_made = 0
+        # The last refresh after the setup's own (_async_refresh).
+        self._refreshing: asyncio.Task[None] | None = None
         # When the last full tick began, on the event loop's clock: what
         # MIN_FETCH_INTERVAL counts from.
         self._last_fetch_at: float | None = None
@@ -260,6 +259,8 @@ class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinato
         self.price_history_day: date | None = None
         self.price_history_since: date | None = None
         self.price_history_settings = self._settings_digest(CONF_GAS_METER)
+        # What the store files the rest under, taken here for the same reason.
+        self._stored_for = self._store_labels()
         self._periods = PeriodBilling(self._months)
         self.unpriced_periods: list[str] = []
         # Those of them that supplied part of the running month.
@@ -323,64 +324,12 @@ class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinato
             for period, _first, _last in periods_this_year(self._data, today)
         )
 
-    def switch_day(self) -> date | None:
-        """The day the current contract took over from the last one recorded
-        at a switch, whatever its year, None when none is recorded."""
-        return switch_day(self._data)
+    def contract_day(self) -> date | None:
+        """The first day the current contract supplied, whatever its year,
+        None when the entry names none."""
+        return contract_day(self._data)
 
     # ---- the tick -------------------------------------------------------------
-
-    async def async_reprice(self, needed: Callable[[], bool]) -> None:
-        """A tick that prices again on the card, index and calorific values in
-        hand, the meter read, while ``needed`` says one still is: the one
-        setup starts once Home Assistant no longer waits on it, which reads
-        the meter its own tick left out, and the one the past months' cards
-        ask for once fetched. Whichever gets the lock first does the other's
-        work too, so a restart whose past months' cards are all in the store
-        reads the meter once; cards fetched again land later and their own
-        reprice reads it again to price them. Neither asks the supplier or
-        Atrias again seconds after a tick did, which would count a card that
-        fails twice for one failure, unless a fetch was forced meanwhile. The
-        lock async_refresh takes is taken first, so no other refresh waiting
-        on it, a Repairs fix flow's forced fetch say, can take the flag meant
-        for this one."""
-        async with self._debounced_refresh.async_lock():
-            if not needed():
-                return
-            self._reprice_only = True
-            try:
-                await self._async_refresh(log_failures=True)
-            finally:
-                self._reprice_only = False
-
-    async def async_force_refresh(self, *, wait: bool = False) -> None:
-        """Fetch the card, the index values and the calorific values again,
-        whatever their age: by the tick running if it is a full one yet to
-        check its card, else by the next one, made full for it; with
-        ``wait`` before returning."""
-        self._force_refresh = True
-        self._force_asked += 1
-        self._index_fetched_at = None
-        self._gcv_fetched_at = None
-        if wait:
-            await self._make_forced_fetch()
-        else:
-            self.entry.async_create_background_task(
-                self.hass, self._make_forced_fetch(), f"{DOMAIN} forced fetch"
-            )
-
-    async def _make_forced_fetch(self) -> None:
-        """A tick that makes the fetch forced, once the refresh lock is free,
-        unless a full tick has checked its card since it was asked and made
-        it. Not a requested refresh: Home Assistant drops one whose cooldown
-        ends while a long tick holds the lock. And a fetch forced while
-        another waits on the lock, a reprice or the fix flow's, is made
-        once, so a card that fails is not counted twice for it."""
-        asked = self._force_asked
-        async with self._debounced_refresh.async_lock():
-            if self._force_made >= asked:
-                return
-            await self._async_refresh(log_failures=True)
 
     def fetch_held_for(self) -> timedelta:
         """How long a refresh would still ask nobody for
@@ -436,7 +385,7 @@ class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinato
 
     def _set_up(self) -> bool:
         """Whether the entry is still set up, or being set up, with this
-        coordinator: a refresh that outlives an unload, a removal or a
+        coordinator: a refresh that lands during an unload, a removal or a
         reload of the entry leaves no Repairs card or store behind it."""
         entry = self.hass.config_entries.async_get_entry(self.entry.entry_id)
         return (
@@ -595,6 +544,10 @@ class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinato
             # Ranked on the measured volume, once the meter read setup starts
             # after its own tick lands, whether this tick or the listener
             # asks.
+            return
+        if self._filling() and not self._cards_landed:
+            # The signing card among those still read prices the household's
+            # own row, and the tick that prices them ranks.
             return
         if self.daily_ranking is not None and self.daily_ranking.day == today:
             return
@@ -776,11 +729,14 @@ class GasCoordinator(_StoreMixin, _CardMixin, _InputsMixin, DataUpdateCoordinato
             # A recorder that did not answer is no year of no gas: the last
             # figures stand, as on setup's own tick, until a read answers.
             deferred = bool(self.meter_error)
-            if kind is None and self.meter and not deferred and recorder_loaded(self.hass):
-                # A meter that will never have statistics has no figures to
-                # hold, and the meter card says why; without a recorder its
-                # own card does.
-                self.meter_error = no_statistics_cause(self.hass, self.meter)
+            recent = bool(changes) and max(changes) >= today - timedelta(days=1)
+            if self.meter and not (deferred or recent) and recorder_loaded(self.hass):
+                # A meter that has or gets no more statistics bills no gas,
+                # and the meter card says why; without a recorder its own
+                # card does. One still written to is there, sensor or not.
+                self.meter_error = no_statistics_cause(
+                    self.hass, self.meter, recorded=kind is not None
+                )
         if deferred:
             # No meter read: the figures the last tick that read it left,
             # those still true (_held_for), and the measured volume they

@@ -87,6 +87,7 @@ expert custom supplier has no card.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -114,12 +115,16 @@ from .const import (
     CONF_SWITCH_DATE,
     DOMAIN,
     METER_EXCLUSIVE_NIGHT,
+    METER_MONO,
     SUPPLIER_ENECO,
 )
-from .fees import bills_capacity
+from .fees import (
+    bills_capacity,
+)
 from .flow_schemas_meters import _bill_schema, _not_a_bill
 from .flow_switch import (
     _another_contract,
+    _asks_renewed,
     _record_switch,
     _removable_switch,
     _remove_last_switch,
@@ -128,13 +133,16 @@ from .flow_switch import (
 )
 from .flow_wizard import _WizardStepsMixin
 from .peak_statistics import reads_dsmr_monthly_peak
+from .pricing import renewables_eur_per_kwh, yearly_fixed_fee_for_meter
 from .providers import (
     get as get_extractor,
 )
-from .providers._rates import SpotMonthlyRates
-from .providers._resolve import card_formula
-from .providers.base import ExtractorError
-from .snapshot_resolve import analog_answer, analog_meter
+from .providers._rates import DynamicRates, SpotMonthlyRates
+from .providers._resolve import card_formulas
+from .providers.base import ExtractorError, SupplierSnapshot
+from .signing_month import signing_month_of
+from .snapshot_resolve import _resolve_snapshot, analog_answer, analog_meter
+from .snapshot_store import _month_held
 
 # ---- shared schema builders ---------------------------------------------------
 
@@ -165,11 +173,13 @@ def _card_figures(entry: ConfigEntry, data: Mapping[str, Any]) -> dict[str, str]
 
     Shown under each box so the household sees whether its contract states
     anything else, and in which scale and VAT basis to type it: a per-kWh
-    figure as the entry holds it, which is how a typed one is read, and the
+    figure as a typed one is read, which is as the entry holds it but for
+    the green contribution a contract may state inside it, and the
     fee including VAT, as its box asks. A deducting business holds its fee
     without VAT, so it is grossed back for the comparison. "-" where the
     entry has no card yet or the card has no such figure, so no box shows a
-    raw placeholder.
+    raw placeholder. The formula and the fee are the ones the entry's meter
+    bills on, both of a day/night pair where the card prints one per register.
 
     Only while the step is about the contract that card is for: ``data`` is
     what this edit has chosen so far, and an edit that moves the entry to
@@ -180,21 +190,57 @@ def _card_figures(entry: ConfigEntry, data: Mapping[str, Any]) -> dict[str, str]
 
     figures = dict.fromkeys((*_CARD_FIGURES, "card_fee", "card_month"), "-")
     coord = getattr(entry, "runtime_data", None)
-    snapshot = coord._snapshot if isinstance(coord, BePricesCoordinator) else None
+    if not isinstance(coord, BePricesCoordinator):
+        return figures
+    snapshot = coord._snapshot
     if snapshot is None or _another_contract(entry.data, data):
         return figures
     energy = snapshot.energy
-    shown = {field: getattr(energy, field, None) for field, _ in _CARD_FIGURES.values()}
-    if isinstance(energy, SpotMonthlyRates):
-        # The pair the card prints, which is how a typed one is read, rather
-        # than the blend a first-1.800-kWh tranche was folded into.
-        shown["factor"], shown["base"] = card_formula(energy)
-    for key, (field, unit) in _CARD_FIGURES.items():
-        value = shown[field]
-        if value is not None:
-            figures[key] = f"{round(value, 6):g}{unit}"
-    fee = energy.yearly_fixed_fee
+    raw = coord._snapshot_raw
+    if (
+        raw is not None
+        and isinstance(raw.energy, SpotMonthlyRates)
+        and raw.energy.tier_kwh is not None
+    ):
+        # The card's formula alone, which is how a typed one is read, rather
+        # than the blend its first 1.800 kWh at a flat rate are folded into,
+        # or that rate where the household draws no more.
+        rest = replace(raw.energy, tier_kwh=None, tier_rate=None)
+        energy = _resolve_snapshot(entry, replace(raw, energy=rest)).energy
+    meter = entry.data.get(CONF_METER)
+    shown: dict[str, list[float]] = {
+        field: [] if (value := getattr(energy, field, None)) is None else [value]
+        for field, _ in _CARD_FIGURES.values()
+    }
+    if isinstance(energy, (DynamicRates, SpotMonthlyRates)):
+        # Without the green option, which a typed base gets on top.
+        pairs = card_formulas(energy, meter)
+        shown["factor"] = [factor for factor, _ in pairs]
+        shown["base"] = [base for _, base in pairs]
     taxes = snapshot.taxes
+    signed_on: SupplierSnapshot | None = snapshot
+    signing = signing_month_of(data)
+    if signing is not None and signing < dt_util.now().date().replace(day=1):
+        _held, signed_on = _month_held(
+            coord.hass,
+            entry.data[CONF_SUPPLIER],
+            entry.data[CONF_CONTRACT],
+            entry.data[CONF_REGION],
+            signing,
+        )
+    if signed_on is not None and signed_on.taxes.renewables_signed:
+        # The contract states its prices as the card it was signed on prints
+        # them, with the green contribution in them, and one typed off it is
+        # read that way (``_manual_energy_leg``).
+        included = renewables_eur_per_kwh(taxes, entry.data[CONF_REGION])
+        shown = {
+            field: values if field == "factor" else [v + included for v in values]
+            for field, values in shown.items()
+        }
+    for key, (field, unit) in _CARD_FIGURES.items():
+        if values := dict.fromkeys(f"{round(v, 6):g}" for v in shown[field]):
+            figures[key] = f"{' / '.join(values)}{unit}"
+    fee = yearly_fixed_fee_for_meter(energy, meter or METER_MONO)
     if not taxes.vat_rate and taxes.published_vat_rate:
         fee *= 1.0 + taxes.published_vat_rate
     figures["card_fee"] = f"{round(fee, 2):g} EUR"
@@ -345,7 +391,8 @@ class BePricesOptionsFlow(_WizardStepsMixin, _SweepStepsMixin, OptionsFlow):
     ) -> ConfigFlowResult:
         """Record a change of supplier, then set up the new contract.
 
-        Asks only for the new contract's first day. The entry's settings as
+        Asks for the new contract's first day, and what the contract being
+        left still needs answered (``_switch_schema``). The entry's settings as
         they stand are kept as the contract held until the day before
         (``_record_switch``), and the edit chain that follows starts from them,
         so only what changed has to be picked again. The year-to-date then
@@ -357,14 +404,21 @@ class BePricesOptionsFlow(_WizardStepsMixin, _SweepStepsMixin, OptionsFlow):
         if user_input is not None:
             errors = _validate_switch_date(self._data, user_input)
             if not errors:
-                until = date.fromisoformat(user_input[CONF_SWITCH_DATE])
-                self._data = _record_switch(self._data, until)
+                answers = dict(user_input)
+                until = date.fromisoformat(answers.pop(CONF_SWITCH_DATE))
+                self._data = _record_switch({**self._data, **answers}, until)
                 return await self._async_entry_step()
+        today = dt_util.now().date()
         return self.async_show_form(
             step_id="switch",
             # A rejected date comes back as typed, not reset to today.
             data_schema=self.add_suggested_values_to_schema(
-                _switch_schema(dt_util.now().date()), user_input
+                _switch_schema(
+                    today,
+                    self._data,
+                    ask_renewed=_asks_renewed(self.hass, self.config_entry, today),
+                ),
+                user_input,
             ),
             errors=errors,
         )

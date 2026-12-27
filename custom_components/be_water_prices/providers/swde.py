@@ -56,9 +56,9 @@ re-derive it.
 
 The page states no year. The card is dated by the clock, so a page
 left on last year's rates in January is served as this year's and is
-never stale by date. Nothing detects a CVD left on last year's value:
-the CVA / FSE hold fails the fetch only when those two move, and the
-daily live check only validates ranges.
+never stale by date. Nothing detects a CVD left on last year's value.
+A CVA or FSE left behind shows in the daily live check, which compares
+the Walloon cards with one another.
 """
 
 from __future__ import annotations
@@ -69,10 +69,10 @@ from bs4 import BeautifulSoup, Tag
 from ..const import (
     REGION_WALLONIA,
 )
-from ._html import extract_amounts, fetch_and_parse
+from ._html import extract_amounts, fetch_and_parse, own_text, parse_page
 from ._pdf import fold_accents
-from ._walloon_simple import build_tariff, spge_components, stated_vat_rate
-from .base import ExtractorError, WaterExtractor, WaterTariff, belgian_today
+from ._walloon_simple import build_tariff, card_label, spge_components, stated_vat_rate
+from .base import ExtractorError, WaterExtractor, WaterTariff
 
 UTILITY_ID = "swde"
 LABEL = "SWDE"
@@ -85,17 +85,16 @@ _CVA_HEADINGS = ("cva", "true cost of sanitation")
 _FSE_HEADINGS = ("social water fund", "fonds social de l'eau", "fonds social")
 
 
-def _amounts_after(heading: Tag) -> list[float]:
-    """Every € amount inside the siblings after ``heading``.
+def _amount_after(heading: Tag) -> float | None:
+    """The first € amount inside the siblings after ``heading``.
 
-    Callers take the first. Taking the largest instead was tried, to serve
-    the current rate off a section that prints a historic one before it,
-    and reverted: a VAT-inclusive twin of the same rate is only 6 % above
-    it and a year of indexation is a few percent, so no threshold
-    separates them, and reading the TVAC figure makes the cost engine
-    apply the 6 % a second time. An 11 EUR slip on a page shape nobody has
-    seen is the better trade against billing a household 6 % over on one
-    that is ordinary.
+    Taking the largest instead was tried, to serve the current rate off a
+    section that prints a historic one before it, and reverted: a
+    VAT-inclusive twin of the same rate is only 6 % above it and a year of
+    indexation is a few percent, so no threshold separates them, and
+    reading the TVAC figure makes the cost engine apply the 6 % a second
+    time. An 11 EUR slip on a page shape nobody has seen is the better
+    trade against billing a household 6 % over on one that is ordinary.
 
     Walks forward through siblings until the next heading of the same
     or higher level, so the search is bounded to one section.
@@ -106,12 +105,15 @@ def _amounts_after(heading: Tag) -> list[float]:
     heading: a section with no € amount of its own would then answer with
     the following section's number.
     """
-    found: list[float] = []
-    for sibling in heading.find_next_siblings():
+    for sibling in heading.next_siblings:
+        if not isinstance(sibling, Tag):
+            continue
         if sibling.name in ("h1", "h2", "h3", "h4"):
             break
-        found.extend(extract_amounts(sibling.get_text(" ", strip=True)))
-    return found
+        amounts = extract_amounts(sibling.get_text(" ", strip=True))
+        if amounts:
+            return amounts[0]
+    return None
 
 
 def _find_component(soup: BeautifulSoup, keywords: tuple[str, ...]) -> float | None:
@@ -119,17 +121,17 @@ def _find_component(soup: BeautifulSoup, keywords: tuple[str, ...]) -> float | N
     return the first € amount in the section that follows.
     """
     for heading in soup.find_all(["h2", "h3", "h4"]):
-        text = fold_accents(heading.get_text(" ", strip=True))
+        text = fold_accents(own_text(heading))
         if any(k in text for k in keywords):
-            amounts = _amounts_after(heading)
-            if amounts:
-                return amounts[0]
+            amount = _amount_after(heading)
+            if amount is not None:
+                return amount
     return None
 
 
 def parse_tariff(html: str, year: int | None = None) -> WaterTariff:
     """Parse a captured ``swde.be/en/water-prices-swde`` page."""
-    soup = BeautifulSoup(html, "html.parser")
+    soup = parse_page(html)
     cvd = _find_component(soup, _CVD_HEADINGS)
     if cvd is None:
         raise ExtractorError("could not find SWDE CVD on the tariff page")
@@ -138,8 +140,6 @@ def parse_tariff(html: str, year: int | None = None) -> WaterTariff:
     # dated from the clock. That means a page left on last year's rate is
     # served as this year's and the staleness check can never notice, so
     # the label says which it is rather than implying the page said so.
-    stated = year is not None
-    target = year or belgian_today().year
     cva, fse = spge_components(
         cva=_find_component(soup, _CVA_HEADINGS),
         fse=_find_component(soup, _FSE_HEADINGS),
@@ -149,12 +149,8 @@ def parse_tariff(html: str, year: int | None = None) -> WaterTariff:
         utility_id=UTILITY_ID,
         cvd=cvd,
         source_url=SOURCE_URL,
-        publication_label=(
-            f"SWDE water prices {target}"
-            if stated
-            else f"SWDE water prices {target} (page states no year)"
-        ),
-        year=target,
+        publication_label=card_label("SWDE water prices", year),
+        year=year,
         cva=cva,
         fse=fse,
         vat_rate=stated_vat_rate(soup.get_text(" ", strip=True), label="SWDE"),

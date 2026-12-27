@@ -48,10 +48,10 @@ from .brugel import (
     cached_power_term,
     power_term_is_indicative,
 )
-from .cohort import ytd_window_start
+from .cohort import _signed_as, ytd_window_start
 from .const import (
+    BELGIAN_TIME,
     CONF_CONTRACT,
-    CONF_CONTRACT_START_DATE,
     CONF_DIRECT_DEBIT,
     CONF_DSO,
     CONF_DSO_TARIFF_MODE,
@@ -65,25 +65,28 @@ from .const import (
     REGION_BRUSSELS,
     SOLAR_REGIME_INJECTION,
 )
+from .entry_answers import resolve_loyalty
 from .fees import (
     _compensation_kva,
     compensation_lacks_kva,
-    grants_a_welcome_credit,
-    last_credited_day,
 )
 from .markdown_text import escape_markdown
+from .providers import asks_direct_debit
 from .providers import get as get_extractor
-from .providers import offers_direct_debit
 from .providers._pdf import shown_text
 from .providers._rates import Contract
 from .providers._resolve import omits_brussels_power_term
 from .providers._validity import card_valid_until
 from .providers.base import ExtractorError, SupplierExtractor, SupplierSnapshot
-from .signing_month import _parse_iso_date
+from .signing_month import credited_from
 from .snapshot_store import (
     SNAPSHOT_STALE_DAYS,
 )
 from .spot_stats import spots_available
+from .welcome_credit import (
+    grants_a_welcome_credit,
+    last_credited_day,
+)
 
 # Every Repairs issue this integration raises, by the kind its id opens with.
 # The ids embed the entry id and only a ticking coordinator resolves them, so
@@ -114,6 +117,7 @@ _ISSUE_KINDS: Final = (
     "brussels_power_term_missing",
     "excise_law_unread",
     "recorder_missing",
+    "time_zone_not_belgian",
     "bill_check_off",
 )
 
@@ -226,10 +230,15 @@ class _IssuesMixin:
             data={"entry_id": self.entry.entry_id} if fixable else None,
         )
 
-    def _snapshot_overdue(self) -> bool:
+    def _snapshot_overdue(
+        self,
+        unread_hours: int = SNAPSHOT_STALE_DAYS * 24,
+        ended_days: int = SNAPSHOT_STALE_DAYS,
+    ) -> bool:
         """Whether the card in hand is stale and a newer one could still
-        replace it: fetched more than the stale threshold ago, or past its
-        validity by more than that.
+        replace it: fetched more than ``unread_hours`` ago, or past its
+        validity by more than ``ended_days``, the stale threshold by default
+        for both.
 
         Age alone missed a supplier that keeps serving an old month's card:
         each probe match restarts the age, so the card never went stale. Its
@@ -243,7 +252,7 @@ class _IssuesMixin:
         """
         if self._supply_ended() or self._card_is_final():
             return False
-        if self._snapshot_age_hours() > SNAPSHOT_STALE_DAYS * 24:
+        if self._snapshot_age_hours() > unread_hours:
             return True
         card = self._snapshot_raw
         if card is None:
@@ -251,7 +260,7 @@ class _IssuesMixin:
         valid_until = card_valid_until(card.valid_until, card.publication_label)
         return (
             valid_until is not None
-            and dt_util.now().date() > valid_until + timedelta(days=SNAPSHOT_STALE_DAYS)
+            and dt_util.now().date() > valid_until + timedelta(days=ended_days)
         )
 
     def _sync_stale_issue(self, stale: bool) -> None:
@@ -280,6 +289,27 @@ class _IssuesMixin:
         """
         self._sync_issue(
             "recorder_missing", not energy_meters.recorder_loaded(self.hass)
+        )
+
+    def _sync_time_zone_issue(self) -> None:
+        """Flag a Home Assistant whose clock is not Belgium's.
+
+        A meter's registers, the time slots and the day and month limits are
+        read on the zone Home Assistant is set to, UTC until a location is:
+        22 EUR a year out on a Walloon day/night home of 2.700 kWh there. A
+        zone keeping the same time as Brussels, Amsterdam's, is right.
+        """
+        year = dt_util.now().year
+        local = dt_util.get_default_time_zone()
+        differs = any(
+            datetime(year, month, 1, tzinfo=local).utcoffset()
+            != datetime(year, month, 1, tzinfo=BELGIAN_TIME).utcoffset()
+            for month in range(1, 13)
+        )
+        self._sync_issue(
+            "time_zone_not_belgian",
+            differs,
+            extra={"zone": self.hass.config.time_zone},
         )
 
     def _sync_exclusive_night_gap_issue(self) -> None:
@@ -452,9 +482,10 @@ class _IssuesMixin:
     def _sync_feed_in_uncredited_issue(self) -> None:
         """Flag a feed-in credit nothing can price.
 
-        A feed-in formula on the day-ahead market with no figure printed to
-        fall back on credits nothing without day-ahead prices: the custom
-        fixed mode's formula is the case (the shape of discussion #157). The
+        A feed-in formula on the day-ahead market that no printed figure
+        stands in for credits nothing without day-ahead prices: the custom
+        fixed mode's formula (the shape of discussion #157), and a card whose
+        figure is an illustration (``slot_indexed``, Bolt's fixed ones). The
         live feed-in price is unknown and every cost leaves the credit out,
         silently. The flow asks such an entry for a key or the keyless box,
         but the step is optional and an entry set up before 2026.12.0 never
@@ -467,8 +498,7 @@ class _IssuesMixin:
             self.entry.data.get(CONF_SOLAR_REGIME) == SOLAR_REGIME_INJECTION
             and inj is not None
             and inj.factor is not None
-            and inj.current is None
-            and inj.peak is None
+            and (inj.slot_indexed or (inj.current is None and inj.peak is None))
             and not self._card_is_final()
             and not spots_available(self.entry.data),
         )
@@ -552,11 +582,11 @@ class _IssuesMixin:
         and otherwise the most recent year we hold, because the term is set per
         calendar year and moves by a few percent where the gap between a
         metering figure and a complete one is fourfold. With no figure at all
-        this stays silent, which is the honest answer to a question nothing can
-        settle, and which means a process whose very first Brugel fetch failed
-        says nothing until one succeeds. That window is the one where the term
-        has never been seen at all; the fetch retries every six hours and logs
-        its own warning meanwhile.
+        the notice is left as it is, which is the honest answer to a question
+        nothing can settle, and which means a process whose very first Brugel
+        fetch failed says nothing new until one succeeds. That window is the
+        one where the term has never been seen at all; the fetch retries every
+        six hours and logs its own warning meanwhile.
 
         Says what the cost excludes rather than inventing it, like the four
         sibling gaps, and clears the moment Brugel answers, which the tick
@@ -573,6 +603,8 @@ class _IssuesMixin:
             return
         year = dt_util.now().year
         terms = cached_power_term(year) or any_cached_power_term()
+        if terms is None:
+            return
         if self._snapshot is not None and omits_brussels_power_term(
             self._snapshot, terms=terms
         ):
@@ -617,49 +649,58 @@ class _IssuesMixin:
         which is smaller and still wrong.
 
         But only while an answer can still move the bill. A welcome credit is
-        placed in the first year from the contract start date, so an entry
-        with no start date, or whose credit was paid out before this year's
-        window opened, bills the same whichever way it answers, and the card
-        promised money that no answer brings. So does one signed on a card
+        placed in the contract's first year, so an entry with no start date,
+        or whose credit was paid out before this year's window opened, bills
+        the same whichever way it answers, and the card promised money that
+        no answer brings. So does one signed on a card
         whose credit asks nothing of the payer, or that grants none at all,
-        whatever today's card offers a new customer. A card whose reduction
-        comes off the standing charge instead moves the bill every year. Nothing is
-        billed before the card is read, so nothing is raised either. The
-        question stays in the options whatever this decides, and the
-        comparison page reads it.
+        whatever today's card offers a new customer, or one signed before its
+        product had a card, whose credit is withheld (``_signed_as``). A
+        card whose reduction comes off the standing charge instead moves the
+        bill every year, and a loyalty discount (``resolve_loyalty``) the year
+        ahead from the contract's first one on. Nothing is billed before the
+        card is read, so nothing is raised either. The question stays in the
+        options whatever this decides, and the comparison page reads it.
 
-        ``signing`` is the card the welcome credit is read off
+        ``signing`` is the card those credits are read off
         (``signing_month_snapshot``), as parsed, so its terms decide whether
         the credit depends on direct debit and its wait when it was paid out:
         today's card may state others, and the notice then came and went on a
-        date the bill does not credit on. ``None`` while that card is not in.
+        date the bill does not credit on. ``None`` while that card is not in,
+        which leaves the notice as it is.
         """
         card = self._snapshot_raw
+        held = (
+            str(self.entry.data.get(CONF_SUPPLIER, "")),
+            str(self.entry.data.get(CONF_CONTRACT, "")),
+        )
         raise_it = False
         if (
             card is not None
-            and offers_direct_debit(
-                str(self.entry.data.get(CONF_SUPPLIER, "")),
-                str(self.entry.data.get(CONF_CONTRACT, "")),
-            )
+            and asks_direct_debit(*held)
             and CONF_DIRECT_DEBIT not in self.entry.data
         ):
-            start = _parse_iso_date(self.entry.data.get(CONF_CONTRACT_START_DATE))
-            raise_it = card.direct_debit_discount_eur is not None or (
-                start is not None
-                and signing is not None
-                and (
-                    bool(signing.welcome_credit_direct_debit_eur)
-                    or (
-                        signing.welcome_credit_requires_direct_debit
-                        and grants_a_welcome_credit(signing)
-                    )
+            if signing is None and card.direct_debit_discount_eur is None:
+                # A notice taken down now would come back fresh, ignored or not.
+                return
+            signing = signing and _signed_as(signing, self.entry)
+            start = credited_from(self.entry)
+            today = dt_util.now().date()
+            raise_it = card.direct_debit_discount_eur is not None
+            if signing is not None and start is not None:
+                asks = bool(signing.welcome_credit_direct_debit_eur) or (
+                    signing.welcome_credit_requires_direct_debit
+                    and grants_a_welcome_credit(signing)
                 )
-                # The feed-in bonus asks nothing of the payer, so a term it
-                # runs past the rest of the credit moves no answer.
-                and last_credited_day(signing, start, bonus=False)
-                >= ytd_window_start(self.entry, dt_util.now().date())
-            )
+                # The feed-in bonus asks nothing of the payer, so a term it runs
+                # past the rest of the credit moves no answer.
+                credited = last_credited_day(signing, start, bonus=False)
+                owed = resolve_loyalty(self.entry, signing, direct_debit=True)
+                raise_it = (
+                    raise_it
+                    or (asks and credited >= ytd_window_start(self.entry, today))
+                    or bool(owed.loyalty_discounts)
+                )
         self._sync_issue("direct_debit_unanswered", raise_it)
 
     def _sync_extractor_issue(

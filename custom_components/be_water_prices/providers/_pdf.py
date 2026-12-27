@@ -55,7 +55,7 @@ from yarl import URL
 
 from ..const import FETCH_BUDGET_S, INTEGRATION_VERSION
 from . import _pdf_guard
-from .base import ExtractorError, TransientFetchError
+from .base import ExtractorError, PageNotFound, TransientFetchError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -98,6 +98,8 @@ def _http_error(url: str, status: int) -> ExtractorError:
     message = f"HTTP {status} fetching {url}"
     if status >= 500 or status == 429:
         return TransientFetchError(message)
+    if status in (404, 410):
+        return PageNotFound(message)
     return ExtractorError(message)
 
 
@@ -109,28 +111,38 @@ USER_AGENT = f"Home Assistant be_water_prices/{INTEGRATION_VERSION}"
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
-def _guard_content_length(resp: aiohttp.ClientResponse, url: str) -> None:
-    """Reject a response whose declared length is over the cap."""
+# And on a text, whether a page or what a card reads as. The largest page
+# any utility had in December 2026 is 583 kB. Home Assistant parses a page
+# in its own memory, some 200 times the size of a hostile one, and a pattern
+# holds the interpreter until it is through: at 16 MiB that was gigabytes,
+# and most of a minute with the event loop still.
+MAX_TEXT_BYTES = 2 * 1024 * 1024
+
+
+def _guard_content_length(resp: aiohttp.ClientResponse, url: str, limit: int) -> None:
+    """Reject a response whose declared length is over ``limit``."""
     length = resp.content_length
-    if length is not None and length > MAX_RESPONSE_BYTES:
+    if length is not None and length > limit:
         raise ExtractorError(
-            f"response from {url} declares {length} bytes, over the {MAX_RESPONSE_BYTES}-byte limit"
+            f"response from {url} declares {length} bytes, over the {limit}-byte limit"
         )
 
 
-async def _read_capped(resp: aiohttp.ClientResponse, url: str) -> bytes:
-    """Read the body, refusing anything past ``MAX_RESPONSE_BYTES``.
+async def _read_capped(
+    resp: aiohttp.ClientResponse, url: str, limit: int = MAX_RESPONSE_BYTES
+) -> bytes:
+    """Read the body, refusing anything past ``limit``.
 
     Content-Length is only a hint (absent on a chunked response, and a
     hostile server can lie), so the cap is also enforced on the bytes
     actually read.
     """
-    _guard_content_length(resp, url)
+    _guard_content_length(resp, url, limit)
     payload = bytearray()
     async for chunk in resp.content.iter_chunked(65536):
         payload.extend(chunk)
-        if len(payload) > MAX_RESPONSE_BYTES:
-            raise ExtractorError(f"response from {url} exceeded {MAX_RESPONSE_BYTES} bytes")
+        if len(payload) > limit:
+            raise ExtractorError(f"response from {url} exceeded {limit} bytes")
     return bytes(payload)
 
 
@@ -173,6 +185,22 @@ def _local_address(host: str) -> bool:
     return not address.is_global or address.is_multicast
 
 
+# What a host name or address is made of. aiohttp and yarl carry a NUL in
+# one along, and the C resolver stops at it: a name that ended on the
+# utility's own domain opened a connection to the address in front of it.
+_HOST_RE = re.compile(r"[\w.:%-]+")
+
+
+def _guard_host(url: str | URL) -> None:
+    """Refuse a URL whose host is no host name, before it is resolved."""
+    try:
+        host = URL(url).host or ""
+    except ValueError:
+        host = ""
+    if _HOST_RE.fullmatch(host) is None:
+        raise ExtractorError("the address to fetch names no valid host; refusing to ask it")
+
+
 def _redirect_target(url: str, current: URL, location: str) -> URL:
     """Where a redirect from ``current`` points, checked before it is asked for.
 
@@ -191,19 +219,22 @@ def _redirect_target(url: str, current: URL, location: str) -> URL:
         target = parsed if parsed.scheme else current.join(parsed)
     except ValueError:
         raise ExtractorError(f"{url} redirected to an address that does not parse") from None
+    asked = URL(url).host or ""
+    host = target.host or ""
     if target.scheme not in ("http", "https") or (
         current.scheme == "https" and target.scheme != "https"
     ):
-        _LOGGER.debug("%s redirected to %s", url, target)
-        raise ExtractorError(f"{url} redirected off https; refusing to follow it")
-    host = target.host or ""
-    if _site(host) != _site(URL(url).host or ""):
-        _LOGGER.debug("%s redirected to %s", url, target)
-        raise ExtractorError(f"{url} redirected off-site; refusing to follow it")
-    if _local_address(host):
-        _LOGGER.debug("%s redirected to %s", url, target)
-        raise ExtractorError(f"{url} redirected to a private address; refusing to follow it")
-    return target
+        refused = "redirected off https"
+    elif _site(host) != _site(asked):
+        refused = "redirected off-site"
+    elif _local_address(host):
+        refused = "redirected to a private address"
+    else:
+        return target
+    # Hosts only: a path can name the household's commune, and nothing
+    # scrubs the log.
+    _LOGGER.debug("%s redirected to %s://%s", asked, target.scheme, host)
+    raise ExtractorError(f"{url} {refused}; refusing to follow it")
 
 
 def _guard_moved(url: str, final: URL) -> None:
@@ -242,6 +273,7 @@ async def _get(
         left = deadline - loop.time()
         if left <= 0:
             raise TimeoutError
+        _guard_host(target)
         async with session.get(
             target, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=left), **kwargs
         ) as resp:
@@ -269,16 +301,70 @@ async def _get(
 # Assistant for seconds.
 _TEXT_CODECS = frozenset({"utf-8", "iso8859-1", "cp1252", "ascii"})
 
+# A Content-Type's two halves, read off the start of the header. aiohttp's
+# own reading of it, behind content_type and charset, raises on some headers
+# ("text/html; x*") and is slow on others, on the event loop: 8,000
+# semicolons, which one header line can hold, took 14 seconds on a Raspberry
+# Pi. That lost the page, or the card, that came with the header.
+_CONTENT_TYPE_CHARS = 256
+_MEDIA_TYPE_RE = re.compile(r"\s*([\w.+-]+/[\w.+-]+)")
+_CHARSET_RE = re.compile(r";\s*charset\s*=\s*[\"']?([\w.:-]+)", re.IGNORECASE)
 
-def _text_codec(charset: str | None) -> str:
-    """The codec for a body declared as ``charset``, UTF-8 for any other."""
+
+def _content_type(resp: aiohttp.ClientResponse) -> str:
+    """The start of the Content-Type ``resp`` was sent with, "" for none."""
+    return resp.headers.get("Content-Type", "")[:_CONTENT_TYPE_CHARS]
+
+
+def _media_type(resp: aiohttp.ClientResponse) -> str:
+    """What ``resp`` says its body is, in words an error can quote."""
+    match = _MEDIA_TYPE_RE.match(_content_type(resp))
+    return match.group(1) if match is not None else "of no declared type"
+
+
+def _text_codec(resp: aiohttp.ClientResponse) -> str:
+    """The codec for the body of ``resp``: the one it declares when that is
+    in :data:`_TEXT_CODECS`, UTF-8 for any other."""
+    declared = _CHARSET_RE.search(_content_type(resp))
+    if declared is None:
+        return "utf-8"
     try:
-        name = codecs.lookup(charset or "utf-8").name
-    except (LookupError, ValueError):
-        # An unknown label (a typo, or a vendor token like "utf8mb4"), or
-        # one with a NUL in it.
+        name = codecs.lookup(declared.group(1)).name
+    except LookupError:
+        # An unknown label: a typo, or a vendor token like "utf8mb4".
         return "utf-8"
     return name if name in _TEXT_CODECS else "utf-8"
+
+
+# A web page, told from a card, an AJAX answer or a sitemap, and an address
+# it refers to: a link, a script, a picture, the page a refresh goes on to.
+# A fragment of the page itself is none, nor is data or a script written out
+# in it. A run of blanks is gone through once, being possessive.
+_WEB_PAGE_RE = re.compile(rb"\s*+<(?:!doctype\s++)?+html\b", re.IGNORECASE)
+_ADDRESS_RE = re.compile(
+    rb"""\b(?:href|src|url)\s*+=\s*+["']?+\s*+(?!data:|javascript:|#)[^\s"'>]""", re.IGNORECASE
+)
+
+
+def _refuse_bot_check(payload: bytes, url: str) -> None:
+    """Raise for a web page that reloads itself and names no address.
+
+    That is a firewall's check for bots, which lets a visitor through on the
+    reload: the sibling integrations were sent one in place of what they
+    asked for, under a success status. A retry may get past it, while parsed
+    it read as a utility's changed layout. No page a utility has goes without
+    an address, the thinnest held 19 on 24 December 2026. A page that turns
+    the integration away for good reloads nothing, and stays the parser's to
+    fail on.
+    """
+    if (
+        _WEB_PAGE_RE.match(payload)
+        and b"location.reload(" in payload
+        and not _ADDRESS_RE.search(payload, 0, MAX_TEXT_BYTES)
+    ):
+        raise TransientFetchError(
+            f"the answer from {url} is a page that only reloads itself, such as a bot check"
+        )
 
 
 async def _read_text_capped(resp: aiohttp.ClientResponse, url: str) -> str:
@@ -291,8 +377,9 @@ async def _read_text_capped(resp: aiohttp.ClientResponse, url: str) -> str:
     so a charset-mislabelled page yields a parseable string instead of
     raising an uncaught ``UnicodeDecodeError``.
     """
-    payload = await _read_capped(resp, url)
-    return payload.decode(_text_codec(resp.charset), errors="replace")
+    payload = await _read_capped(resp, url, MAX_TEXT_BYTES)
+    _refuse_bot_check(payload, url)
+    return payload.decode(_text_codec(resp), errors="replace")
 
 
 _UTF8_BOM = b"\xef\xbb\xbf"
@@ -470,6 +557,8 @@ def extract_pdf_text_layout(payload: bytes) -> str:
             raise ExtractorError(lines[-1])
         reason = lines[-1] if lines else f"exit status {child.returncode}"
         raise ExtractorError(f"PDF layout parse error: {reason}")
+    if len(child.stdout) > MAX_TEXT_BYTES:
+        raise ExtractorError(f"the PDF reads as more than {MAX_TEXT_BYTES} bytes of text")
     text = child.stdout.decode("utf-8", "surrogatepass")
     if not text.strip():
         # A PDF with no text layer, or none we can reach. Returning ""
@@ -549,15 +638,17 @@ async def fetch_pdf_text_layout(session: aiohttp.ClientSession, url: str) -> str
     async def read() -> str:
         try:
             async with _get(session, url, headers={"User-Agent": USER_AGENT}, timeout=30) as resp:
-                content_type = resp.content_type
                 payload = await _read_capped(resp, url)
         except (aiohttp.ClientError, TimeoutError) as err:
             raise TransientFetchError(f"network error fetching {url}: {error_text(err)}") from err
         if not _is_pdf_payload(payload):
-            # The content type, not the first bytes: whatever answered is not
+            _refuse_bot_check(payload, url)
+            # The media type, not the first bytes: whatever answered is not
             # the tariff card, and quoting it put a stranger's page into a
             # sensor attribute and the diagnostics dump.
-            raise ExtractorError(f"the answer from {url} ({content_type}) has no PDF signature")
+            raise ExtractorError(
+                f"the answer from {url} ({_media_type(resp)}) has no PDF signature"
+            )
         return await render_pdf("layout", url, payload, extract_pdf_text_layout)
 
     return await memoised_text(f"layout\0{url}", read)
@@ -632,12 +723,14 @@ async def fetch_picture_text(
     async def read() -> str:
         try:
             async with _get(session, url, headers={"User-Agent": USER_AGENT}, timeout=30) as resp:
-                content_type = resp.content_type
                 payload = await _read_capped(resp, url)
         except (aiohttp.ClientError, TimeoutError) as err:
             raise TransientFetchError(f"network error fetching {url}: {error_text(err)}") from err
         if not payload.startswith(_PICTURE_SIGNATURES):
-            raise ExtractorError(f"the answer from {url} ({content_type}) is not a JPEG or a PNG")
+            _refuse_bot_check(payload, url)
+            raise ExtractorError(
+                f"the answer from {url} ({_media_type(resp)}) is not a JPEG or a PNG"
+            )
         try:
             return await installed(url, payload)
         except ExtractorError:

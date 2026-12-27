@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from collections import ChainMap
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -46,6 +47,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
 from .cohort import signing_month_snapshot, ytd_window_start
+from .cohort_legs import month_index_leg
 from .compare_inputs import (
     _credit_year,
     _detached_spot_view,
@@ -55,17 +57,16 @@ from .compare_inputs import (
     _keyless_stale_spots,
     _label_for_contract,
     _label_for_supplier,
-    _months_billed,
+    _on_running_index,
     _quote_entry,
     _spots_cover_a_year,
     _target_dso_mode,
-    _window_peak_kw,
 )
 from .compare_quote import (
     _annual_volume,
     _covers_a_year,
     _full_year_kwh,
-    _own_welcome_credit,
+    _own_credits,
     _read_total_kwh,
 )
 from .compare_spots import _household_spots
@@ -77,6 +78,7 @@ from .compare_weighting import (
 from .const import (
     CONF_API_KEY,
     CONF_CONTRACT,
+    CONF_DIRECT_DEBIT,
     CONF_DSO,
     CONF_DSO_TARIFF_MODE,
     CONF_KEYLESS_SPOTS,
@@ -110,6 +112,7 @@ from .meter_hourly import (
 )
 from .month_registers import (
     RegisterSource,
+    register_stamp,
     registers_for,
     registers_from,
     wants_month_registers,
@@ -118,8 +121,10 @@ from .pricing import MeterType
 from .providers import get as get_extractor
 from .providers import settlement_answer
 from .providers.base import SupplierSnapshot
+from .signing_card import signing_card_not_read
 from .snapshot_resolve import analog_meter, ensure_delivery_year_sheet
-from .spot_stats import own_day_ahead
+from .spot_stats import own_day_ahead, spots_available
+from .year_gaps import _spots_cover
 from .ytd_legs import _days_through
 
 _LOGGER = logging.getLogger(__name__)
@@ -169,8 +174,9 @@ class _HouseholdMixin:
     # value: a valued class attribute would change hasattr() and instance-dict
     # behaviour. __init__ over there is what actually creates these.
     _compare: dict[str, Any]
-    # The page's running month, fetched once (_page_month).
-    _quoted_month: tuple[tuple[Any, ...], Any] | None
+    # The page's running month, and its quarter, by their first day, each
+    # fetched once (_page_month).
+    _quoted_months: dict[date, tuple[tuple[Any, ...], Any]]
     config_entry: ConfigEntry
     hass: HomeAssistant
 
@@ -239,24 +245,29 @@ class _HouseholdMixin:
             ),
         )
 
-    async def _page_month(self, coord: Any, window: dict[datetime, float]) -> Any:
+    async def _page_month(
+        self, coord: Any, window: dict[datetime, float], first: date | None = None
+    ) -> Any:
         """The running month fetched once for the page and the day, with the
         key typed on the page or the entry's, into a copy of the household's
         day-ahead, or into an empty one where that is stale
         (``_keyless_stale_spots``): the month mean the household's sides bill
-        (``compare_spots._household_spots``) and the register indices a
-        quote is rebuilt on, one fetch for both, so they cannot part.
+        (``compare_spots._household_spots``), the register indices a quote is
+        rebuilt on and the days a candidate's index is read off, one fetch for
+        all, so they cannot part. From ``first`` where given: the first day of
+        the quarter for a card indexed on it, or of the month before for a
+        year to date (``compare_year._YearMixin.quoted_year``).
 
         Beside ``window``, the page's day-ahead, the hours its month mean
         merges in (``_billable_spots``), which every caller hands in."""
         current = self.config_entry.data
         today = dt_util.now().date()
+        first = first or today.replace(day=1)
         key = (today, *self._page_day_ahead())
-        held = self._quoted_month
+        held = self._quoted_months.get(first)
         if held is not None and held[0] == key:
             held[1]._tick_spots = window
             return held[1]
-        first = today.replace(day=1)
         view = _detached_spot_view(
             coord,
             isolate=_keyless_stale_spots(
@@ -267,9 +278,38 @@ class _HouseholdMixin:
         # card's rates then stand, and the next ask fetches again.
         with contextlib.suppress(Exception):
             await view._ensure_historical_spots(first, today, key[1], keyless=key[2])
-            self._quoted_month = (key, view)
+            self._quoted_months[first] = (key, view)
         view._tick_spots = window
         return view
+
+    async def _on_running_month(
+        self, hh: Any, card: SupplierSnapshot
+    ) -> SupplierSnapshot:
+        """``card``, a candidate's, with its energy on the running month's
+        index, or the quarter's, as the household's own contract bills it
+        (:func:`_on_running_index`).
+
+        As printed where the page does not hold every day of that index so
+        far, and where the own side bills a rate printed the same way, its
+        entry having no day-ahead source: a key typed on the page moves the
+        candidates alone, and two rates of last month compare better than one
+        of last month and one of this."""
+        coord = getattr(self.config_entry, "runtime_data", None)
+        priced = _on_running_index(card, hh.today_local)
+        if coord is None or priced is None or not any(self._page_day_ahead()):
+            return card
+        own = hh.raw_snapshot
+        if (
+            own is not None
+            and month_index_leg(own) is not None
+            and not spots_available(self.config_entry.data)
+        ):
+            return card
+        moved, first = priced
+        view = await self._page_month(coord, hh.spot_dict, first)
+        # Looked up in both rather than merged, which copies a year per row.
+        held = ChainMap(hh.spot_dict, view._historical_spots)
+        return moved if _spots_cover(held, first, hh.today_local) else card
 
     async def _target_side(
         self,
@@ -320,6 +360,65 @@ class _HouseholdMixin:
         )
         resolved = await self._resolve_quoted(target_entry, snap, hh.spot_dict)
         return meter, dso_mode, target_entry, resolved
+
+    def _typed_volumes(self) -> tuple[float, float] | None:
+        """The yearly draw and export typed on the what-if step, or None."""
+        drawn = self._compare.get(CONF_WHATIF_CONSUMPTION_KWH)
+        exported = self._compare.get(CONF_WHATIF_INJECTION_KWH)
+        if drawn is None or exported is None:
+            return None
+        return float(drawn), float(exported)
+
+    def _own_card(
+        self, coord: Any, entry: ConfigEntry
+    ) -> tuple[SupplierSnapshot | None, SupplierSnapshot | None]:
+        """The household's own card as parsed, and resolved for ``entry``, a
+        what-if's proxy.
+
+        Its regime and volumes decide what a volume tranche covers: on the
+        coordinator's card, resolved on a netted register, EnergyVision's fixed
+        block covered every kWh of a year typed at 3.500, 284 EUR too low. The
+        custom supplier has no card to read again and drops its feed-in unless
+        ``entry.data`` says injection, so its is rebuilt from the proxy, or a
+        what-if credits nothing whatever the user picks. A failure keeps the
+        card as configured.
+        """
+        from .providers.custom import build_snapshot
+        from .snapshot_resolve import _resolve_snapshot
+
+        data = entry.data
+        try:
+            card = (
+                build_snapshot(data, data[CONF_REGION], data[CONF_DSO])
+                if data[CONF_SUPPLIER] == SUPPLIER_CUSTOM
+                else coord._snapshot_raw
+            )
+            if card is not None:
+                # A Bolt month is billed on the coordinator's own registers,
+                # which the proxy has no coordinator to read.
+                with registers_from(register_stamp(coord)):
+                    return card, _resolve_snapshot(entry, card)
+        except Exception as err:  # a quote is still owed on the card in hand
+            _LOGGER.debug("own card not resolved for a what-if: %s", err)
+        return coord._snapshot_raw, coord._snapshot
+
+    async def _on_signed_legs(
+        self, entry: ConfigEntry, card: SupplierSnapshot
+    ) -> SupplierSnapshot:
+        """``card``, the household's own, on the legs its contract signed."""
+        from .cohort import _cohort_legs
+
+        data = entry.data
+        legs = await _cohort_legs(
+            self.hass,
+            async_get_clientsession(self.hass),
+            get_extractor(data[CONF_SUPPLIER]),
+            data[CONF_CONTRACT],
+            data[CONF_REGION],
+            entry,
+            card,
+        )
+        return legs.splice(card)
 
     async def _resolve_household(
         self,
@@ -378,20 +477,25 @@ class _HouseholdMixin:
         stored_regime = current.get(CONF_SOLAR_REGIME, SOLAR_REGIME_NONE)
         regime = _effective_regime(current, self._compare)
         # The household's own side: its meter is a fact, not a hypothesis.
-        quote_entry = _quote_entry(self.config_entry, regime, meter=None)
-        overridden = quote_entry is not self.config_entry
+        volumes = self._typed_volumes()
+        # How it pays is one too, answered on this page where the entry does not.
+        direct_debit = self._compare.get(CONF_DIRECT_DEBIT)
+        quote_entry = _quote_entry(
+            self.config_entry,
+            regime,
+            meter=None,
+            direct_debit=direct_debit,
+            volumes=volumes,
+        )
+        overridden = regime != stored_regime
 
         now_utc = dt_util.utcnow()
         today_local = dt_util.now().date()
         # The same window current_year_cost accumulates over: 1 January, or the
-        # contract start date on an entry that bills from it. The archive path
-        # below runs _compute_current_year_cost, which resolves this itself off
-        # entry.data, so reading it here is what keeps the simple model, and
-        # the kWh figure printed beside both: telling the same story as the
-        # sensor on the page rather than a January one. After a recorded switch
-        # it opens where the earliest contract began billing, which the entry's
-        # own settings no longer say, so the quoted side, the kWh read and every
-        # ranking candidate cover the same days as the own row.
+        # contract start date on an entry that bills from it. After a recorded
+        # switch it opens where the earliest contract began billing, which the
+        # entry's own settings no longer say, so the quoted side, the kWh read
+        # and every ranking candidate cover the same days as the own row.
         ytd_from = billed_from(
             current, ytd_window_start(self.config_entry, today_local), today_local
         )
@@ -399,23 +503,6 @@ class _HouseholdMixin:
         # local midnight, so the window is end-inclusive and today counts. The
         # old arithmetic read 366 buckets under a "365 days" label.
         year_ago = today_local - timedelta(days=MEASURED_FULL_YEAR_DAYS - 1)
-        # Inclusive of today: leap years -> 366. Computed off 1 January whatever
-        # the window is: it is the denominator of an ANNUAL fee, so it stays a
-        # year even when only part of one has been billed.
-        days_in_year = (
-            date(today_local.year + 1, 1, 1) - date(today_local.year, 1, 1)
-        ).days
-        days_elapsed = (today_local - ytd_from).days + 1
-        fee_proration = days_elapsed / days_in_year
-        # The prosumer fee is billed per month in the live sensor and
-        # backfill (each month's charge prorated by its OWN days), not by the
-        # uniform days_in_year fraction, so mirror that: sum each month's
-        # billed days over its own length. _ytd_prosumer sums exactly this,
-        # and summing it rather than counting whole months is what carries a
-        # window that starts mid-month. The capacity tariff is billed per day
-        # of the year (#203), which fee_proration already counts.
-        month_proration = _months_billed(ytd_from, today_local)
-        ytd_peak_kw = _window_peak_kw(monthly_peaks, peak_kw, ytd_from, today_local)
         spot_dict: dict[datetime, float] = (
             dict(coord._spot_cache) if coord._spot_cache else {}
         )
@@ -567,12 +654,9 @@ class _HouseholdMixin:
         # step only offers them when no injection sensor is wired, which is
         # the wiring whose consumption register may already be netted, so
         # the typed figures are the only gross ones available.
-        typed_cons = self._compare.get(CONF_WHATIF_CONSUMPTION_KWH)
-        typed_inj = self._compare.get(CONF_WHATIF_INJECTION_KWH)
-        volumes_typed = typed_cons is not None and typed_inj is not None
-        if typed_cons is not None and typed_inj is not None:
-            annual_kwh = float(typed_cons)
-            rolling_inj_kwh = float(typed_inj)
+        volumes_typed = volumes is not None
+        if volumes is not None:
+            annual_kwh, rolling_inj_kwh = volumes
             consumption_source = "entered for the what-if"
 
         placeholders: dict[str, str] = {
@@ -633,10 +717,10 @@ class _HouseholdMixin:
         # resolves and the coordinator splices on every tick. Reading
         # coord._snapshot here compared the alternative against today's
         # published card instead, so the quoted delta was wrong for exactly the
-        # users the start-date feature exists for. _cohort_legs overrides
-        # nothing for a contract that is not the entry's own, so it can never
-        # touch the other side.
-        current_snapshot = coord._snapshot
+        # users the start-date feature exists for. The other side signed
+        # nothing and is spliced on nothing here: its page puts it on the
+        # running month's index (_on_running_month).
+        #
         # Kept before the cohort splice, for two readers. The feed-in credit
         # asks the raw card's energy kind whether the CREDIT rides a month
         # mean, since the splice can put a month-priced leg on a card whose
@@ -644,47 +728,44 @@ class _HouseholdMixin:
         # current_year_cost sensor does: that walk resolves the cohort per
         # month itself, and a month before the cohort's first bills on its own
         # card, or on this one where no archive holds it, never on a leg
-        # spliced on here.
-        raw_snapshot = coord._snapshot
+        # spliced on here. It resolves each month for the entry quoted, so the
+        # card it starts from is too: on the one configured, a home netting
+        # 2.000 of its 3.500 kWh quoted for the injection tariff started from
+        # EnergyVision's fixed block and lost every month billed on the
+        # formula, 237 EUR for 1.183.
+        parsed_snapshot, raw_snapshot = coord._snapshot_raw, coord._snapshot
         # The card the entry is actually configured on, which the baseline
-        # leg prices. Only the expert custom supplier builds its snapshot
-        # out of entry.data, so only there can the what-if card and the
-        # configured one differ at all.
-        baseline_snapshot = current_snapshot
-        if overridden and current[CONF_SUPPLIER] == SUPPLIER_CUSTOM:
-            # That supplier has no card to fetch, and its injection block is
-            # dropped unless entry.data says injection, so a what-if has to
-            # rebuild it from the proxy or the custom side credits nothing
-            # whatever the user picks. Resolve it the way the coordinator
-            # does: build_snapshot returns the card ex-VAT with the entered
-            # rate on taxes, and nothing else grosses the fixed fees.
-            from .providers.custom import build_snapshot
-            from .snapshot_resolve import _resolve_snapshot
-
-            # A failure keeps the configured snapshot.
-            with contextlib.suppress(Exception):
-                current_snapshot = _resolve_snapshot(
-                    quote_entry, build_snapshot(quote_entry.data, region, dso)
-                )
-        if current_snapshot is not None:
-            from .cohort import _cohort_legs
-
-            legs = await _cohort_legs(
+        # leg prices, on the volumes the page bills and as the household pays.
+        baseline_raw = raw_snapshot
+        baseline_entry = _quote_entry(
+            self.config_entry,
+            stored_regime,
+            meter=None,
+            direct_debit=direct_debit,
+            volumes=volumes,
+        )
+        if baseline_entry is not self.config_entry:
+            _, baseline_raw = self._own_card(coord, baseline_entry)
+        if quote_entry is not self.config_entry:
+            parsed_snapshot, raw_snapshot = self._own_card(coord, quote_entry)
+        current_snapshot, baseline_snapshot = raw_snapshot, baseline_raw
+        signing_unread = None
+        if current_snapshot is not None and baseline_snapshot is not None:
+            current_snapshot = await self._on_signed_legs(quote_entry, current_snapshot)
+            baseline_snapshot = (
+                current_snapshot
+                if quote_entry is self.config_entry
+                else await self._on_signed_legs(baseline_entry, baseline_snapshot)
+            )
+            # The card those legs come from, where its read failed just now:
+            # the own side is then on the month's card, and the page says so.
+            signing_unread = await signing_card_not_read(
                 self.hass,
                 async_get_clientsession(self.hass),
                 get_extractor(current[CONF_SUPPLIER]),
-                current[CONF_CONTRACT],
-                region,
-                quote_entry,
-                current_snapshot,
+                self.config_entry,
+                today_local,
             )
-            spliced = legs.splice(current_snapshot)
-            # The splice carries the signed yearly fee, which the fee legs
-            # read, so the baseline has to follow it whenever the two are the
-            # same card.
-            if baseline_snapshot is current_snapshot:
-                baseline_snapshot = spliced
-            current_snapshot = spliced
 
         # The household's own hour-of-day consumption shape, so a time-of-use
         # card is quoted on the kWh it actually bills rather than on clock
@@ -730,29 +811,37 @@ class _HouseholdMixin:
             rolling_inj_kwh=rolling_inj_kwh,
             month_view_for=partial(self._page_month, coord, spot_dict),
         )
-        current_per_kwh: float | None = None
-        current_export_per_kwh: float | None = None
 
-        signing_snapshot = current_snapshot
-        own_welcome_credit = 0.0
-        if current_snapshot is not None:
-            current_per_kwh = _tou_weighted_per_kwh(
-                current_snapshot,
+        async def own_rates(card: Any) -> tuple[float | None, float | None]:
+            if card is None:
+                return None, None
+            drawn_rate = _tou_weighted_per_kwh(
+                card,
                 dso,
                 region,
                 dt_util.as_local(now_utc),
-                await spots.spot_for(current_snapshot),
+                await spots.spot_for(card),
                 current_meter,
                 dso_mode,
                 hour_weights,
                 day_start=day_start,
             )
-            current_export_per_kwh = await spots.export_rate_for(
-                current_snapshot, current_meter, dso_mode
+            return drawn_rate, await spots.export_rate_for(
+                card, current_meter, dso_mode
             )
-            # What the household's own first year still has to give over the
-            # coming one, read off the card it signed: the live tick resolves
-            # the same row every hour, so this is a cache hit.
+
+        current_per_kwh, current_export_per_kwh = await own_rates(current_snapshot)
+        baseline_per_kwh, baseline_export_per_kwh = (
+            (current_per_kwh, current_export_per_kwh)
+            if baseline_snapshot is current_snapshot
+            else await own_rates(baseline_snapshot)
+        )
+        signing_snapshot = current_snapshot
+        own_credit = 0.0
+        if current_snapshot is not None:
+            # What the household's own contract takes off the coming year, read
+            # off the card it signed: the live tick resolves the same row every
+            # hour, so this is a cache hit.
             signing_snapshot = await signing_month_snapshot(
                 self.hass,
                 async_get_clientsession(self.hass),
@@ -762,22 +851,25 @@ class _HouseholdMixin:
                 quote_entry,
                 current_snapshot,
             )
-            own_welcome_credit = await _own_welcome_credit(
-                self.hass,
-                quote_entry,
-                current_snapshot,
-                signing_snapshot,
-                dt_util.as_local(now_utc),
-                dso,
-                region,
-                await spots.spot_for(current_snapshot),
-                current_meter,
-                dso_mode,
-                hour_weights,
-                annual_kwh,
-                rolling_inj_kwh,
-                regime=regime,
-                day_start=day_start,
+            own_credit = sum(
+                await _own_credits(
+                    self.hass,
+                    quote_entry,
+                    current_snapshot,
+                    signing_snapshot,
+                    dt_util.as_local(now_utc),
+                    dso,
+                    region,
+                    await spots.spot_for(current_snapshot),
+                    current_meter,
+                    dso_mode,
+                    hour_weights,
+                    annual_kwh,
+                    rolling_inj_kwh,
+                    regime=regime,
+                    day_start=day_start,
+                    inj_hour_weights=inj_hour_weights,
+                )
             )
         credit_year = _credit_year(history, export, today_local)
         return _HouseholdQuote(
@@ -788,7 +880,6 @@ class _HouseholdMixin:
             dso_mode=dso_mode,
             peak_kw=peak_kw,
             monthly_peaks=monthly_peaks,
-            ytd_peak_kw=ytd_peak_kw,
             stored_regime=stored_regime,
             regime=regime,
             quote_entry=quote_entry,
@@ -796,21 +887,19 @@ class _HouseholdMixin:
             now_utc=now_utc,
             today_local=today_local,
             ytd_from=ytd_from,
-            fee_proration=fee_proration,
-            month_proration=month_proration,
             spot_dict=spot_dict,
-            current_kind=current_kind,
             avg_spot=avg_spot,
             compare_spot_injection=compare_spot_injection,
             ytd_kwh=ytd_kwh,
             rolling_inj_kwh=rolling_inj_kwh,
-            ytd_inj_kwh=ytd_inj_kwh,
             annual_kwh=annual_kwh,
             volumes_typed=volumes_typed,
             placeholders=placeholders,
             current_snapshot=current_snapshot,
             raw_snapshot=raw_snapshot,
-            parsed_snapshot=coord._snapshot_raw,
+            parsed_snapshot=parsed_snapshot,
+            baseline_entry=baseline_entry,
+            baseline_raw=baseline_raw,
             baseline_snapshot=baseline_snapshot,
             hour_weights=hour_weights,
             inj_hour_weights=inj_hour_weights,
@@ -832,8 +921,10 @@ class _HouseholdMixin:
             ),
             current_per_kwh=current_per_kwh,
             current_export_per_kwh=current_export_per_kwh,
+            baseline_per_kwh=baseline_per_kwh,
+            baseline_export_per_kwh=baseline_export_per_kwh,
             signing_snapshot=signing_snapshot,
-            own_welcome_credit=own_welcome_credit,
+            own_credit=own_credit,
             spot_for=spots.spot_for,
             index_gaps=spots.index_gaps,
             credit_month_spot_for=spots.credit_month_spot_for,
@@ -841,6 +932,7 @@ class _HouseholdMixin:
             credit_year=credit_year,
             own_credit_year=credit_year if own_day_ahead(current, history) else None,
             year_spot=year_spot,
+            signing_unread=signing_unread,
         )
 
     async def _ocr_fallback(
@@ -858,8 +950,9 @@ class _HouseholdMixin:
         unreachable or broken, and a stale reading would be the wrong answer
         for those.
 
-        The same helper the live tick uses, so the two pages agree about which
-        month is served and both honour the entry's card-archive box.
+        The helper the live tick asks first, which honours the entry's
+        card-archive box. An earlier month's card, which prices an entry until
+        this month's is filed, is quoted for its own contract alone, as held.
         """
         from .providers.base import CardNotReadableError
         from .snapshot_stand_ins import card_for_unreadable_month

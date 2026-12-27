@@ -46,7 +46,6 @@ from homeassistant.util import dt as dt_util
 from .cohort import _month_snapshot_cache
 from .const import (
     CONF_CONTRACT,
-    CONF_CONTRACT_START_DATE,
     CONF_DSO,
     CONF_DSO_TARIFF_MODE,
     CONF_METER,
@@ -59,7 +58,10 @@ from .const import (
 )
 from .day_night import day_start_for
 from .energy_meters import _hourly_injection_sensors
-from .fees import bills_gross_network, gross_network_rebate, in_first_contract_year
+from .fees import (
+    bills_gross_network,
+    gross_network_rebate,
+)
 from .injection import (
     _historical_injection_rate,
     _injection_hourly_on_cohort,
@@ -67,6 +69,7 @@ from .injection import (
     _injection_replays_hourly_spot,
 )
 from .meter_hourly import (
+    _in_turns,
     _metered_sides,
     _top_up_today_hourly,
 )
@@ -78,7 +81,7 @@ from .pricing import (
 )
 from .providers._rates import InjectionRates
 from .providers.base import SupplierExtractor, SupplierSnapshot
-from .signing_month import _parse_iso_date
+from .signing_month import credited_from, loyal_since
 from .snapshot_resolve import meter_segment
 from .spot_stats import (
     _bucket_by_local_month,
@@ -93,7 +96,8 @@ from .spot_stats import (
     _spp_injection_spot,
 )
 from .synergrid import RlpWeights, SppWeights
-from .ytd_legs import _dso_prosumer_day
+from .welcome_credit import CreditTally
+from .ytd_legs import _dso_prosumer_day, metered_span
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -326,11 +330,8 @@ async def _ytd_hourly_energy(
     # The feed-in credit taken off the bill, so a bill can be held against
     # its feed-in line.
     injection_credit = 0.0
-    # The same component over the contract's own first-year hours alone, and
-    # what they drew: the rate a percentage welcome credit is a share of.
-    credit_start = _parse_iso_date(entry.data.get(CONF_CONTRACT_START_DATE))
-    credit_component = 0.0
-    credit_kwh = 0.0
+    # And the same component on the days the contract's credits are a share of.
+    tally = CreditTally(credited_from(entry), loyal_since(entry))
     # How much of the window actually got an energy price. A YTD that is low
     # because the spot cache is thin looks identical to a low one that is
     # correct, so report the coverage instead of leaving the user to guess.
@@ -349,7 +350,7 @@ async def _ytd_hourly_energy(
     dropped_cons = 0.0
     dropped_inj = 0.0
     netting = _NetAllocation()
-    # The days the meter reported, whose prosumer fee alone the article 81
+    # The days the meter reported, over whose span alone the article 81
     # cap is compared with (ytd_legs._dso_prosumer_day).
     reported_days: set[date] = set()
     # The window's end: the running hour for a window that runs to today, the
@@ -376,10 +377,12 @@ async def _ytd_hourly_energy(
         while hour < until:
             walked.add(hour)
             hour += timedelta(hours=1)
-    for utc_hour in walked:
+    async for utc_hour in _in_turns(walked):
         unrecorded = utc_hour not in recorded
-        if not unrecorded:
-            hours_seen += 1
+        # An hour of feed-in after consumption's last one is credited, but not
+        # seen: what was drawn in it is not known.
+        seen = utc_hour in cons_per_hour
+        hours_seen += seen
         local = dt_util.as_local(utc_hour)
         snap_h = await _snap_for(meter_segment(entry.data, local.date()))
         # The HOUR's own leg decides, not the branch the caller dispatched on:
@@ -428,8 +431,7 @@ async def _ytd_hourly_energy(
                     dso_mode,
                     day_start=day_start,
                 )
-                if not unrecorded:
-                    hours_priced += 1
+                hours_priced += seen
         except (KeyError, ValueError) as err:
             # The month's card lacks the entry's DSO row (a supplier renamed
             # it, or a regex missed it that month): the hour cannot be billed
@@ -454,9 +456,8 @@ async def _ytd_hourly_energy(
         # An unpriced hour carries a zero energy component, so it adds nothing
         # here either: what could not be charged cannot be credited against.
         energy_component += kwh_cons * bd.energy
-        if in_first_contract_year(credit_start, local.date()):
-            credit_component += kwh_cons * bd.energy
-            credit_kwh += kwh_cons
+        share = tally.loyalty_share(local.date(), snap_h)
+        tally.add(local.date(), kwh_cons * bd.energy, kwh_cons, share)
         # On the HOUR's own card, the way the backfill accumulates it: the
         # green levy belongs to the delivery month, and a welcome credit is
         # capped against what the window was actually charged.
@@ -472,6 +473,7 @@ async def _ytd_hourly_energy(
                 _rlp_hour_weight(rlp_weights, local),
                 network=bd.network,
                 gross_kwh=kwh_cons,
+                loyalty=share * bd.energy,
             )
             if not unrecorded:
                 reported_days.add(local.date())
@@ -565,7 +567,7 @@ async def _ytd_hourly_energy(
             breakdown["energy_ytd_raw_eur"] = netting.raw(allocated=allocated)
             prosumer = 0.0
             if bills_gross_network(entry.data):
-                for day in reported_days:
+                for day in metered_span(reported_days):
                     snap_d = await _snap_for(date(day.year, day.month, 1))
                     prosumer += _dso_prosumer_day(snap_d, entry, day)
             _record_network(
@@ -599,8 +601,12 @@ async def _ytd_hourly_energy(
         breakdown["green_component_ytd_eur"] = green_component
         if regime == SOLAR_REGIME_INJECTION:
             breakdown["injection_credit_ytd_eur"] = injection_credit
-        breakdown["credit_energy_component_eur"] = credit_component
-        breakdown["credit_consumption_kwh"] = credit_kwh
+        tally.record(
+            breakdown,
+            netting.loyalty(allocated=rlp_weights is not None)
+            if regime == SOLAR_REGIME_COMPENSATION
+            else tally.loyalty_eur,
+        )
     return energy_cost
 
 
@@ -715,7 +721,8 @@ async def _ytd_spot_injection_credit(
     spots = historical_spots or {}
     credit = 0.0
     uncredited = 0
-    for utc_hour, kwh in per_hour.items():
+    async for utc_hour in _in_turns(list(per_hour)):
+        kwh = per_hour[utc_hour]
         # Only the days the per-day walk this credit is added to billed: a day
         # it left out because one half of a register pair did not report it
         # has no consumption on the bill, and crediting its feed-in anyway

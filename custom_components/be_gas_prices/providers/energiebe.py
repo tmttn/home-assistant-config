@@ -98,6 +98,7 @@ import aiohttp
 
 from ..const import REGION_FLANDERS, VAT_RATE_REDUCED
 from . import trevion
+from ._minimum_fee import minimum_fee
 from ._network import (
     FLUVIUS_LABELS,
     METERING,
@@ -137,7 +138,8 @@ from .base import (
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
-    stand_in_name,
+    add_stand_in,
+    no_card_listed,
 )
 
 _CONTRACTS_URL = "https://www.energie.be/api/v1/data/contracts"
@@ -196,18 +198,22 @@ async def _current_card_url(session: aiohttp.ClientSession, contract: _ContractD
         await fetch_text(session, _CONTRACTS_URL, limit=_JSON_LIMIT), "contracts endpoint"
     )
     rows = payload.get("contracts")
+    others = False
     for row in rows if isinstance(rows, list) else ():
-        if not isinstance(row, dict) or row.get("tariffType") != contract.tariff_type:
-            continue
-        gas = row.get("contractTypeNgRes")
+        gas = row.get("contractTypeNgRes") if isinstance(row, dict) else None
         url = (
             _card_link(gas.get("gasDocument") or gas.get("tariffDocument"))
             if isinstance(gas, dict)
             else None
         )
-        if url is not None:
+        if url is None:
+            continue
+        if row.get("tariffType") == contract.tariff_type:
             return url
-    raise ExtractorError(f"energie.be: no {contract.tariff_type} gas card in the contracts list")
+        others = True
+    raise no_card_listed(
+        f"energie.be: no {contract.tariff_type} gas card in the contracts list", others
+    )
 
 
 async def _archive_card_url(
@@ -315,6 +321,7 @@ def parse_snapshot(
         source_url=source_url,
         publication_label=f"{card_month:%Y-%m}",
         valid_until=end_of_month(card_month.year, card_month.month),
+        minimum_fee=minimum_fee(text),
     )
 
 
@@ -565,7 +572,7 @@ async def _own_index(session: aiohttp.ClientSession) -> IndexTable:
 
 async def fetch_index(session: aiohttp.ClientSession) -> IndexTable:
     """energie.be's published TTF_RLP values, and Trevion's for the months
-    after energie.be's newest, as a stand-in (``stand_in_name``). Trevion
+    after energie.be's newest, as a stand-in (``add_stand_in``). Trevion
     out of reach leaves energie.be's own values, which is what was read
     before."""
     table = await _own_index(session)
@@ -579,8 +586,7 @@ async def fetch_index(session: aiohttp.ClientSession) -> IndexTable:
         stand_in = await trevion.published_since(session, after)
     except ExtractorError:
         stand_in = {}
-    if stand_in:
-        table[stand_in_name(_INDEX)] = stand_in
+    add_stand_in(table, _INDEX, stand_in)
     return table
 
 

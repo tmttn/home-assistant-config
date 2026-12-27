@@ -60,7 +60,7 @@ from .bill_check import (
     check_bill,
     month_rates,
 )
-from .bill_cost import signing_month_not_read
+from .bill_cost import signing_month_not_read, terms_not_held
 from .const import (
     CONF_CARD_ARCHIVE,
     CONF_CONTRACT_START_DATE,
@@ -75,12 +75,12 @@ from .const import (
 from .contract_periods import (
     belgian_today,
     card_key_due,
+    contract_day,
     last_month_sold,
     parse_date,
     published_months,
     signing_keys,
     signing_keys_due,
-    switch_day,
 )
 from .coordinator_data import Conversion
 from .gas_meter import MeterKind
@@ -297,8 +297,8 @@ class _InputsMixin:
 
     def _signing_card(self) -> SupplierSnapshot | None:
         """The card the contract was signed on, when the entry names a
-        signing month the archive can serve: the one of the day signed where
-        the supplier reissues within a month and serves it."""
+        signing month the archive can serve: the signing day's where the
+        supplier reissues within a month and serves it."""
         keys = signing_keys(self._data, self.extractor)
         signed = self._month_card(keys[0]) if len(keys) > 1 else None
         if signed is None and keys:
@@ -378,21 +378,20 @@ class _InputsMixin:
         if period is None:
             return []
         due = belgian_today()
-        # The months before a switch recorded were billed on an earlier
-        # contract, which the check does not price.
-        switched = switch_day(self._data)
-        first = "" if switched is None else month_key(switched)
+        # The months before the contract began were billed on an earlier
+        # one, which the check does not price.
+        began = contract_day(self._data)
+        first = "" if began is None else month_key(began)
         months = [m for m in months_between(*period) if card_key_due(m, due) and m >= first]
         return published_months(months, self.extractor, self.contract, self.region)[-BILL_MONTHS:]
 
-    def _bill_rates(self, month: str, signing_not_read: str | None) -> MonthRates | str:
+    def _bill_rates(self, month: str, unknown: Mapping[str, str]) -> MonthRates | str:
         """What ``month`` is billed on here, for the bill check: its own
         card, the one in hand for the running month, with the energy leg the
         contract is billed on and the household the last tick priced. A
         month whose card is not held is not priced, rather than on another
-        month's card; nor are the energy and the supplier fee while the card
-        the contract was signed on, ``signing_not_read``, could not be read,
-        rather than off the month's own card meanwhile."""
+        month's card; nor are the lines ``unknown`` names, with why, rather
+        than off the month's own card (:meth:`_unknown_terms`)."""
         snapshot = self._snapshot
         household = self.household
         if snapshot is None or household is None:
@@ -410,11 +409,24 @@ class _InputsMixin:
             dso=household.dso,
             annual_kwh=household.annual_kwh,
         )
-        if signing_not_read is not None:
-            rates[ENERGY] = rates[SUPPLIER_FEE] = (
-                f"the card of {signing_not_read} the contract was signed on is not read"
-            )
+        rates.update(unknown)
         return rates
+
+    def _unknown_terms(self) -> dict[str, str]:
+        """The lines billed off the card the contract was signed on that no
+        month can be held to, with why: its read failed just now, or nobody
+        holds it and the household did not type its figures."""
+        due = belgian_today()
+        unread = signing_month_not_read(self, due)
+        if unread is not None:
+            reason = f"the card of {unread} the contract was signed on is not read"
+            return dict.fromkeys((ENERGY, SUPPLIER_FEE), reason)
+        lines = terms_not_held(self, due)
+        if not lines:
+            return {}
+        signed = signing_keys(self._data, self.extractor)[-1]
+        reason = f"no card is held for {signed}, the month the contract was signed in"
+        return dict.fromkeys(lines, reason)
 
     def check_bill(self) -> BillCheck | None:
         """The bill to check held against the rates priced here, or None
@@ -422,9 +434,9 @@ class _InputsMixin:
         attributes = self._bill_attributes()
         if attributes is None:
             return None
-        signing_not_read = signing_month_not_read(self, belgian_today())
+        unknown = self._unknown_terms()
         return check_bill(
             attributes,
-            lambda month: self._bill_rates(month, signing_not_read),
-            switch_day(self._data),
+            lambda month: self._bill_rates(month, unknown),
+            contract_day(self._data),
         )

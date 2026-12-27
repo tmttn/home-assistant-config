@@ -102,6 +102,7 @@ from ..const import (
 )
 from ._frank_variable import require_formula_unit, variable_energy, variable_injection
 from ._links import on_hosts
+from ._minimum_fee import minimum_fee
 from ._parse import (
     LINE_BREAK,
     SIGN_CHARS,
@@ -139,6 +140,7 @@ from .base import (
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
+    no_card_listed,
     with_vat_basis,
 )
 
@@ -347,9 +349,11 @@ async def _resolve_pdf_url(
         and r.get("originalFilename") not in _SUPERSEDED
     ]
     if not matches:
-        raise ExtractorError(
+        raise no_card_listed(
+            _SANITY_API,
             f"no Frank Energie tariff card found for {contract_id}"
-            + (f" ({target_month})" if target_month else "")
+            + (f" ({target_month})" if target_month else ""),
+            rows,
         )
     matches.sort(key=lambda r: r.get("_createdAt", ""), reverse=True)
     if target_month is None:
@@ -518,6 +522,8 @@ async def _with_waived_fee(
         energy=replace(snap.energy, yearly_fixed_fee=yearly),
         welcome_credit_eur=yearly,
         welcome_credit_kind=WELCOME_CREDIT_PRO_RATA,
+        # The six months it asks of who leaves early are waived with the rest.
+        minimum_fee=None,
     )
 
 
@@ -622,6 +628,7 @@ def parse_snapshot(
             injection=injection,
             welcome_credit_eur=_welcome_credit(text),
             welcome_credit_kind=WELCOME_CREDIT_ANNIVERSARY,
+            minimum_fee=minimum_fee(text),
         ),
         printed_vat_rate(text, _VAT_RE),
         # Grossed by the multiplier its formula prints, not by this rate.
@@ -895,6 +902,7 @@ EXTRACTOR = SupplierExtractor(
                 # tier prints it.
                 quarter_hourly_option=True,
                 withdrawn=_WITHDRAWN.get(cid),
+                renewal_credit_from=date.min,
             )
             for cid, clabel, _ in _TIERS
         ),
@@ -908,6 +916,7 @@ EXTRACTOR = SupplierExtractor(
                 kind="spot_monthly",
                 regions=_FRANK_REGIONS,
                 withdrawn=_WITHDRAWN.get(cid),
+                renewal_credit_from=date.min,
             )
             for cid, clabel, _ in _VARIABLE_TIERS
         ),

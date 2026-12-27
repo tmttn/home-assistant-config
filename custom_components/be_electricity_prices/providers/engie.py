@@ -61,6 +61,7 @@ from homeassistant.util import dt as dt_util
 
 from ..const import (
     REGION_BRUSSELS,
+    REGION_DSO_KEYS,
     REGION_FLANDERS,
     REGION_WALLONIA,
     VAT_RATE_STANDARD,
@@ -84,6 +85,8 @@ from ._engie_overlays import (
 )
 from ._parse import (
     require_contract,
+    require_every_area,
+    running_month_short_of_an_area,
     to_float,
 )
 from ._pdf import (
@@ -527,9 +530,12 @@ async def _read_at(
     session: aiohttp.ClientSession, contract_id: str, region: str, url: str
 ) -> SupplierSnapshot:
     """The product's card at ``url``, read as ``fetch`` reads it."""
-    return parse_snapshot(
+    snap = parse_snapshot(
         contract_id, {region: await fetch_pdf_text(session, url)}, url
     )
+    # Here and not in the reader: a past month's card keeps a short table.
+    require_every_area("Engie", snap, REGION_DSO_KEYS[region])
+    return snap
 
 
 async def fetch_for_month(
@@ -552,8 +558,9 @@ async def fetch_for_month(
     the signing-cohort splice had no card to read and every past month of
     the year-to-date billed on the current card as a proxy. The month the
     card names is cross-checked (``contrats conclus en <mois> <annee>``),
-    and every failure is swallowed, since this runs inside the year-to-date
-    walk and one month must not take the whole year down.
+    and every failure but a transient one, which the month cache asks again, is
+    swallowed, since this runs inside the year-to-date walk and one month must
+    not take the whole year down.
     """
     contract = _CONTRACTS_BY_ID.get(contract_id)
     region_code = _REGION_TO_CODE.get(region)
@@ -583,7 +590,9 @@ async def fetch_for_month(
             raise
         return None
     checked = archive_validity_check(snap, text, first, month_names=FR_MONTHS)
-    if checked is None:
+    if checked is None or running_month_short_of_an_area(
+        checked.dsos, REGION_DSO_KEYS[region], first
+    ):
         return None
     return await _settle_on_published_index(
         session, contract, region_code, checked, first, offset

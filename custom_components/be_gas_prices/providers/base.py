@@ -44,7 +44,7 @@ which live in ``const.py`` with the months they are known to cover.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import date
 
@@ -127,6 +127,26 @@ class TaxOverlay:
 
 
 @dataclass(frozen=True, kw_only=True)
+class MinimumFee:
+    """The yearly fee a card has a customer who leaves early pay, however few
+    the days supplied: OCTA+'s "sauf si le contrat prend fin endéans les 6
+    premiers mois qui suivent son commencement, auquel cas la redevance est
+    facturée pour une période de 6 mois"."""
+
+    # The months of it owed once supply began.
+    months: int
+    # Owed again from every anniversary: Mega's "payée par année de contrat
+    # entamée".
+    each_year: bool = False
+    # Counted from the household's first contract with the supplier, "dat men
+    # klant is" at energie.be, not from the start of this one.
+    new_customer: bool = False
+    # Owed for another contract with the supplier too: Elegant's "eveneens
+    # verschuldigd indien de Klant een nieuwe overeenkomst aangaat".
+    on_change: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
 class SupplierSnapshot:
     """Everything read from one supplier's tariff card for one contract."""
 
@@ -144,6 +164,9 @@ class SupplierSnapshot:
     # The months from its start a contract signed on this card pays no
     # supplier fee for; the energy leg's fee is the one billed after them.
     fee_waived_months: int = 0
+    # What a contract signed on this card that is left early owes of its
+    # yearly fee at least; None on a card billing it by the day.
+    minimum_fee: MinimumFee | None = None
     # A custom entry's network taken off its DSO's tariff sheet of each
     # delivery year rather than the figures typed (network_sheet.py).
     network_from_sheet: bool = False
@@ -160,10 +183,20 @@ def stand_in_name(index: str) -> str:
     """The series a table carries beside ``index`` for the months the
     supplier's own publication has not settled: the same index as another
     supplier publishes it, for the months after the supplier's own newest
-    value (energie.be's TTF_RLP from Trevion's), or the supplier's own
-    value while it can still move (Bolt's month just closed, on the first
-    days of the next). A month priced on it stays provisional."""
+    value (energie.be's TTF_RLP from Trevion's), the supplier's own monthly
+    means of an index it settles by the quarter (Luminus's TTF DAHW), or the
+    supplier's own value while it can still move (Bolt's month just closed,
+    on the first days of the next). A month priced on it stays provisional."""
     return f"{index}{_STAND_IN}"
+
+
+def add_stand_in(table: IndexTable, index: str, values: Mapping[str, float]) -> None:
+    """File ``values`` as the stand-in of ``index`` (:func:`stand_in_name`),
+    for the months after the newest one ``table`` has of it."""
+    newest = max(table.get(index) or {}, default="")
+    later = {month: value for month, value in values.items() if month > newest}
+    if later:
+        table[stand_in_name(index)] = later
 
 
 def is_stand_in(name: str) -> bool:
@@ -204,7 +237,7 @@ class SupplierExtractor:
     fetch_for_month: ArchivedSnapshotFetcher | None = None
     # The card in force on one day, for a supplier that reissues a card within
     # its month: the signing card of a household that names the day it
-    # signed. None where a month has one card.
+    # signed, or the day supply started. None where a month has one card.
     fetch_on_day: ArchivedSnapshotFetcher | None = None
     # The supplier's own publication of the index values its indexed prices
     # settle on. None for a supplier selling fixed prices only.
@@ -249,6 +282,13 @@ class CardNotListedError(ExtractorError):
     404. ``fluvius.py`` raises it for a tariff sheet its listing does not
     name, which is no fault to log.
     """
+
+
+def no_card_listed(message: str, others: object) -> ExtractorError:
+    """The error for a product its supplier's listing links no card of: a
+    card missing while the listing links ``others`` of the supplier's gas
+    cards, a listing no longer read where it links none."""
+    return CardNotListedError(message) if others else ExtractorError(message)
 
 
 class CardNotReadableError(ExtractorError):

@@ -43,7 +43,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 import aiohttp
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import (
     HomeAssistant,
 )
@@ -74,7 +74,6 @@ from .coordinator_snapshot import _SnapshotMixin
 from .coordinator_spots import _SpotsMixin
 from .coordinator_tick import _TickMixin
 from .energy_meters import memoise_meter_reads
-from .fees import FirstYearVolume
 from .meter_warm import KeptRows
 from .month_registers import RegisterSource
 from .providers import (
@@ -91,11 +90,14 @@ from .snapshot_codec import (
 )
 from .snapshot_store import (
     _bump_tuple_generation,
-    _drop_monthly_rows,
     _shared_failed_fetches,
     _shared_snapshots,
+    recall_monthly_rows,
 )
 from .synergrid import RlpWeights, SppWeights
+from .welcome_credit import (
+    FirstYearVolume,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -143,6 +145,12 @@ def supplier_device_info(coordinator: BePricesCoordinator) -> DeviceInfo:
         manufacturer=_supplier_label(coordinator.entry.data.get(CONF_SUPPLIER, "")),
         entry_type=None,
     )
+
+
+async def _ended(task: asyncio.Task[None]) -> None:
+    """Wait for a task to end, whichever way, at once if it has."""
+    if not task.done():
+        await asyncio.wait({task})
 
 
 class BePricesCoordinator(
@@ -277,6 +285,7 @@ class BePricesCoordinator(
         # sensor bills in full, so the card says the cost is unaffected.
         self._register_pair_covered = False
         self._snapshot_annual_kwh: float | None = None
+        self._snapshot_netted_kwh: float | None = None
         # The last blob written to the Store, so a tick that changed nothing
         # writes nothing. Not loaded from disk on startup: the first tick
         # should write once, both to prove the file is writable and because a
@@ -308,6 +317,7 @@ class BePricesCoordinator(
         self._snapshot_month: tuple[int, int] | None = None
         self._snapshot_registers: RegisterSource | None = None
         self._snapshot_fetched_at: datetime | None = None
+        self._snapshot_read_on: str | None = None
         self._snapshot_probe_key: str | None = None
         # Which schema the snapshot in hand was parsed under, and what
         # _save_persistent stamps back. Only a replayed blob ever moves it off
@@ -343,6 +353,8 @@ class BePricesCoordinator(
         # whether the next refresh was asked for by the integration itself
         # or forced: MIN_FETCH_INTERVAL holds every other one.
         self._last_fetch_at: float | None = None
+        # The last refresh begun (_async_refresh).
+        self._refreshing: asyncio.Task[None] | None = None
         self._tick_asked = False
         self._spot_cache: dict[datetime, float] = {}
         # Which source last supplied the live curve: "entsoe" normally,
@@ -390,7 +402,7 @@ class BePricesCoordinator(
         # cannot do without, because that tick is what the config flow's final
         # step is waiting on.
         self._year_spots_deferred = True
-        # And for the card of the day the entry signed, where it names one.
+        # And for the card of the day the entry signed on or by.
         # See _schedule_signing_day.
         self._signing_day_deferred = True
         # Same deal for the archived tariff cards the year-to-date walk bills
@@ -427,6 +439,7 @@ class BePricesCoordinator(
         self._rlp_weights: RlpWeights = {}
         self._rlp_weights_year: int | None = None
         self._rlp_blend: str = "distinct"
+        self._walk_rlp_blend: str | None = None
         # Every blend this process holds, the entry's own included. The
         # compare page prices foreign cards and each is billed on the index
         # its own card names, so one reduction is not enough.
@@ -597,6 +610,31 @@ class BePricesCoordinator(
                 self._sync_stale_issue(self._snapshot_overdue())
             raise
 
+    async def _async_refresh(self, *args: Any, **kwargs: Any) -> None:
+        """A refresh, to its end even when whoever asked for it is cancelled.
+
+        An automation turned off, reloaded or started over cancels the update
+        it waits for. Home Assistant marks the entry failed for that, every
+        sensor unavailable until the next hourly tick, and arms that tick
+        anew. So a refresh is a task of the entry's own, which only an
+        unload, a setup that fails or a stop cancels. Here and not in
+        async_refresh, which the hourly tick and a requested refresh do not
+        go through."""
+        await self._last_one_ended()
+        self._refreshing = task = self.entry.async_create_background_task(
+            self.hass, super()._async_refresh(*args, **kwargs), f"{DOMAIN} refresh"
+        )
+        await _ended(task)
+        # One cancelled with its entry does not cancel the caller.
+        if not task.cancelled():
+            task.result()
+
+    async def _last_one_ended(self) -> None:
+        """Wait for the refresh a cancelled caller left running, which no lock
+        holds any more."""
+        if self._refreshing is not None:
+            await _ended(self._refreshing)
+
     async def async_request_refresh_after_tick(self) -> None:
         """Request a refresh that a tick still running cannot swallow.
 
@@ -604,25 +642,39 @@ class BePricesCoordinator(
         the lock is still held when the cooldown ends, since any call would
         do. Not for the midnight rebuild: the tick still running is the
         month's 23:59 close, built on the old day, so the rebuild has to
-        follow it rather than merge into it. Wait for that tick, then ask.
+        follow it rather than merge into it. Nor for a background fill, whose
+        result the tick still running was not priced with. Wait for that
+        tick, then ask. Never from inside a tick, which would wait for itself.
         """
         async with self._debounced_refresh.async_lock():
-            pass
+            await self._last_one_ended()
+        if (
+            self.meter_reads_pending
+            and self.entry.state is ConfigEntryState.SETUP_IN_PROGRESS
+        ):
+            # Setup asks for a tick itself as it ends, and must not share its
+            # time with one that reads the meters (issue #107).
+            return
         await self.async_request_reprice()
+
+    def async_tick_in_background(self, why: str) -> None:
+        """The same for a caller that must not wait for the tick, a form or a
+        button among them."""
+        self.entry.async_create_background_task(
+            self.hass,
+            self.async_request_refresh_after_tick(),
+            f"{DOMAIN} {why} {self.entry.entry_id}",
+        )
 
     def async_refetch_card(self) -> None:
         """Fetch the card again, past its age, on a tick asked now: what the
         refresh button does. Not the month cards and day-ahead prices the
-        refresh action drops, which stays with administrators, since any user
-        may press a button. Counted as a fetch from the press, so presses
+        refresh action reads again, which stays with administrators, since any
+        user may press a button. Counted as a fetch from the press, so presses
         arriving before the tick begins are held as well."""
         self._last_fetch_at = self.hass.loop.time()
         self._force_refresh = True
-        self.entry.async_create_background_task(
-            self.hass,
-            self.async_request_refresh_after_tick(),
-            f"{DOMAIN} card refetch {self.entry.entry_id}",
-        )
+        self.async_tick_in_background("card refetch")
 
     async def async_force_refresh(
         self, clear_history: bool = False, *, wait: bool = False
@@ -659,14 +711,35 @@ class BePricesCoordinator(
         of the entry, and the only escape was deleting and re-adding the entry,
         losing every setting with it.
         """
+        if not wait:
+            self._ask_for_fetch(clear_history)
+            # Behind a tick still holding the lock, the debouncer drops a
+            # request whose cooldown ends first, and the service then did
+            # nothing until the next hourly tick. Wait for that tick in the
+            # background so the service call itself returns at once.
+            self.async_tick_in_background("forced refresh")
+            return
+        # Asked for once a tick still running has ended: it would make the
+        # fetch itself, and the one run here then report that none was made
+        # (_card_fetched).
+        async with self._debounced_refresh.async_lock():
+            await self._last_one_ended()
+            self._ask_for_fetch(clear_history)
+            await self._async_refresh(log_failures=True)
+
+    def _ask_for_fetch(self, clear_history: bool) -> None:
+        """Have the next tick fetch the card and the day-ahead again
+        (``async_force_refresh``)."""
         self._force_refresh = True
         self._tick_asked = True
         if clear_history:
-            self._historical_spots.clear()
             # Both caches come off the same fetch, so a service that exists to
             # repair a bad cached price has to drop both or it leaves half the
-            # bad hour behind.
-            self._historical_spot_quarters.clear()
+            # bad hour behind. New dicts rather than emptied ones: a backfill
+            # or a bill walk under way prices on the ones it was handed, and
+            # wrote the hours it had left at no energy at all.
+            self._historical_spots = {}
+            self._historical_spot_quarters = {}
             self._complete_spot_days.clear()
             self._spot_day_retry_at.clear()
             self._quarter_grid_days.clear()
@@ -686,24 +759,10 @@ class BePricesCoordinator(
         # (Eneco reissues a corrected volume under the same month) would go on
         # being billed from the first card fetched for the life of the HA
         # process, and this service, which exists precisely to pick up a
-        # corrected card, could not clear it.
-        for month_key in _drop_monthly_rows(self.hass, key, key[0]):
+        # corrected card, could not clear it. Asked for again rather than
+        # dropped, so a month bills on its card until the answer is in.
+        for month_key in recall_monthly_rows(self.hass, key):
             _bump_tuple_generation(self.hass, month_key)
-        if not wait:
-            # Behind a tick still holding the lock, the debouncer drops a
-            # request whose cooldown ends first, and the service then did
-            # nothing until the next hourly tick. Wait for that tick in the
-            # background so the service call itself returns at once.
-            self.entry.async_create_background_task(
-                self.hass,
-                self.async_request_refresh_after_tick(),
-                f"{DOMAIN} forced refresh {self.entry.entry_id}",
-            )
-            return
-        # async_refresh takes the debouncer's lock itself, so it already waits
-        # for a tick still running. Taking the lock here as well raised
-        # "Debouncer lock is not re-entrant" on every call.
-        await self.async_refresh()
 
     @staticmethod
     def _compute_data_signature(entry: ConfigEntry) -> frozenset[tuple[str, Any]]:

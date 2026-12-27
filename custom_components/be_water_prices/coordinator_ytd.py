@@ -56,16 +56,15 @@ from homeassistant.util import dt as dt_util
 from . import meter_reads
 from .const import (
     BACKFILL_YIELD_EVERY,
-    CONF_COMMUNE,
     CONF_PERSONS,
     CONF_SOCIAL_TARIFF,
     DEFAULT_PERSONS,
     INTEGRATION_VERSION,
 )
 from .coordinator_store import _card_from_record, _cycle_from_record, _MeteredDays
+from .daily_rows import _admitted_changes
 from .meter_reads import (
     RecorderUnavailable,
-    _admitted_changes,
     _is_external_statistic,
     _numeric_state,
     _recorder_ytd_m3,
@@ -73,7 +72,7 @@ from .meter_reads import (
     _state_volume_m3,
 )
 from .pricing import compute_ytd_cost
-from .providers import WaterTariff
+from .providers import WaterExtractor, WaterTariff
 from .providers.base import tariff_to_dict
 from .ytd_fold import _fold, _YtdCycle
 
@@ -104,7 +103,13 @@ def _priced_on(year: int) -> date:
 
 
 def _cost_basis(
-    *, utility: str, commune: str | None, persons: int, social: bool, card_year: int
+    *,
+    utility: str,
+    commune: str | None,
+    persons: int,
+    social: bool,
+    card_year: int,
+    day: date | None = None,
 ) -> str:
     """What the household is billed as, rather than what it is billed for.
 
@@ -140,11 +145,15 @@ def _cost_basis(
     catches up. A card put up ahead of its year does not move it: the year
     is the card in force's, so next year's card arriving in December leaves
     the closing year's floor where it is.
+
+    ``day`` is given only for a bill that owes less after a day without
+    water, a Brussels household's with BIM status, so that its floor holds
+    within the day and no longer.
     """
-    return "|".join(
-        str(part)
-        for part in (INTEGRATION_VERSION, utility, commune or "", persons, social, card_year)
-    )
+    parts = [INTEGRATION_VERSION, utility, commune or "", persons, social, card_year]
+    if day is not None:
+        parts.append(day)
+    return "|".join(str(part) for part in parts)
 
 
 class _YtdMixin:
@@ -153,6 +162,7 @@ class _YtdMixin:
     # State WaterCoordinator.__init__ creates, as bare annotations: a value
     # here would change what hasattr() and the instance dict see.
     _cycle_dirty: bool
+    _extractor: WaterExtractor
     _hourly_unsub: CALLBACK_TYPE | None
     _meter_entity_id: str | None
     _meter_history_deferred: bool
@@ -171,6 +181,7 @@ class _YtdMixin:
     _ytd_last_fold_at: float | None
     _ytd_lock: asyncio.Lock
     _ytd_run_m3: float | None
+    commune: str | None
     data: CoordinatorData
     entry: WaterConfigEntry
     hass: HomeAssistant
@@ -212,16 +223,12 @@ class _YtdMixin:
             return
         self._ytd = cycle
         self._ytd_card = _card_from_record(data.get("card"))
-        # A swap stamps the start of the year and clears what the recorder
-        # had reported for it, and only a recorder answer reports again, so
-        # a record in that shape is one whose swap no tick has dated yet.
-        # The flag asking for that tick is gone with the process, and with
-        # the meter in sight nothing else would ask: the year would stay on
-        # the new register instead of coming back to the recorder's figure.
-        # A meter the recorder holds no statistics for keeps the same shape
-        # all year and is asked once per restart, and its zero answer never
-        # lowers the year.
-        self._ytd_arbitrate = cycle.started_at is not None and cycle.recorder_hwm is None
+        # With the meter in sight nothing else would ask what was left to ask:
+        # the year of a replaced meter would stay on the new register instead
+        # of coming back to the recorder's figure. An older record does not
+        # say whether anything was, nor when its days began, and one answer
+        # settles both.
+        self._ytd_arbitrate = data.get("arbitrate") is not False
 
     async def async_save_ytd_state(self) -> None:
         """Flush a pending cycle change to the Store on a clean unload / reload.
@@ -245,14 +252,27 @@ class _YtdMixin:
             "offset_m3": self._ytd.offset_m3,
             "basis": self._ytd.basis,
             "recorder_hwm": self._ytd.recorder_hwm,
+            "recorder_since": self._ytd.recorder_since,
             "seen_at": self._ytd.seen_at,
             "started_at": self._ytd.started_at,
+            "arbitrate": self._ytd_arbitrate,
             "card": (
                 None
                 if self._ytd_card is None
                 else {**tariff_to_dict(self._ytd_card[0]), "commune": self._ytd_card[1]}
             ),
         }
+
+    @property
+    def running_card(self) -> WaterTariff | None:
+        """The card the year's running bill is on, None when it was held for
+        another operator or commune or there is none yet."""
+        if self._ytd_card is None:
+            return None
+        card, commune = self._ytd_card
+        if card.utility != self._extractor.id or commune != self.commune:
+            return None
+        return card
 
     def _card_in_force(self, tariff: WaterTariff, year: int) -> WaterTariff:
         """The card ``year``'s running bill is priced on: ``tariff``, unless
@@ -268,15 +288,8 @@ class _YtdMixin:
         """
         if tariff.valid_from <= _priced_on(year):
             return tariff
-        if self._ytd_card is not None:
-            card, commune = self._ytd_card
-            if (
-                card.utility == tariff.utility
-                and commune == self.entry.options.get(CONF_COMMUNE)
-                and card.valid_from.year <= year
-            ):
-                return card
-        return tariff
+        card = self.running_card
+        return card if card is not None and card.valid_from.year <= year else tariff
 
     def _fold_cycle(
         self,
@@ -287,6 +300,7 @@ class _YtdMixin:
         reading: float | None,
         recorder_m3: float | None,
         recorder_taken_back: float,
+        recorder_since: float | None,
         recorder_has_statistic: bool,
     ) -> tuple[float | None, float | None]:
         """Fold a round of evidence into the cycle and return what to publish.
@@ -304,10 +318,12 @@ class _YtdMixin:
         elapsed_s = 0.0 if self._ytd_last_fold_at is None else now - self._ytd_last_fold_at
         self._ytd_last_fold_at = now
         card = self._card_in_force(tariff, now_year)
-        held = (card, self.entry.options.get(CONF_COMMUNE))
+        held = (card, self.commune)
         if card.valid_from <= _priced_on(now_year) and held != self._ytd_card:
             self._ytd_card = held
             self._cycle_dirty = True
+        social = bool(self.entry.options.get(CONF_SOCIAL_TARIFF, False))
+        falls_dry = social and card.social_intervention_first_person > 0
         out = _fold(
             self._ytd,
             now_year=now_year,
@@ -315,6 +331,7 @@ class _YtdMixin:
             reading=reading,
             recorder_m3=recorder_m3,
             recorder_taken_back=recorder_taken_back,
+            recorder_since=recorder_since,
             recorder_has_statistic=recorder_has_statistic,
             recorder_ok=self._recorder_ok,
             hold_m3=self._ytd_hold_m3,
@@ -329,10 +346,11 @@ class _YtdMixin:
             high_m3=self._ytd_high_m3,
             basis=_cost_basis(
                 utility=tariff.utility,
-                commune=self.entry.options.get(CONF_COMMUNE),
+                commune=self.commune,
                 persons=int(self.entry.options.get(CONF_PERSONS, DEFAULT_PERSONS)),
-                social=bool(self.entry.options.get(CONF_SOCIAL_TARIFF, False)),
+                social=social,
                 card_year=card.valid_from.year,
+                day=_priced_on(now_year) if falls_dry else None,
             ),
             cost_of=lambda m3: self._ytd_cost_from_m3(card, m3, now_year),
         )
@@ -350,7 +368,9 @@ class _YtdMixin:
             # without it the frame is self-consistent from the moment it
             # is built, so the gate in _compute_ytd never queries again
             # and a meter that was merely offline bills its whole
-            # lifetime into this year.
+            # lifetime into this year. It is kept across a restart, and a
+            # counter that starts again from 0 moves nothing else.
+            self._cycle_dirty |= not self._ytd_arbitrate
             self._ytd_arbitrate = True
         return out.m3, out.cost
 
@@ -395,6 +415,7 @@ class _YtdMixin:
         live = self._live_reading(meter, self.hass.states.get(meter))
         recorder_m3: float | None = None
         recorder_taken_back = 0.0
+        recorder_since: float | None = None
         recorder_has_statistic = False
         # The frame produces less than the year has already published, so it
         # has fallen behind what is known. Only a reading and a recorder
@@ -423,7 +444,7 @@ class _YtdMixin:
             or stale_frame
             or self._ytd_arbitrate
         ):
-            self._ytd_arbitrate = False
+            cycle = self._ytd
             today = dt_util.now().date()
             jan1 = date(now_year, 1, 1)
             try:
@@ -433,13 +454,14 @@ class _YtdMixin:
                     jan1,
                     today,
                     register=self._sees_a_register(meter, self.hass.states.get(meter)),
+                    stands=lambda: self._live_reading(meter, self.hass.states.get(meter)),
                 )
                 self._recorder_ok = True
                 # A meter with no statistic still starts an empty year at
                 # zero, or one Home Assistant keeps no statistics for could
                 # never anchor; the fold is told the zero came from nowhere.
                 recorder_has_statistic = answer is not None
-                recorder_m3, recorder_taken_back = (0.0, 0.0) if answer is None else answer
+                recorder_m3, recorder_taken_back, recorder_since = answer or (0.0, 0.0, None)
             except RecorderUnavailable as err:
                 _LOGGER.debug("recorder unreadable for %s: %s", meter, err)
                 self._recorder_ok = False
@@ -449,6 +471,14 @@ class _YtdMixin:
             # framed, and framing it on a reading the meter has already moved
             # past is wrong for the rest of the year, not just for this tick.
             live = self._live_reading(meter, self.hass.states.get(meter))
+            weighed = not recorder_has_statistic or (live and recorder_since is not None)
+            if self._recorder_ok and weighed and self._ytd is cycle:
+                # Answered only now: Home Assistant may stop while the
+                # recorder looks, and a query that fails answers nothing.
+                # Nor does one there is no reading to weigh on, or that has no
+                # days to weigh, and a reading folded meanwhile may have
+                # raised another question.
+                self._ytd_arbitrate = False
         else:
             # The cycle answered on its own, so nothing asked the recorder and
             # there is no pending doubt about it. Forget the last answer rather
@@ -464,6 +494,7 @@ class _YtdMixin:
             reading=live,
             recorder_m3=recorder_m3,
             recorder_taken_back=recorder_taken_back,
+            recorder_since=recorder_since,
             recorder_has_statistic=recorder_has_statistic,
         )
         if self._cycle_dirty and self._owns_the_entry():
@@ -482,6 +513,7 @@ class _YtdMixin:
                     reading=None,
                     recorder_m3=None,
                     recorder_taken_back=0.0,
+                    recorder_since=None,
                     recorder_has_statistic=False,
                 )
         return ytd_m3, ytd_cost
@@ -543,7 +575,7 @@ class _YtdMixin:
         register = self._sees_a_register(meter, self.hass.states.get(meter))
         try:
             daily = await meter_reads._recorder_daily_rows(
-                self.hass, meter, jan1, last_day, register=register
+                self.hass, meter, jan1 - meter_reads._LOOK_BACK, last_day, register=register
             )
             hourly = await meter_reads._recorder_daily_rows(
                 self.hass, meter, jan1, last_day, register=register, period="hour"
@@ -661,9 +693,9 @@ class _YtdMixin:
         """
         self.async_unsub_live_tracking()
         if self._meter_entity_id is None or not self._owns_the_entry():
-            # A late refresh on a retired coordinator resolves the meter
-            # too; subscribed, it would fold readings into a dead cycle
-            # and write the Store of an entry that is gone.
+            # A refresh that lands while its entry is unloaded resolves the
+            # meter too; subscribed, it would fold readings into a dead
+            # cycle and write the Store of an entry that is gone.
             return
         self._meter_unsub = async_track_state_change_event(
             self.hass, [self._meter_entity_id], self._async_meter_state_event
@@ -710,6 +742,7 @@ class _YtdMixin:
         live = self._live_reading(meter, state)
         if live is None:
             return
+        before = self._ytd, self._ytd_card, self._ytd_arbitrate
         ytd_m3, ytd_cost = self._fold_cycle(
             self.data.tariff,
             meter=meter,
@@ -717,8 +750,19 @@ class _YtdMixin:
             reading=live,
             recorder_m3=None,
             recorder_taken_back=0.0,
+            recorder_since=None,
             recorder_has_statistic=False,
         )
+        moved = before != (self._ytd, self._ytd_card, self._ytd_arbitrate)
+        if moved and self._owns_the_entry():
+            # Schedule a debounced flush (the daily tick and the unload save
+            # authoritatively; this just bounds how much of the climbing
+            # figure, or which question, a hard crash between ticks can lose).
+            # _cycle_dirty stays set so the next authoritative save still
+            # writes and clears it. Not for a report that changed nothing: a
+            # meter can make one every few seconds, and each would put the
+            # write off or bring another one.
+            self._store.async_delay_save(self._cycle_state, _YTD_SAVE_DELAY_S)
         self._publish_ytd(ytd_m3, ytd_cost)
 
     @callback
@@ -746,13 +790,6 @@ class _YtdMixin:
             # figures, which the hourly read can read again with the year
             # where it stood.
             return
-        if self._cycle_dirty and self._owns_the_entry():
-            # The cycle moved. Schedule a debounced flush (the daily tick and
-            # the unload save authoritatively; this just bounds how much of
-            # the climbing figure a hard crash between ticks can lose).
-            # _cycle_dirty stays set so the next authoritative save still
-            # writes and clears it.
-            self._store.async_delay_save(self._cycle_state, _YTD_SAVE_DELAY_S)
         # Publish without async_set_updated_data: that helper cancels and
         # re-arms the update_interval timer, and a meter reports far more
         # often than once a day, so the daily tariff refresh would be pushed

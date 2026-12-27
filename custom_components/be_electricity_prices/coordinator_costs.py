@@ -56,7 +56,6 @@ from .cohort import (
 from .const import (
     CONF_API_KEY,
     CONF_CONTRACT,
-    CONF_CONTRACT_START_DATE,
     CONF_KEYLESS_SPOTS,
     CONF_REGION,
     CONF_SOLAR_REGIME,
@@ -87,11 +86,8 @@ from .coordinator_data import (
 from .coordinator_persist import settings_digest
 from .energy_meters import noting_failed_reads
 from .fees import (
-    FirstYearVolume,
     billed_peak_for,
     bills_capacity,
-    grants_a_welcome_credit,
-    last_credited_day,
 )
 from .first_year import first_year_volume
 from .period_cards import period_card
@@ -104,12 +100,17 @@ from .providers import (
 from .providers import (
     get as get_extractor,
 )
-from .signing_month import _parse_iso_date
+from .signing_month import credited_from
 from .snapshot_months import archived_months_present
 from .snapshot_resolve import analog_meter
 from .snapshot_store import _monthly_snapshots
 from .spot_stats import index_window_start, own_day_ahead, quarter_start
 from .synergrid import RlpWeights, SppWeights
+from .welcome_credit import (
+    FirstYearVolume,
+    grants_a_welcome_credit,
+    last_credited_day,
+)
 from .year_end_cost import _compute_year_end_cost
 from .ytd_cost import _compute_current_year_cost, window_welcome_credit
 
@@ -210,7 +211,7 @@ def credit_before_month(
     year's walk on every tick: 0,26 s on a per-day walk and 0,81 s on a
     per-hour one, on a Raspberry Pi.
     """
-    start = _parse_iso_date(entry.data.get(CONF_CONTRACT_START_DATE))
+    start = credited_from(entry)
     if not credit_accrued_before(signing, start, year_from, month_from):
         return 0.0
     if signing.welcome_credit_kind == WELCOME_CREDIT_ANNIVERSARY:
@@ -262,6 +263,7 @@ class _CostsMixin:
     _rlp_fetched_at: datetime | None
     _rlp_weights: RlpWeights
     _rlp_weights_year: int | None
+    _walk_rlp_blend: str | None
     _session: aiohttp.ClientSession
     _snapshot: SupplierSnapshot | None
     _snapshot_raw: SupplierSnapshot | None
@@ -289,7 +291,8 @@ class _CostsMixin:
             keyless: bool = False,
         ) -> None: ...
         async def _ensure_rlp_weights(self, blend: str = "distinct") -> None: ...
-        async def async_request_reprice(self) -> None: ...
+        async def async_request_refresh_after_tick(self) -> None: ...
+        def walk_index_weights(self) -> RlpWeights | None: ...
         def _billed_peak_kw(self) -> float: ...
         def _billed_peaks_by_month(self) -> dict[str, float]: ...
         def _ytd_months(self, today: date) -> list[date]: ...
@@ -347,6 +350,9 @@ class _CostsMixin:
         own_quarters = own_day_ahead(self.entry.data, self._historical_spot_quarters)
         # Each closed month's own mean, where the tick bills a capacity charge.
         monthly_peaks = self._billed_peaks_by_month() if billed_peak else {}
+        # The load profile the months are indexed on, an earlier month's card's
+        # where the leg priced today names none.
+        walk_index = self.walk_index_weights()
         # The one bill, over each window this tick prices it on.
         bill = partial(
             _compute_current_year_cost,
@@ -361,6 +367,7 @@ class _CostsMixin:
             rlp_weights=(
                 (self._rlp_weights or None) if (rlp_weighted or allocating) else None
             ),
+            rlp_index_weights=walk_index,
             billed_peak_kw=billed_peak,
             monthly_peaks=monthly_peaks,
             cached_only=cached_months_only,
@@ -372,12 +379,12 @@ class _CostsMixin:
             breakdown=ytd_breakdown, window_start_override=year_override
         )
         # The same bill over the running month. A second pass rather than an
-        # accumulator inside the first: the walk has four branches and four
-        # fees-floor exits, and a month total threaded through all eight is the
-        # shape that drifts. A month is an eighth of a mid-year window, and the
-        # month cards and spots the first pass resolved are all cached, so what
-        # it costs is one short recorder read and the pricing loop over ~30
-        # days.
+        # accumulator inside the first: the bill walks by the hour or by the
+        # day, each with a fees-floor exit, and a month total threaded through
+        # them all is the shape that drifts. A month is an eighth of a mid-year
+        # window, and the month cards and spots the first pass resolved are all
+        # cached, so what it costs is one short recorder read and the pricing
+        # loop over ~30 days.
         month_start = month_window_start(self.entry, window_now.date())
         month_from = max(month_start, own_start)
         month_breakdown: dict[str, float] = {}
@@ -542,6 +549,7 @@ class _CostsMixin:
             cached_months_only,
             self._spot_generation,
             (self._rlp_weights_year, self._rlp_blend, self._rlp_fetched_at),
+            self._walk_rlp_blend,
             (self._spp_weights_year, self._spp_fetched_at),
             sorted(
                 (key[3], card)
@@ -580,6 +588,7 @@ class _CostsMixin:
                         if (rlp_weighted or allocating)
                         else None
                     ),
+                    rlp_index_weights=walk_index,
                     billed_peak_kw=billed_peak,
                     monthly_peaks=monthly_peaks,
                     cached_only=cached_months_only,
@@ -729,7 +738,7 @@ class _CostsMixin:
         after = archived_months_present(self.hass, supplier, contract, region, year)
         if self._unloaded or after == before:
             return
-        await self.async_request_reprice()
+        await self.async_request_refresh_after_tick()
 
     def _schedule_previous_pricing(
         self, periods: list[ContractPeriod], today: date
@@ -952,4 +961,4 @@ class _CostsMixin:
             peak_kw=peak,
             monthly_peaks=months,
         )
-        await self.async_request_reprice()
+        await self.async_request_refresh_after_tick()

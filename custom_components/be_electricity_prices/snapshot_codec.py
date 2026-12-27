@@ -54,6 +54,8 @@ from .providers._rates import (
 )
 from .providers.base import (
     DsoOverlay,
+    LoyaltyDiscount,
+    MinimumFee,
     SupplierSnapshot,
     TaxOverlay,
 )
@@ -113,34 +115,8 @@ class _MigratingStore(Store[dict[str, Any]]):
 # the new field. Loading a snapshot whose schema_version is below this
 # raises in _snapshot_from_dict; async_load_persistent then discards the
 # cache and the coordinator's first refresh repopulates from the supplier.
-# v9: DynamicRates gained ``quarter_hourly``. Bump so a cached dynamic
-# snapshot from a pre-15-min release (Engie, Cociter, EBEM, Ecofix) is
-# dropped and re-fetched with the flag set, rather than lingering on the
-# hourly default until the snapshot next refreshes. The probe-based
-# suppliers (Cociter, EBEM, Ecofix) would otherwise keep the stale flag
-# for weeks, until their next monthly card changes the probe key.
-# v10: OCTA+ Dynamic was missed by the v9 sweep; it indexes on the
-# 15-minute Epex spot and now sets ``quarter_hourly`` too. Bump so a
-# cached OCTA+ dynamic snapshot is dropped and re-fetched with the flag
-# set rather than lingering on the hourly default.
-# v11: snapshots gained supplier_prosumer_eur_per_kva_year (Cociter's
-# compensation-regime PV forfait). Bump so a cached Cociter Variable
-# snapshot is re-fetched with the forfait parsed instead of None.
-# v12: InjectionRates gained per-slot peak/transition/offpeak (Engie
-# Empower Flextime's per-slot feed-in tariff). Bump so a cached Flextime
-# snapshot is re-fetched with the triplet instead of the flat single rate.
-# v13: the July 2026 Eneco cards dropped the "/ VALORISATIE" suffix from
-# the injection heading, so 0.8.3 parsed every Eneco injection to None and
-# cached it. 0.8.4 fixed the anchor but probe-based freshness keeps serving
-# that stale None until Eneco republishes. Bump so the mis-parsed snapshot
-# is dropped and re-fetched with the injection block populated.
-# v14: added the SpotMonthlyRates energy kind (expert custom monthly-average
-# supplier) and the InjectionRates.floor_at_zero flag. Bump so a cached
-# snapshot from before the field existed is dropped and rebuilt with it.
-# v15: VariableRates gained formula_factor / formula_base (numeric BELIX-style
-# coefficients) so a variable contract with a contract start date re-prices its
-# signing cohort against the current month's mean. Bump so a cached variable
-# snapshot from before the fields existed is dropped and re-parsed with them.
+# The notes start at v16, the oldest schema a row is read back from
+# (_DEGRADED_MIN_SCHEMA_VERSION); docs/coordinator.md names the ones before.
 # v16: the persisted snapshot now holds the card as parsed rather than as
 # priced, so the entry's VAT preference is re-applied on load, and TaxOverlay
 # gained federal_excise_bands for cards that print the special excise as a
@@ -414,9 +390,9 @@ class _MigratingStore(Store[dict[str, Any]]):
 # formula in "€/kWh" where the three around it say "c€/kWh". A v71 row holds
 # the peak formula and no off-peak one, and a bi-hourly entry with a key was
 # billed the mono pair every hour. v72 also carries
-# welcome_credit_injection_eur_per_kwh, the first-year feed-in bonus every Mega
-# card with a feed-in formula prints beside its ristourne: an entry already on
-# one of those cards is owed it and a v71 row cannot say so.
+# welcome_credit_injection_eur_per_kwh, the first-year feed-in bonus Mega's
+# cards since March 2025, all but Dynamic's, print beside the ristourne: an
+# entry already on one is owed it and a v71 row cannot say so.
 # v73: TaxOverlay carries card_vat_rate and assumed_vat_rate, the VAT rate a
 # card states and the one a parser grossed an unstated formula by. The
 # residential rate is read from the cards and the month's consensus rather
@@ -561,7 +537,35 @@ class _MigratingStore(Store[dict[str, Any]]):
 # column and were not read at all; and its Walloon cards from November 2024
 # to March 2026, which state in a footnote that an Impact connection pays the
 # day/night pair by band, where a v100 row carried no day_night_under_impact.
-_SNAPSHOT_SCHEMA_VERSION = 101
+# v102: OCTA+'s variable cards weight their index on the load profile, which
+# a v101 row left on the plain mean, and those up to December 2025, which name
+# it Belpex RLP, their formulas, which a v101 row did not read; its Walloon
+# fixed cards carry the prices of the Impact bands. TotalEnergies' taxes say
+# where the card's prices include the green contribution (renewables_signed),
+# and its professional cards that an Impact connection pays the single rate.
+# Mega's variable cards up to August 2025 carry their day and night formulas,
+# the first of them their single and feed-in ones too, a month is read off the
+# last card Mega issued in it, and its SME pair off the edition its listing
+# links.
+# OCTA+'s Flemish cards of 2024 and early 2025 carry both halves of the green
+# cost, its cards of July 2025 to May 2026 the credit note they grant after a
+# year, and four Smart Variable months, EBEM's October 2024 and Mega's Dynamic
+# of Wallonia of May and June 2026 and of Flanders up to December 2023 and of
+# October and November 2024 now read.
+# EnergyVision's cards of July to September 2026 say their welcome credit is
+# capped, Luminus's that theirs is for new customers
+# (welcome_credit_new_customers), and some of Mega's of December 2023 to
+# January 2026 its direct-debit share, its ceiling or a wait of thirteen
+# months, in words of their own, and two months of 2025 a settled price with a
+# slip in it.
+# v103: Luminus's Comfy, Comfy+, ComfyFlex and ComfyFlex+ cards carry what they
+# take off the energy cost of a customer they keep (loyalty_discounts), which a
+# v102 row cannot.
+# v104: twelve suppliers' cards carry what a customer who leaves early owes of
+# their standing charge (minimum_fee), which a v103 row bills by the day, and
+# Mega's Cosy Fixed ones since November 2026 that a contract left within the
+# year is granted the rest of its ristourne (welcome_credit_rest_on_leaving).
+_SNAPSHOT_SCHEMA_VERSION = 104
 
 # The oldest stored schema a rejected blob may still be replayed from when no
 # fetch can ever replace it (see _SnapshotMixin._replay_stale_snapshot). v16 is
@@ -617,6 +621,7 @@ _TAXES_OPTIONAL_KEYS = (
     "protected_excise_unread",
     "federal_levies_unread",
     "renewables_in_energy",
+    "renewables_signed",
 )
 _TAXES_DEFAULTS = {f.name: f.default for f in fields(TaxOverlay)}
 # And for the energy leg: SmartFlex's Happy Sunday band, on the card's
@@ -659,11 +664,14 @@ _ENERGY_OPTIONAL_KEYS = (
     # Engie's Easy Variable, indexed on a forward price its card names.
     "forward_indexed",
 )
-# The RLP pair is optional on the Impact leg alone: VariableRates and
+# The RLP pair is optional on the banded legs alone: VariableRates and
 # SpotMonthlyRates have carried it since before the archive went live, and
 # every row of theirs holds it, while ImpactRates gained it for Mega's
-# Off-peak Impact index.
-_IMPACT_OPTIONAL_KEYS = ("rlp_indexed", "rlp_blend")
+# Off-peak Impact index and TimeOfUseRates for TotalEnergies' Smart card.
+_BANDED_OPTIONAL_KEYS = ("rlp_indexed", "rlp_blend")
+# And the Impact band prices on a fixed leg alone, for OCTA+'s Boost Fix:
+# every row of a variable one holds them.
+_FIXED_OPTIONAL_KEYS = ("impact_pic", "impact_medium", "impact_eco")
 
 
 def _injection_to_dict(inj: InjectionRates) -> dict[str, Any]:
@@ -688,8 +696,10 @@ def _energy_to_dict(energy: EnergyRates) -> dict[str, Any]:
     data = dict(energy.__dict__)
     defaults = {f.name: f.default for f in fields(energy)}
     optional: tuple[str, ...] = _ENERGY_OPTIONAL_KEYS
-    if isinstance(energy, ImpactRates):
-        optional += _IMPACT_OPTIONAL_KEYS
+    if isinstance(energy, (ImpactRates, TimeOfUseRates)):
+        optional += _BANDED_OPTIONAL_KEYS
+    elif isinstance(energy, FixedRates):
+        optional += _FIXED_OPTIONAL_KEYS
     for key in optional:
         if key in data and data[key] == defaults[key]:
             del data[key]
@@ -796,12 +806,16 @@ def _snapshot_to_dict(
         ),
         "welcome_credit_kind": snap.welcome_credit_kind,
         "welcome_credit_lump_capped": snap.welcome_credit_lump_capped,
+        "welcome_credit_rest_on_leaving": snap.welcome_credit_rest_on_leaving,
         "welcome_credit_signing_month": (
             snap.welcome_credit_signing_month.isoformat()
             if snap.welcome_credit_signing_month
             else None
         ),
+        "welcome_credit_new_customers": snap.welcome_credit_new_customers,
         "network_year": snap.network_year,
+        "loyalty_discounts": [held.__dict__ for held in snap.loyalty_discounts],
+        "minimum_fee": snap.minimum_fee and snap.minimum_fee.__dict__,
     }
 
 
@@ -907,10 +921,32 @@ def _snapshot_from_dict(
         ),
         welcome_credit_kind=data.get("welcome_credit_kind", WELCOME_CREDIT_PRO_RATA),
         welcome_credit_lump_capped=bool(data.get("welcome_credit_lump_capped")),
+        welcome_credit_rest_on_leaving=bool(data.get("welcome_credit_rest_on_leaving")),
         welcome_credit_signing_month=_iso_date(
             data.get("welcome_credit_signing_month")
         ),
+        welcome_credit_new_customers=bool(data.get("welcome_credit_new_customers")),
         network_year=_year(data.get("network_year")),
+        loyalty_discounts=tuple(
+            LoyaltyDiscount(
+                after_months=int(held["after_months"]),
+                pct_of_energy=held["pct_of_energy"],
+                excludes_night_meter=bool(held.get("excludes_night_meter")),
+            )
+            for held in data.get("loyalty_discounts") or ()
+        ),
+        minimum_fee=_minimum_fee(data.get("minimum_fee")),
+    )
+
+
+def _minimum_fee(held: dict[str, Any] | None) -> MinimumFee | None:
+    if not held:
+        return None
+    return MinimumFee(
+        months=int(held["months"]),
+        each_year=bool(held.get("each_year")),
+        new_customer=bool(held.get("new_customer")),
+        on_change=bool(held.get("on_change")),
     )
 
 

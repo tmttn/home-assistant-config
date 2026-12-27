@@ -62,15 +62,15 @@ _SWAP_CONFIRM_SPAN_S = 600.0
 # from the run before it a sub-baseline reading may stand and still join it.
 #
 # It was the bound on a single live report too, and _MAX_STEP_M3 took that
-# over because at ten times the size it tested nothing: a reading 90 m3
+# over because at three times the size it tested too little: a reading 90 m3
 # above where the meter stood was taken on sight and pinned the year.
 _IMPLAUSIBLE_JUMP_M3 = 100.0
 
 
 # The most one meter report may add to the year before it is held for
-# confirmation. A household uses 80-100 m3 in a year, so ten of them in a
-# single step is already far past anything real. _IMPLAUSIBLE_JUMP_M3 was
-# the only bound here and it is ten times looser: below it nothing was
+# confirmation. A household uses 80-100 m3 in a year, so a third of that in
+# a single step is already far past anything real. _IMPLAUSIBLE_JUMP_M3 was
+# the only bound here and it is three times looser: below it nothing was
 # tested at all, and a reading 90 m3 above where the meter stood was taken
 # on sight and pinned the year 1254 EUR over. Refusing here only ever
 # delays a figure -- the next reading confirms it, or the recorder settles
@@ -92,10 +92,16 @@ _SECONDS_PER_DAY = 86400.0
 _AWAY_M3_PER_DAY = 1.0
 
 
-# How far a recorder answer may trail the meter and still be current.
-# Home Assistant compiles statistics every five minutes, so a query that
-# has not lost history is at most a few minutes of flow behind the reading
-# it is being compared with.
+# The share of the reading before that a reading of a total_increasing sensor
+# has to fall below for Home Assistant to take it for a meter that starts
+# again, and to add the whole of it to the sum.
+_RESET_SHARE = 0.9
+
+
+# How far a recorder answer may trail the meter and still be current. The
+# year is read from hourly statistics, so one that has not lost history is at
+# most an hour and some minutes of flow behind the reading it is compared
+# with.
 _RECORDER_LAG_M3 = 2.0
 
 
@@ -133,12 +139,16 @@ class _YtdCycle:
     # the options that price them. A floor only holds while these hold. An
     # older record has no basis and simply rebuilds its floor once.
     basis: str | None = None
-    # The highest figure the recorder has reported for this cycle, counting
-    # what the reader took back out of misread days. It only ever climbs
-    # while its history is intact, since consumption accumulates, so an
-    # answer below it is a database that has lost some and must not be
-    # believed against the year.
+    # What the recorder last reported for this cycle, counting what the
+    # reader took back out of misread days. Consumption accumulates, so an
+    # answer below it is a misread corrected since or a database that has
+    # lost some of the year, and recorder_since tells which.
     recorder_hwm: float | None = None
+    # Start of the first bucket behind that answer, as epoch seconds, or
+    # until there is one the moment the year's first frame was built. A
+    # database that lost some of the year begins later than it did, so a
+    # lower answer that begins as early is one a misread was corrected in.
+    recorder_since: float | None = None
     # When a reading was last folded into this cycle, as epoch seconds.
     # Persisted, because the gap that matters most is the one across a
     # restart and no in-process clock survives that. It is what the step
@@ -202,6 +212,7 @@ def _fold(
     reading: float | None,
     recorder_m3: float | None,
     recorder_taken_back: float,
+    recorder_since: float | None,
     recorder_has_statistic: bool,
     recorder_ok: bool | None,
     hold_m3: float | None,
@@ -225,7 +236,10 @@ def _fold(
     ``recorder_m3`` is this year's consumption as the recorder reports it,
     or ``None`` when it was not asked or could not answer, and
     ``recorder_taken_back`` is how much the reader took back out of days it
-    found to be misreads to arrive at it. ``recorder_ok``
+    found to be misreads to arrive at it, and ``recorder_since`` the start
+    of the first day it read, ``None`` when it read none this year or none
+    of what the meter showed last, which says nothing against a figure the
+    meter gave since. ``recorder_ok``
     tells those apart for the one decision that needs it: ``False`` when
     the query failed, ``True`` when it succeeded, ``None`` when nothing has
     asked yet. ``recorder_has_statistic`` is ``False`` when the recorder
@@ -268,6 +282,7 @@ def _fold(
     floor = cycle.cost if current and cycle.basis == basis else None
     offset = cycle.offset_m3 if current else None
     recorder_hwm = cycle.recorder_hwm if current else None
+    since = cycle.recorder_since if current else None
     started_at = cycle.started_at if current else None
     # Whether this meter's year restarted after 1 January. After a swap the
     # recorder's total for the meter still holds the old register's water
@@ -336,6 +351,12 @@ def _fold(
     # frame yet, so its own consumption stands in: a meter that has been
     # running since January cannot read below what the year has used.
     bar = offset if offset is not None else (max(seen) if seen else None)
+    # Whether the reading sits in the frame, which it takes to weigh an answer
+    # of the recorder. The bar alone does not catch a reading of 0 once a
+    # meter swap has put it below zero, since every reading clears a negative
+    # bar, so the 0 is refused on its own. The highest reading on the register
+    # would not do as a bar, because a spike raises it.
+    placed = reading is not None and reading > 0 and (bar is None or reading >= bar)
     if reading is None:
         # No reading to confirm or refute a held jump, and the hold only
         # means anything against the reading that follows it directly.
@@ -418,7 +439,7 @@ def _fold(
                 # The year restarts on a register with no history, so what
                 # the recorder reported for the old meter, and any water it
                 # could not see there, go with it.
-                recorder_hwm = None
+                recorder_hwm = since = None
                 hold_m3 = None
                 hold_run = 0
                 hold_span_s = 0.0
@@ -451,10 +472,22 @@ def _fold(
             # simply could not read, and anchoring would discard it.
             offset = reading
             candidate = 0.0
+            # What was drawn since midnight, or since the last reading of
+            # December, is in the recorder.
+            arbitrate = True
     else:
         hold_run = 0
         hold_span_s = 0.0
         framed = reading - offset
+        if mark is not None and reading < _RESET_SHARE * (mark + offset):
+            # The register fell from where it stood at the year's figure, and
+            # Home Assistant's sum goes on from there where the frame does
+            # not. The tick asks the recorder for as long as the frame trails
+            # the year. A draw that brings the register back past where it
+            # stood, a pool filled in a day for instance, ends that, and the
+            # year then lacked what was drawn in between. So the tick after
+            # asks once more.
+            arbitrate = True
         # A held jump is released by a reading that stands behind it --
         # the meter really is up there. A reading that lands somewhere
         # else entirely refutes the hold instead of confirming it, and
@@ -476,8 +509,11 @@ def _fold(
                 # A meter with no statistic lands here too. Its zero proves
                 # nothing, but nothing else will ever settle the step
                 # either, and arbitrating it on every tick would leave the
-                # year stuck below a frame the meter has left behind.
+                # year stuck below a frame the meter has left behind. Once
+                # more is no harm, and takes out a misread whose correction
+                # was not compiled when this answer was read.
                 offset = reading - max(seen)
+                arbitrate = True
             else:
                 # The live path never carries a recorder answer, so this
                 # was the branch that billed the whole of a re-based
@@ -501,12 +537,51 @@ def _fold(
         else:
             candidate = framed
             hold_m3 = None
+        if (
+            candidate is not None
+            and mark is not None
+            and framed - mark > _RECORDER_LAG_M3
+            and (recorder_m3 is None or recorder_since is None)
+        ):
+            # Water, or the way back up from a reading too low that the frame
+            # was built on. It agrees with either from now on, so nothing else
+            # has the tick ask which.
+            arbitrate = True
 
-    spoken_before = recorder_hwm is not None
+    if since is None and offset is not None:
+        # Days that begin after the year did say nothing of the water before
+        # them: a meter given a state class in June has statistics from June.
+        # So a year with a frame is dated, by this round until an answer does.
+        since = now_ts
+    if swapped:
+        # The year restarts on the new meter, so a recorder total spanning
+        # the old one says nothing about it. Nor is it kept as one: the next
+        # tick has to ask.
+        recorder_m3 = None
+
+    # Whether the answer's days begin later than the year. Within a day they
+    # are the same days: a bucket is dated by its midnight, the next one for a
+    # year that started late in the evening, and a change of time zone moves
+    # them all. And where they hold all the year has there was no water before
+    # them, as with a meter bought in June.
+    begins_late = (
+        since is not None
+        and recorder_since is not None
+        and recorder_since - since >= _SECONDS_PER_DAY
+        and mark is not None
+        and recorder_m3 is not None
+        and mark - recorder_m3 > _RECORDER_LAG_M3
+    )
+    # An answer whose days begin with the year has its history behind it.
+    whole = recorder_since is not None and not begins_late
     if (
         recorder_has_statistic
         and recorder_m3 is not None
-        and (recorder_hwm is None or recorder_m3 + recorder_taken_back >= recorder_hwm - 1e-6)
+        and (
+            recorder_hwm is None
+            or recorder_m3 + recorder_taken_back >= recorder_hwm - 1e-6
+            or whole
+        )
     ):
         # A recorder answer only climbs while its history is intact, since
         # consumption accumulates. One at or above every previous answer is
@@ -527,18 +602,20 @@ def _fold(
         # Added back, the same water can sum to a binary residue below the
         # answer it was in, which is no lost day either.
         #
+        # One corrected before midnight leaves no such trace: the day simply
+        # holds less than it did when it was read. So does a statistic put
+        # right by hand. An answer below the last is believed as well, then,
+        # when its history begins as early as it did.
+        #
         # None of this holds for a meter the recorder has no statistic
         # for. Its zero repeats on every query, so a second one passed for
         # a history that had stayed whole, and a meter renamed after New
         # Year, or one with no state class whose reading stepped back a
         # little, had its year taken down to nothing and saved that way.
-        whole = recorder_m3 + recorder_taken_back
-        recorder_hwm = whole if recorder_hwm is None else max(recorder_hwm, whole)
-        if (
-            candidate is not None
-            and candidate - recorder_m3 > _RECORDER_LAG_M3
-            and (spoken_before or mark is None or recorder_m3 >= mark)
-        ):
+        recorder_hwm = recorder_m3 + recorder_taken_back
+        if whole:
+            since = recorder_since
+        if whole and candidate is not None and candidate - recorder_m3 > _RECORDER_LAG_M3:
             # Published figures are the maximum of what a round holds, so
             # without this the recorder loses to the reading rather than
             # settling it: a meter 90 m3 above where it stands pinned the
@@ -553,10 +630,9 @@ def _fold(
             )
             candidate = None
         if (
-            spoken_before
+            whole
+            and placed
             and reading is not None
-            and reading > 0
-            and (bar is None or reading >= bar)
             and mark is not None
             and mark - recorder_m3 > _RECORDER_LAG_M3
         ):
@@ -567,10 +643,11 @@ def _fold(
             # corrected figure and the cost floor goes with it, or the
             # correction would show on the volume and not on the bill.
             #
-            # Only against a recorder that has already spoken for this
-            # year. One answering for the first time has nothing behind it
-            # to show its history is whole, and a database that lost the
-            # year before anyone asked would read exactly like this.
+            # Only against a recorder whose days begin with the year and run
+            # on until now. A database that lost the year before anyone asked
+            # has later ones, and a meter Home Assistant stopped keeping
+            # statistics for has none of the water since. Nor has an answer
+            # from before the hour a pool was filled in is compiled.
             #
             # And only on a round whose reading sits in the frame. The
             # spike this is for leaves the meter there, while a dropout
@@ -578,12 +655,6 @@ def _fold(
             # meter coming back would then be held and arbitrated against
             # the lowered figure. A tick with no reading has no frame to
             # rebuild and only dipped the year until the next one.
-            #
-            # The frame alone does not catch a reading of 0 once a meter
-            # swap has put it below zero, since every reading clears a
-            # negative bar. The 0 is refused on its own for that reason.
-            # The highest reading on the register would not do as a bar,
-            # because the spike this takes back is what raised it.
             _LOGGER.warning(
                 "the water meter's year stood at %.1f m3 against the recorder's %.1f; "
                 "taking the recorder, which has the year's own statistics behind it",
@@ -594,6 +665,11 @@ def _fold(
             floor = None
             offset = reading - recorder_m3
             high_m3 = reading
+            # The new frame agrees with this answer by construction, so
+            # nothing would ask again if the answer was the one that was
+            # short: a database put back from a backup is, until the next
+            # hour is compiled. One more question puts that right.
+            arbitrate = True
 
     if candidate is not None and reading is not None:
         # The meter was seen, which means it gave an answer this round could
@@ -606,10 +682,6 @@ def _fold(
         if high_m3 is None or reading > high_m3:
             high_m3 = reading
 
-    if swapped:
-        # The year restarts on the new meter, so a recorder total spanning
-        # the old one says nothing about it.
-        recorder_m3 = None
     figures = [figure for figure in (mark, candidate, recorder_m3) if figure is not None]
     if not figures:
         # Nothing is known about this year. Leave the record alone, stamp and
@@ -635,8 +707,6 @@ def _fold(
         and reading is not None
         and recorder_m3 is not None
         and candidate is not None
-        and was_high is not None
-        and reading >= was_high
         and published > reading - offset
         and (reading >= published or after_swap)
     ):
@@ -649,8 +719,9 @@ def _fold(
         # fresh year -- and a reading that happens to dip cannot be told
         # from one that climbs, so a single low sample would rebuild the
         # frame beneath the meter and over-report every day until January.
-        # Waiting a round for the mark to re-establish itself costs the
-        # correction nothing. The
+        # Waiting for the mark to re-establish itself costs the correction
+        # nothing, as long as the next tick asks again: a reading in between
+        # can take the frame past the figure, and nothing else would. The
         # figure on its own says how much water the year has seen but not
         # where the meter stood when it did, and the frame's own last position
         # is not an answer: a reading held as a spike, or one never seen at
@@ -671,7 +742,13 @@ def _fold(
         # only when a daily tick asked the recorder again. The frame goes
         # below zero here instead. Only a reading at or above the highest the
         # meter has shown gets this far, so a dip cannot pull it down.
-        offset = reading - published
+        #
+        # What looked like a replacement can still be a misread that has not
+        # ended, and the frame just built would then add the way back up. It
+        # is self-consistent and asks nothing more, so ask once more here.
+        if was_high is not None and reading >= was_high:
+            offset = reading - published
+        arbitrate = True
 
     cost = cost_of(published)
     if cost is not None:
@@ -693,6 +770,7 @@ def _fold(
             offset_m3=offset,
             basis=basis,
             recorder_hwm=recorder_hwm,
+            recorder_since=since,
             seen_at=seen_at,
             started_at=started_at,
         ),

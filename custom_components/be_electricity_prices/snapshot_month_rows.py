@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import replace
 from datetime import date, datetime
 from typing import Any
@@ -48,11 +49,15 @@ from .snapshot_codec import (
     _snapshot_to_dict,
 )
 from .snapshot_store import (
-    _MONTHLY_PROVISIONAL_TTL,
+    ARCHIVE,
+    MONTH_ROW_RECALLED,
+    OLDER,
+    SUPPLIER,
+    RowSource,
     _asked_while_it_ran,
-    _monthly_archive_skipped,
     _monthly_fetched_at,
     _monthly_snapshots,
+    _monthly_sources,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -90,8 +95,7 @@ def monthly_rows_to_store(
     March 2026 and spends 24 s saying so, and dropping the marker made every
     restart pay it again, for ever. It is not a permanent answer: a supplier
     publishing in arrears turns "not out yet" into a real card days later, so
-    the marker expires on the same ``_MONTHLY_PROVISIONAL_TTL`` it does in
-    memory, which the restore applies.
+    the month is asked again a day after it, as in memory.
 
     ``months`` bounds the write to the calendar year so far plus the signing
     month, so a blob does not accumulate every month an entry has ever
@@ -126,22 +130,25 @@ def monthly_rows_to_store(
                 "_absent": True,
                 "_schema_version": _SNAPSHOT_SCHEMA_VERSION,
             }
-            if cache_key in _monthly_archive_skipped(hass):
-                # Established without asking the archive, which an entry
-                # restoring this marker may be allowed to ask.
-                out[month_id]["_archive_skipped"] = True
+        elif (month.year, month.month) >= running:
             continue
-        if (month.year, month.month) >= running:
-            continue
-        if snap.provisional and (
+        elif snap.provisional and (
             stamp is None or _asked_while_it_ran(stamp, month, today)
         ):
             # Like the marker above: a row asked while its month ran answers
-            # for the running month and is asked again once it has closed.
+            # for the running month and is asked again once it has closed. One
+            # the refresh action has asked again keeps billing its month until
+            # the answer is in, over a restart too.
             continue
-        out[month_id] = _snapshot_to_dict(snap, stamp or dt_util.utcnow())
-        if snap.provisional:
-            out[month_id]["_provisional"] = True
+        else:
+            out[month_id] = _snapshot_to_dict(snap, stamp or dt_util.utcnow())
+            if snap.provisional:
+                out[month_id]["_provisional"] = True
+        source = _monthly_sources(hass).get(cache_key, RowSource())
+        if source.giver != ARCHIVE:
+            out[month_id]["_giver"] = source.giver
+        if not source.asked:
+            out[month_id]["_archive_skipped"] = True
     return out
 
 
@@ -155,17 +162,21 @@ def restore_monthly_rows(
     """Seed the per-month archive cache from a stored blob, returning the
     number of months restored.
 
-    A row already in the cache is left alone: this process fetched it, which
-    outranks what the last one wrote. A row that no longer parses, or that was
-    written under an older snapshot schema, is dropped rather than migrated,
-    the same healing gate the live snapshot uses, so a parser fix reaches
-    these months as soon as ``_SNAPSHOT_SCHEMA_VERSION`` moves, and so is a
-    marker for a month that had no card, which such a fix can find. And a
-    row for what is now the running month is dropped too: the file may be
-    older than the clock is, and the running month's card must be re-asked
-    whatever the disk says. A row written as provisional comes back
-    provisional, with the time it was cached, so the month cache asks for it
-    again on its TTL.
+    A card already in the cache stays unless the one stored was read later:
+    the entries of one contract share the cache and each stores it, and the
+    first to load may have saved before a card was corrected. A row that no
+    longer parses, or that was written under an older snapshot schema, is
+    dropped rather than migrated, the same healing gate the live snapshot
+    uses, so a parser fix reaches these months as soon as
+    ``_SNAPSHOT_SCHEMA_VERSION`` moves, and so is a marker for a month that had
+    no card, which such a fix can find. And a row for what is now the running
+    month is dropped too: the file may be older than the clock is, and the
+    running month's card must be re-asked whatever the disk says. A row
+    written as provisional comes back provisional, with the time it was
+    cached, so the month cache asks for it again on its TTL. A marker does the
+    same, however old: dropped, the month counted as never asked, and an entry
+    restarted while its supplier or the archive was away went without the
+    welcome credit until they answered.
     """
     today = dt_util.now().date()
     cache = _monthly_snapshots(hass)
@@ -179,21 +190,14 @@ def restore_monthly_rows(
         except ValueError:
             continue
         cache_key = (supplier, contract, region, month_id)
-        if cache_key in cache:
-            continue
+        stamp: datetime | None = None
+        with suppress(KeyError, TypeError, ValueError):
+            stamp = datetime.fromisoformat(data["_cached_at"])
         if data.get("_absent"):
+            if cache_key in cache or stamp is None:
+                continue
             # An updated extractor may be able to find a previously missing card.
             if data.get("_schema_version") != _SNAPSHOT_SCHEMA_VERSION:
-                continue
-            # "The archive had nothing when asked", and asking again is what
-            # it costs to find out. Honour it only while the in-memory rule
-            # would have, so a card published in arrears is still picked up a
-            # day later rather than never.
-            try:
-                stamp = datetime.fromisoformat(data["_cached_at"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if dt_util.utcnow() - stamp >= _MONTHLY_PROVISIONAL_TTL:
                 continue
             if _asked_while_it_ran(stamp, month, today):
                 continue
@@ -204,23 +208,30 @@ def restore_monthly_rows(
                 continue
             cache[cache_key] = None
             stamped[cache_key] = stamp
-            if data.get("_archive_skipped") is True:
-                _monthly_archive_skipped(hass).add(cache_key)
-            restored += 1
-            continue
-        try:
-            snap = _snapshot_from_dict(data)
-        except (KeyError, ValueError, TypeError) as err:
-            _LOGGER.debug("discarding stored archive row %s: %s", month_id, err)
-            continue
-        if (month.year, month.month) >= (today.year, today.month):
-            continue
-        if data.get("_provisional") is True:
-            snap = replace(snap, provisional=True)
-        cache[cache_key] = snap
-        try:
-            stamped[cache_key] = datetime.fromisoformat(data["_cached_at"])
-        except (KeyError, TypeError, ValueError):
-            stamped[cache_key] = dt_util.utcnow()
+        else:
+            held_at = stamped.get(cache_key)
+            if cache.get(cache_key) is not None and (
+                stamp is None
+                or held_at is None
+                or held_at == MONTH_ROW_RECALLED
+                or stamp <= held_at
+            ):
+                continue
+            try:
+                snap = _snapshot_from_dict(data)
+            except (KeyError, ValueError, TypeError) as err:
+                _LOGGER.debug("discarding stored archive row %s: %s", month_id, err)
+                continue
+            if (month.year, month.month) >= (today.year, today.month):
+                continue
+            if data.get("_provisional") is True:
+                snap = replace(snap, provisional=True)
+            cache[cache_key] = snap
+            stamped[cache_key] = stamp or dt_util.utcnow()
+        giver = data.get("_giver")
+        _monthly_sources(hass)[cache_key] = RowSource(
+            giver if giver in (OLDER, SUPPLIER) else ARCHIVE,
+            data.get("_archive_skipped") is not True,
+        )
         restored += 1
     return restored

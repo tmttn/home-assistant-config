@@ -146,9 +146,12 @@ from .base import (
     DsoOverlay,
     ExtractorError,
     IndexTable,
+    MinimumFee,
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
+    add_stand_in,
+    no_card_listed,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -222,7 +225,9 @@ def card_url(listing: str, contract_id: str) -> str:
     token = require_contract(_CONTRACTS_BY_ID, contract_id, "Eneco").token
     match = re.search(rf"{re.escape(_BASE_URL)}/BC_032_\d{{6}}_NL_ENECO_GAS_{token}\.pdf", listing)
     if match is None:
-        raise ExtractorError(f"Eneco: the listing links no GAS_{token} card")
+        raise no_card_listed(
+            f"Eneco: the listing links no GAS_{token} card", _LISTED_RE.search(listing)
+        )
     return match.group(0)
 
 
@@ -312,6 +317,7 @@ def parse_snapshot(contract_id: str, region: str, text: str, source_url: str) ->
             source_url=source_url,
             publication_label=f"{card_month:%Y-%m}",
             valid_until=end_of_month(card_month.year, card_month.month),
+            minimum_fee=_minimum_fee(text, contract),
         )
     return SupplierSnapshot(
         supplier="eneco",
@@ -322,7 +328,22 @@ def parse_snapshot(contract_id: str, region: str, text: str, source_url: str) ->
         source_url=source_url,
         publication_label=f"{card_month:%Y-%m}",
         valid_until=end_of_month(card_month.year, card_month.month),
+        minimum_fee=_minimum_fee(text, contract),
     )
+
+
+# "Deze vaste vergoeding is forfaitair en integraal verschuldigd vanaf levering
+# tenzij de wetgeving beperkingen oplegt of anders bepaalt."
+_WHOLE_FEE_RE = re.compile(r"integraal\s+verschuldigd\s+vanaf\s+levering", re.I)
+
+
+def _minimum_fee(text: str, contract: _ContractDef) -> MinimumFee | None:
+    """What the clause above has a new customer who leaves early pay: the
+    first year of a fixed product and six months of a variable one, as
+    Eneco's page on its fee puts it. The card names no term."""
+    if _WHOLE_FEE_RE.search(text) is None:
+        return None
+    return MinimumFee(months=12 if contract.kind == "fixed" else 6, new_customer=True)
 
 
 _TITLE_RE = re.compile(r"\s*(Eneco Aardgas[^\n]*)")
@@ -688,6 +709,10 @@ async def fetch_index(session: aiohttp.ClientSession) -> IndexTable:
         table[name] = {**values, **table.get(name, {})}
     for (name, month), value in _BILLED_INDEX.items():
         table.setdefault(name, {})[month] = value
+    # A quarter not over yet is billed at its months' own means, which over
+    # 14 quarters came within 2,6 EUR/MWh of what it settled at, where the
+    # quarter before was up to 19,3 off.
+    add_stand_in(table, _QUARTERLY_INDEX, table[_INDEX])
     return table
 
 

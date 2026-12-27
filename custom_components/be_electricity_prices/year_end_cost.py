@@ -128,6 +128,7 @@ async def _compute_year_end_cost(
     spot_quarters: dict[datetime, list[float]] | None = None,
     spp_weights: SppWeights | None = None,
     rlp_weights: RlpWeights | None = None,
+    rlp_index_weights: RlpWeights | None = None,
     billed_peak_kw: float = 0.0,
     monthly_peaks: Mapping[str, float] | None = None,
     cached_only: bool = False,
@@ -171,6 +172,7 @@ async def _compute_year_end_cost(
             spot_quarters=spot_quarters,
             spp_weights=spp_weights,
             rlp_weights=rlp_weights,
+            rlp_index_weights=rlp_index_weights,
             breakdown=stats,
             billed_peak_kw=billed_peak_kw,
             monthly_peaks=monthly_peaks,
@@ -198,7 +200,7 @@ async def _compute_year_end_cost(
     breakdown["energy_basis"] = (
         "each month's own card to date, then today's card to 31 December"
         + (
-            ", its index held at this month's"
+            f", its index held at this {index_period(card.energy)}'s"
             if isinstance(card.energy, SpotMonthlyRates)
             else ""
         )
@@ -217,10 +219,14 @@ async def _compute_year_end_cost(
     breakdown["injection_kwh"] = stats.get("injection_ytd_kwh", 0.0)
     breakdown["fees_eur"] = stats.get("fees_ytd_eur", 0.0)
     breakdown["welcome_credit_eur"] = stats.get("welcome_credit_eur", 0.0)
+    if "loyalty_discount_eur" in stats:
+        breakdown["loyalty_discount_eur"] = stats["loyalty_discount_eur"]
     if previous_eur:
         breakdown["previous_contracts_eur"] = previous_eur
     if stats.get("injection_hours_uncredited"):
         breakdown["injection_hours_uncredited"] = stats["injection_hours_uncredited"]
+    if stats.get("injection_days_uncredited"):
+        breakdown["injection_days_uncredited"] = stats["injection_days_uncredited"]
     # The walk's coverage, as current_year_cost shows its own: a day the
     # recorder lost is billed without its energy here as it is there, and
     # this is where that shows. The per-day walk counts days, the hourly

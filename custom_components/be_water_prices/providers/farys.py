@@ -64,7 +64,7 @@ from .._phantom_blocklists import (
 )
 from ..const import REGION_FLANDERS
 from ._flanders import build_flanders_tariff
-from ._html import dropdown_options
+from ._html import dropdown_options, parse_page
 from ._pdf import (
     USER_AGENT,
     _http_error,
@@ -83,6 +83,7 @@ from .base import (
     WaterTariff,
     belgian_today,
     carry_prior_year_card,
+    refuse_a_dropped_commune,
     vat_from_pair,
 )
 
@@ -173,7 +174,7 @@ _VASTRECHT_RE = re.compile(r"Vastrecht\s*\(per\s*jaar\)" + _PAIR, re.IGNORECASE)
 _KORTING_RE = re.compile(r"Korting\s+op\s+vastrecht\s*\(per\s*jaar\)" + _SIGNED_PAIR, re.IGNORECASE)
 
 
-_PERIOD_RE = re.compile(r"(?:[A-Za-z]{3,4}\.?\s*)?(20\d\d)")
+_PERIOD_RE = re.compile(r"(?:[A-Za-z]{3,9}\.?\s*)?(20\d\d)")
 
 
 def _active_period_year(soup: BeautifulSoup) -> int | None:
@@ -184,10 +185,11 @@ def _active_period_year(soup: BeautifulSoup) -> int | None:
     page that starts serving next year's card early is dated by the page
     rather than by our clock -- which is also what lets the stale-snapshot
     check notice a page still stuck on last year. Most cards label the
-    period with the bare year, the Zaventem ones with "Jan. 2026".
+    period with the bare year, others with "Jan. 2026" or "Januari 2025".
     """
     active = soup.select_one("ul.js-period-rates li.active button[value]")
     if active is None:
+        _LOGGER.warning("Farys marks no period on the card; dating it by the clock")
         return None
     value = str(active.get("value", "")).strip()
     match = _PERIOD_RE.fullmatch(value)
@@ -299,7 +301,7 @@ def parse_tariff(
 ) -> WaterTariff:
     """Parse a captured Farys AJAX response (JSON envelope of HTML)."""
     html_payload = _extract_html_payload(ajax_response_text)
-    soup = BeautifulSoup(html_payload, "html.parser")
+    soup = parse_page(html_payload)
     text = soup.get_text(" ", strip=True)
 
     vat = _vat_rate(text)
@@ -409,23 +411,9 @@ async def fetch_for_commune(session: aiohttp.ClientSession, commune: str) -> Wat
         # outage, so a renumbered or removed commune would read as Farys
         # being down for good. The dropdown tells the two apart; one that
         # cannot be read tells nothing, and the outage stands.
-        if await _commune_listed(session, commune):
-            raise
-        # The commune is not named: the message reaches the diagnostics.
-        raise ExtractorError(
-            "Farys no longer lists the saved commune; choose it again in the entry's settings"
-        ) from None
+        await refuse_a_dropped_commune(LABEL, list_communes(session), commune)
+        raise
     return await asyncio.to_thread(parse_tariff, text, municipality_label=commune)
-
-
-async def _commune_listed(session: aiohttp.ClientSession, commune: str) -> bool:
-    """Whether Farys's dropdown still offers ``commune``, True when it
-    cannot be read."""
-    try:
-        communes = await list_communes(session)
-    except ExtractorError:
-        return True
-    return any(option.id == commune for option in communes)
 
 
 # Each <option> is "<postcode> - <commune> (<gemeente>)" with value =

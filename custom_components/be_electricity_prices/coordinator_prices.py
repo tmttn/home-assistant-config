@@ -50,6 +50,7 @@ from .cohort import (
     ytd_window_start,
 )
 from .const import (
+    CONF_API_KEY,
     CONF_DSO,
     CONF_DSO_TARIFF_MODE,
     CONF_METER,
@@ -63,10 +64,12 @@ from .const import (
     SOLAR_REGIME_INJECTION,
 )
 from .contract_periods import (
+    current_period_start,
     periods_need_rlp,
     periods_need_spots,
     previous_periods,
 )
+from .coordinator_profiles import month_rlp_blend
 from .day_night import day_start_for
 from .injection import (
     _bake_monthly_injection,
@@ -118,8 +121,10 @@ class _PricesMixin:
     _historical_spots: dict[datetime, float]
     _last_error: str
     _rlp_blend: str
+    _walk_rlp_blend: str | None
     _rlp_fetched_at: datetime | None
     _snapshot: SupplierSnapshot | None
+    _spot_source: str
     _snapshot_raw: SupplierSnapshot | None
     _spp_fetched_at: datetime | None
     entry: ConfigEntry
@@ -145,7 +150,7 @@ class _PricesMixin:
         async def _ensure_rlp_weights(self, blend: str = "distinct") -> None: ...
         async def _ensure_spp_weights(self) -> None: ...
         async def _fetch_spot_prices(self) -> dict[datetime, float]: ...
-        async def async_request_reprice(self) -> None: ...
+        async def async_request_refresh_after_tick(self) -> None: ...
         def _fallback_spots(self) -> dict[datetime, float]: ...
         def _monthly_spot_mean(
             self, year: int, month: int, extra_spots: dict[datetime, float]
@@ -193,8 +198,8 @@ class _PricesMixin:
         # snapshot. The entsoe_auth_failed issue can only ever be set by
         # one of the two spot fetches below, each on its own failure, so
         # it is settled where the tick leaves: raised on a refused key,
-        # cleared on every other way out, a static contract that fetches
-        # nothing included. Clearing it here first and raising it again
+        # cleared once ENTSO-E answers or where nothing is fetched, as on a
+        # static contract. Clearing it here first and raising it again
         # a moment later deleted and recreated it every tick, which threw
         # away the user's "Ignore" and rewrote the issue registry.
         #
@@ -203,7 +208,11 @@ class _PricesMixin:
         # a fresh fetch fails but a cached snapshot is still usable
         # (the kept-cached path). Without the gate the unconditional
         # clear immediately undoes that legitimate alert.
+        #
+        # Nor is it cleared by an answer that says nothing about the key: a
+        # failed request, or a curve the keyless sources gave.
         auth_error: str | None = None
+        no_verdict = False
         if not self._last_error:
             self._sync_extractor_issue(None)
         if isinstance(priced.energy, (DynamicRates, SpotMonthlyRates)):
@@ -212,6 +221,7 @@ class _PricesMixin:
             # share the hard-fail-on-cold-start path.
             try:
                 spot_prices = await self._fetch_spot_prices()
+                no_verdict = self._key_not_asked()
                 if (self._last_error or "").startswith(SPOT_ERROR_PREFIXES):
                     # The blip a previous tick recorded has cleared. Only that
                     # message: a probe match clears an extractor error, and
@@ -240,15 +250,15 @@ class _PricesMixin:
                     "ENTSO-E refresh failed; serving cached spots: %s",
                     self._last_error,
                 )
+                no_verdict = True
                 spot_prices = self._fallback_spots()
                 if not spot_prices:
-                    self._sync_entsoe_auth_issue(False)
                     raise UpdateFailed(self._last_error) from err
         elif _injection_needs_spot(
             self._snapshot, self.entry
         ) or _injection_needs_month_spot(self._snapshot, self.entry):
             # Static-energy contract whose injection carries its own index:
-            # Cociter Variable per hour, energie.be Vast on the month's
+            # a Bolt fixed card per hour, energie.be Vast on the month's
             # Belpex_SPP. The energy is priced without a spot, so
             # a spot failure (missing key, ENTSO-E outage) must NOT tear
             # the entry down: only the
@@ -256,6 +266,7 @@ class _PricesMixin:
             # back to the cached curve, then to no injection price.
             try:
                 spot_prices = await self._fetch_spot_prices()
+                no_verdict = self._key_not_asked()
             except (EntsoeError, EntsoeAuthError) as err:
                 _LOGGER.debug(
                     "injection spot fetch failed (energy unaffected): %s",
@@ -266,9 +277,19 @@ class _PricesMixin:
                     # until the key is replaced, and the key step promised a
                     # notice when that happens.
                     auth_error = shown_text(str(err))
+                else:
+                    no_verdict = True
                 spot_prices = self._fallback_spots()
-        self._sync_entsoe_auth_issue(auth_error is not None, auth_error or "")
+        if not no_verdict:
+            self._sync_entsoe_auth_issue(auth_error is not None, auth_error or "")
         return spot_prices
+
+    def _key_not_asked(self) -> bool:
+        """Whether the curve in hand came from the keyless sources alone though
+        the entry has a key: ENTSO-E was down, so the key may still be refused."""
+        return bool(self.entry.data.get(CONF_API_KEY)) and (
+            "entsoe" not in self._spot_source
+        )
 
     async def _tick_profiles(
         self, priced: SupplierSnapshot, spot_prices: dict[datetime, float]
@@ -322,6 +343,25 @@ class _PricesMixin:
             or periods_need_rlp(gate_periods)
         )
         blend = _rlp_blend_for(priced.energy)
+        # And when a card of an earlier month of the year does, whatever the
+        # leg priced today is indexed on. Its own blend, which the walk takes
+        # beside the one a net is spread over (all come off the same read).
+        self._walk_rlp_blend = (
+            month_rlp_blend(
+                self.hass,
+                self.entry.data,
+                self._snapshot,
+                priced.energy,
+                current_period_start(
+                    self.entry.data, ytd_window_start(self.entry, gate_day)
+                ),
+                gate_day,
+            )
+            if own_hours
+            else None
+        )
+        if self._walk_rlp_blend and not wants_rlp:
+            wants_rlp, blend = True, self._walk_rlp_blend
         # FIRST tick only, same reason as the spots and the archived cards
         # above: this one runs inside config-entry setup. A cold profile is
         # 18 s of download and xlsb parse on a Raspberry Pi, and every
@@ -731,7 +771,7 @@ class _PricesMixin:
         after = (len(self._historical_spots), len(self._historical_spot_quarters))
         if self._unloaded or after == before:
             return
-        await self.async_request_reprice()
+        await self.async_request_refresh_after_tick()
 
     async def _fill_profiles(self, spp: bool, rlp: bool, blend: str) -> None:
         """Fetch the Synergrid profiles, off the setup path.
@@ -759,4 +799,4 @@ class _PricesMixin:
         after = (self._spp_fetched_at, self._rlp_fetched_at, self._rlp_blend)
         if self._unloaded or after == before:
             return
-        await self.async_request_reprice()
+        await self.async_request_refresh_after_tick()

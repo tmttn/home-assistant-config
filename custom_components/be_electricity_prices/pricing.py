@@ -128,6 +128,13 @@ def is_happy_sunday(when: datetime) -> bool:
     )
 
 
+_DAILY_BANDS: dict[ImpactBand, TouSlot] = {
+    "pic": "peak",
+    "medium": "transition",
+    "eco": "offpeak",
+}
+
+
 def tou_slot(when: datetime, weekend_rule: str = "weekend_offpeak") -> TouSlot:
     """Map a local datetime to its Belgian TOU slot.
 
@@ -155,8 +162,12 @@ def tou_slot(when: datetime, weekend_rule: str = "weekend_offpeak") -> TouSlot:
         midday window is super-creuses (offpeak) only in spring/summer
         (21/03-20/09) and creuses (transition) otherwise; 22:00-07:00
         is always creuses (transition).
+      daily_bands  TotalEnergies myComfort Smart: the CWaPE bands of
+        ``dso_impact_band`` every day, weekends and holidays included.
     """
     h = when.hour
+    if weekend_rule == "daily_bands":
+        return _DAILY_BANDS[dso_impact_band(when)]
     if weekend_rule == "smartflex_seasonal":
         if 7 <= h < 11 or 17 <= h < 22:
             return "peak"
@@ -200,6 +211,28 @@ def _bills_pair(
     if energy.single_under_impact:
         return False
     return bi_capable or (energy.day_night_under_impact and meter != "exclusive_night")
+
+
+def _printed_impact_rate(
+    energy: FixedRates | VariableRates,
+    when: datetime,
+    meter: MeterType,
+    dso_tariff_mode: DsoTariffMode,
+) -> float | None:
+    """The price the card prints for the CWaPE band of ``when``, or ``None``.
+
+    The customer picked the incitative one of the card's two prices, which
+    moves with the CWaPE band like the network leg. A night circuit is the
+    exception on both legs: it bills its own rate whatever the opt-in.
+    """
+    if dso_tariff_mode != "impact" or meter == "exclusive_night":
+        return None
+    bands = {
+        "pic": energy.impact_pic,
+        "medium": energy.impact_medium,
+        "eco": energy.impact_eco,
+    }
+    return None if None in bands.values() else bands[dso_impact_band(when)]
 
 
 def _routed_rate(
@@ -265,6 +298,10 @@ def energy_eur_per_kwh(
     the card's own word on Impact holds whatever the meter (``_bills_pair``).
     """
     bi_capable = meter in ("bi", "dynamic")
+    if isinstance(energy, (FixedRates, VariableRates)):
+        banded = _printed_impact_rate(energy, when, meter, dso_tariff_mode)
+        if banded is not None:
+            return banded
     if isinstance(energy, FixedRates):
         return _routed_rate(
             energy.single,
@@ -277,25 +314,6 @@ def energy_eur_per_kwh(
             day_start=day_start,
         )
     if isinstance(energy, VariableRates):
-        if (
-            dso_tariff_mode == "impact"
-            and meter != "exclusive_night"
-            and energy.impact_pic is not None
-            and energy.impact_medium is not None
-            and energy.impact_eco is not None
-        ):
-            # The card prices this product two ways and the customer picked
-            # the incitative one. Its supplier energy moves with the CWaPE
-            # band, like the network leg already does; billing the mono or
-            # bi-hourly rate here left the two halves on different schedules.
-            # A night circuit is the exception on both legs: it bills its own
-            # rate whatever the main connection's opt-in.
-            band = dso_impact_band(when)
-            if band == "pic":
-                return energy.impact_pic
-            if band == "medium":
-                return energy.impact_medium
-            return energy.impact_eco
         rate = _routed_rate(
             energy.current,
             energy,

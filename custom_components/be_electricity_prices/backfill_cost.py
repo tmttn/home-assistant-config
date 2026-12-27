@@ -51,12 +51,10 @@ from .backfill_window import (
     _COST_SENSOR_KEY,
     _build_context,
     _contract_segments,
-    _in_turns,
     _recorder_models,
     _stat_id,
 )
 from .const import (
-    CONF_CONTRACT_START_DATE,
     CONF_SUPPLIER,
     DAY_START,
     DOMAIN,
@@ -73,20 +71,16 @@ from .fees import (
     _capped_capacity_year_eur,
     _compensation_kva,
     _prosumer_monthly_fee,
-    _welcome_credit_eur,
     billed_peak_for,
     billed_peak_on,
     bills_gross_network,
     days_in_year,
-    first_year_net_kwh,
     gross_network_rebate,
-    in_first_contract_year,
-    lump_held_to_first_year,
-    window_energy_rate,
+    minimum_fee_share,
 )
 from .first_year import first_year_charges
 from .injection import _historical_injection_rate, _injection_is_spot_formula
-from .meter_hourly import _metered_sides
+from .meter_hourly import _in_turns, _metered_sides
 from .pricing import (
     MeterType,
     compute_breakdown,
@@ -97,7 +91,7 @@ from .pricing import (
 from .providers import get as get_extractor
 from .providers._rates import InjectionRates
 from .providers.base import SupplierSnapshot
-from .signing_month import _parse_iso_date
+from .signing_month import credited_from, loyal_since, lump_due_by
 from .snapshot_resolve import meter_segment
 from .spot_stats import (
     _bucket_by_local_month,
@@ -114,7 +108,14 @@ from .spot_stats import (
     own_day_ahead,
 )
 from .synergrid import SppWeights
-from .ytd_legs import _dso_prosumer_day
+from .welcome_credit import (
+    CreditTally,
+    _welcome_credit_eur,
+    first_year_net_kwh,
+    lump_held_to_first_year,
+    window_energy_rate,
+)
+from .ytd_legs import _dso_prosumer_day, metered_span
 
 if TYPE_CHECKING:
     # Annotations only, as _recorder_models says: the package has to load
@@ -405,8 +406,11 @@ async def _import_cost_rows(
     # One join at a time, each read once the one before it is written: the
     # adjustment moves the live rows by what lies between the two chains,
     # and two joins that read before either wrote moved them twice, the
-    # automatic backfill's and a service call's alike.
+    # automatic backfill's and a service call's alike. A join cancelled by a
+    # reload lets go of the lock with its shift still queued, so the queue is
+    # waited out before the reads too.
     async with _join_lock(hass, sid):
+        await instance.async_block_till_done()
         base = await _chain_before(hass, sid, first, reset)
         if base is None:
             return UNANSWERED
@@ -610,7 +614,13 @@ async def _accrue_cost(
         quarters = own_day_ahead(entry.data, quarters)
     bill = 0.0
     ctx = await _build_context(
-        hass, entry, coordinator, hours, snapshot=snapshot, snapshot_raw=snapshot_raw
+        hass,
+        entry,
+        coordinator,
+        hours,
+        snapshot=snapshot,
+        snapshot_raw=snapshot_raw,
+        spots=spots,
     )
     region = ctx.region
     day_start = ctx.day_start
@@ -657,13 +667,13 @@ async def _accrue_cost(
             cons_per_hour = sides.consumption.kwh
             inj_per_hour = sides.injection.kwh
     # Article 81's cap on a double-flow meter (fees.gross_network_rebate),
-    # compared with the prosumer fee of the days the meter reported, as the
+    # compared with the prosumer fee of the days the meter counted, as the
     # live walks compare it (ytd_legs._dso_prosumer_day).
     network_cap = bills_gross_network(entry.data)
     running_prosumer_network = 0.0
-    reported_days = {
-        dt_util.as_local(h).date() for h in cons_per_hour.keys() | inj_per_hour.keys()
-    }
+    reported_days = metered_span(
+        {dt_util.as_local(h).date() for h in cons_per_hour.keys() | inj_per_hour.keys()}
+    )
 
     _snap_for = ctx.snap_for
     spp_weights = ctx.spp_weights
@@ -699,18 +709,15 @@ async def _accrue_cost(
     # (first_year_net_kwh). Once that year has closed, ctx.first_year is it.
     running_consumption_kwh = 0.0
     running_net_kwh = 0.0
-    # The energy component and volume of the contract's own first-year hours,
-    # the rate a percentage credit is a share of, as the live walk keeps them.
-    running_credit_component = 0.0
-    running_credit_kwh = 0.0
     # The window the credit accrues over is the sensor's own, whichever year
-    # the caller anchored the hours on, and the first year it counts from is
-    # the entry's own start date, as on the live side.
+    # the caller anchored the hours on, and the day the first year counts
+    # from is the live side's.
     # This contract's own first day: 1 January, or its start date on an entry
     # that bills from it, for the entry's own contract, and the day an earlier
     # one began for that one, which is the window the live walk credits over.
     credit_window_start = dt_util.as_local(hours[0]).date()
-    credit_start = _parse_iso_date(entry.data.get(CONF_CONTRACT_START_DATE))
+    last_day = dt_util.as_local(hours[-1]).date()
+    credit_start = credited_from(entry)
     # A lump held to what its first contract year charged, on that year's own
     # charges, as the live walk holds it.
     card = snapshot if snapshot is not None else coordinator._snapshot
@@ -719,7 +726,7 @@ async def _accrue_cost(
         ctx.signing,
         credit_start,
         credit_window_start,
-        dt_util.as_local(hours[-1]).date(),
+        lump_due_by(entry, last_day),
         partial(
             first_year_charges,
             hass,
@@ -739,6 +746,12 @@ async def _accrue_cost(
             ),
         ),
     )
+    # What a contract left early owes of its standing charge beside its days,
+    # accrued over the last of them.
+    owed_share = minimum_fee_share(entry, last_day, signing)
+    # The energy component of the hours its credits are a share of, as the live
+    # walks keep it.
+    tally = CreditTally(credit_start, loyal_since(entry))
     netting = _NetAllocation()
     allocated = ctx.rlp_weights is not None
     async for utc_hour in _in_turns(hours):
@@ -797,9 +810,8 @@ async def _accrue_cost(
             running_green += cons * renewables_eur_per_kwh(snap_h.taxes, region)
             running_consumption_kwh += cons
             running_net_kwh += cons - inj
-            if in_first_contract_year(credit_start, local.date()):
-                running_credit_component += cons * bd.energy
-                running_credit_kwh += cons
+            share = tally.loyalty_share(local.date(), snap_h)
+            tally.add(local.date(), cons * bd.energy, cons, share)
             if is_compensation:
                 netting.add(
                     _register_for(local, meter, dso_mode, region, day_start=day_start),
@@ -808,6 +820,7 @@ async def _accrue_cost(
                     _rlp_hour_weight(ctx.rlp_weights, local),
                     network=bd.network,
                     gross_kwh=cons,
+                    loyalty=share * bd.energy,
                 )
             elif regime == SOLAR_REGIME_INJECTION:
                 running_energy += cons * bd.all_in
@@ -854,11 +867,12 @@ async def _accrue_cost(
         # The supplier's share of that, spread the same way, because a welcome
         # credit may come off the standing charge and off none of the energy
         # fund, data-management or OSP fees accrued beside it.
-        running_supplier_fee += (
-            float(yearly_fixed_fee_for_meter(snap_h.energy, meter) or 0.0)
-            / year_days
-            / hours_per_local_date[local.date()]
-        )
+        yearly = float(yearly_fixed_fee_for_meter(snap_h.energy, meter) or 0.0)
+        running_supplier_fee += yearly / year_days / hours_per_local_date[local.date()]
+        if local.date() == last_day:
+            owed = yearly * owed_share / hours_per_local_date[last_day]
+            running_fees += owed
+            running_supplier_fee += owed
 
         # Flemish capacity tariff, spread per local day like the static fee
         # above (its year's charge over that year's days), so the backfill
@@ -936,14 +950,26 @@ async def _accrue_cost(
                 compensation=is_compensation,
             ),
             (
-                window_energy_rate(running_credit_component, running_credit_kwh)
-                if running_credit_kwh > 0.0
+                window_energy_rate(tally.first_year_eur, tally.first_year_kwh)
+                if tally.first_year_kwh > 0.0
                 else window_energy_rate(
                     running_energy_component, running_consumption_kwh
                 )
             ),
             first_year_injection_kwh=ctx.annual_injection_kwh,
             metered=ctx.first_year,
+            drawn_kwh=first_year_net_kwh(
+                tally.first_year_kwh,
+                running_consumption_kwh,
+                running_consumption_kwh - running_net_kwh,
+                compensation=is_compensation,
+            ),
+            due_by=lump_due_by(entry, local.date()),
+        )
+        credit += (
+            netting.loyalty(allocated=allocated)
+            if is_compensation
+            else tally.loyalty_eur
         )
         rebate = (
             gross_network_rebate(

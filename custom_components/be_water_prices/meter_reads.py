@@ -34,7 +34,7 @@ import asyncio
 import calendar
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, date, timedelta
 from functools import partial
 from typing import Any, Literal
@@ -51,7 +51,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import VolumeConverter
 
-from .ytd_fold import _AWAY_M3_PER_DAY, _IMPLAUSIBLE_JUMP_M3, _SECONDS_PER_DAY
+from .daily_rows import _admitted_changes
+from .ytd_fold import _RECORDER_LAG_M3
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,11 +69,10 @@ _ENERGY_MANAGER_TIMEOUT_S = 10.0
 _REFUSALS_BEFORE_UNREADABLE = 2
 
 
-# A ``change`` is one float sum less another, so after adjusted statistics a
-# bucket that stood still can come out a float step off zero: 2**-40 m3 on a
-# sum near 5000. A thousandth of a litre is far below any meter's step and
-# far above that noise.
-_SUM_NOISE_M3 = 1e-6
+# How far before 1 January a year's days are read from. What the register
+# did until then tells a counter that starts again from 0 from a meter, and
+# where a meter stood before a misread that lasts into the year.
+_LOOK_BACK = timedelta(days=31)
 
 
 # Units that need no conversion because the figure behind them already is
@@ -167,9 +167,11 @@ def _state_volume_m3(state: State | None) -> float | None:
         return None
 
 
-async def _discover_energy_water_meter(hass: HomeAssistant) -> tuple[str | None, int]:
+async def _discover_energy_water_meter(
+    hass: HomeAssistant, ours: Collection[str] = ()
+) -> tuple[str | None, int]:
     """Return the first ``water`` source's ``stat_energy_from`` from HA's
-    Energy dashboard, and how many water sources it holds.
+    Energy dashboard, and how many water sources it holds, ``ours`` left out.
 
     The count comes back with the meter because the caller has to say so:
     the dashboard's own order decides which of several is billed, and that
@@ -211,6 +213,7 @@ async def _discover_energy_water_meter(hass: HomeAssistant) -> tuple[str | None,
         if isinstance(source, dict)
         and source.get("type") == "water"
         and source.get("stat_energy_from")
+        and source["stat_energy_from"] not in ours
     ]
     if not stats:
         return None, 0
@@ -230,10 +233,6 @@ async def _discover_energy_water_meter(hass: HomeAssistant) -> tuple[str | None,
     return stats[0], len(stats)
 
 
-# Units the recorder hands back untouched and which need no conversion,
-# because the figures behind them already are cubic metres. ``None`` is a
-# sensor with no unit, which _state_volume_m3 reads as m3 on the live
-# side; ``m3`` is the ASCII spelling of the same thing.
 async def _refuse_an_unconvertible_unit(hass: HomeAssistant, instance: Any, entity_id: str) -> bool:
     """Stop before reading a statistic Home Assistant cannot put into m³.
 
@@ -374,7 +373,8 @@ async def _recorder_daily_rows(
     else:
         types = {"change", "sum"}
     start_dt = dt_util.start_of_local_day(start).astimezone(UTC)
-    end_dt = dt_util.start_of_local_day(end).astimezone(UTC) + timedelta(days=1)
+    # The next midnight, not 24 hours on: a day the clocks change has 23 or 25.
+    end_dt = dt_util.start_of_local_day(end + timedelta(days=1)).astimezone(UTC)
     try:
         stats = await instance.async_add_executor_job(
             statistics_during_period,
@@ -403,8 +403,14 @@ async def _recorder_daily_rows(
 
 
 async def _recorder_ytd_m3(
-    hass: HomeAssistant, entity_id: str, start: date, end: date, *, register: bool = True
-) -> tuple[float, float] | None:
+    hass: HomeAssistant,
+    entity_id: str,
+    start: date,
+    end: date,
+    *,
+    register: bool = True,
+    stands: Callable[[], float | None] = lambda: None,
+) -> tuple[float, float, float | None] | None:
     """Sum daily ``change`` deltas for ``entity_id`` over ``[start, end]``.
 
     Returns the period's consumption, ``0.0`` when the meter's statistic
@@ -416,7 +422,13 @@ async def _recorder_ytd_m3(
     days a later register showed to be misreads. Such a take-back lowers an
     answer below one read before the correction's day was compiled, so the
     caller adds it back to tell a corrected answer from a database that
-    lost some of the year.
+    lost some of the year. The start of the period's first bucket comes
+    third, for the same end: a database that lost some begins later than it
+    did. It is ``None`` when there is no bucket since yesterday either, or the
+    register the last one ends on is not where the meter ``stands`` once they
+    are read. Home Assistant keeps no statistics for the meter any more, or
+    has yet to compile the hours since, the last ones before it went down
+    included, and what it has says nothing of the water in them.
 
     Those are different answers and the caller has to tell them apart: a
     year with no statistics may be anchored at zero, a query that failed may
@@ -426,7 +438,7 @@ async def _recorder_ytd_m3(
     statistic may anchor an empty year too, but a zero from it is no
     evidence against a year that already has a figure.
     """
-    rows = await _recorder_daily_rows(hass, entity_id, start, end, register=register)
+    rows = await _recorder_daily_rows(hass, entity_id, start - _LOOK_BACK, end, register=register)
     if rows is None:
         return None
     admitted, refused, taken_back = _admitted_changes(
@@ -444,301 +456,22 @@ async def _recorder_ytd_m3(
         )
     # No admitted change is negative any more, but the floor stays: it
     # costs nothing and the sensor must never read negative.
-    return max(0.0, sum(m3 for _bucket, m3 in admitted)), taken_back
-
-
-def _admitted_changes(
-    rows: list[Any], entity_id: str, start: date, end: date, *, level: int
-) -> tuple[list[tuple[float | None, float]], int, float]:
-    """The daily changes in ``rows`` over ``[start, end]`` that read as water.
-
-    Returns each admitted change with the start of the bucket it was
-    booked in, how many buckets a guard refused, and how much was taken
-    back out of buckets a later register showed to be misreads. A bucket
-    refused for claiming more than its days could hold is logged at
-    ``level``.
-    """
-    # The first-bucket trim below is not a refusal: it is a boundary
-    # artefact, not evidence about the year. A year every guard rejects
-    # sums to the same 0.0 as a year that used no water, and the
-    # caller may anchor an empty year at zero but not an unreadable one: a
-    # cumulative meter that republishes 0 on a nightly reconnect and is
-    # still at 0 when each day closes leaves every bucket carrying the
-    # whole register with no climb to measure it by, all of them dropped,
-    # and the year restarted at zero with the water already used lost
-    # until January.
-    admitted: list[tuple[float | None, float]] = []
-    refused = 0
-    taken_back = 0.0
-    # The register at the end of the bucket before, which the bucket
-    # after a dip climbs from. Unknown before the first row: the window
-    # holds nothing earlier.
-    register: float | None = None
-    # A register drop waiting for the bucket after it, see below.
-    pending_drop = 0.0
-    # The registers either side of the last admitted bucket, so a fall
-    # that comes after it can show it was a misread. Kept across refused
-    # buckets and gaps, which do not move the bucket it belongs to.
-    around: tuple[float, float] | None = None
-    # Asking for a day period makes Home Assistant re-align the end of the
-    # window to the following local midnight, and the end handed over is
-    # already midnight, so the query comes back one day longer than it was
-    # asked for. _recorder_full_year_m3 drops the overshoot by bucket and
-    # this did not: a clock that ran ahead before NTP corrected it leaves a
-    # bucket dated tomorrow, and on 31 December tomorrow is next year.
-    # Measured as the next local midnight rather than a fixed 86400, or the
-    # 23-hour day the clocks go forward on would fall short of the cut.
-    after_end = dt_util.start_of_local_day(end + timedelta(days=1)).timestamp()
-    # The day before the window, so the first bucket in it counts as
-    # following on rather than as arriving out of nowhere. Days with no
-    # bucket of their own sit between this and the next one, and their
-    # water is in whichever bucket comes next.
-    previous = dt_util.start_of_local_day(start).timestamp() - _SECONDS_PER_DAY
-    for index, row in enumerate(rows):
-        before = register
-        state = row.get("state")
-        register = None if state is None else float(state)
-        delta = _row_change(row)
-        if delta is None:
-            continue
-        bucket = row.get("start")
-        if bucket is not None and bucket >= after_end:
-            continue
-        gap_days = 0.0
-        if bucket is not None:
-            gap_days = max(0.0, (bucket - previous) / _SECONDS_PER_DAY - 1.0)
-            previous = bucket
-        if index == 0 and _change_is_the_whole_register(row):
-            # The recorder builds ``change`` by subtracting the sum it
-            # finds immediately before the window, and falls back to zero
-            # when it finds none. The first bucket's change is then the
-            # meter's entire running total rather than that day's
-            # consumption, and billing it into the window inflates the
-            # year by every cubic metre the meter has ever measured.
-            #
-            # It reads the same whether the earlier rows were purged or
-            # the meter is genuinely new, so the bucket is dropped either
-            # way: one missing day beats an unbounded over-count that
-            # persists until the year turns.
-            _LOGGER.debug(
-                "%s has no bucket before %s; dropping the first day rather than"
-                " billing the meter's running total into the year",
-                entity_id,
-                start,
-            )
-            # Deliberately not counted as a refusal. It is a boundary trim
-            # every healthy year takes at most once, and counting it made a
-            # meter whose statistics start today, whose only bucket is this
-            # one, look like a year nothing could read: the year then
-            # refused to anchor at all where it used to anchor at zero.
-            continue
-        if delta < 0:
-            # A register that went backwards is not consumption, and
-            # subtracting it from the rest of the year would erase months
-            # of water that was really used. It is held against the bucket
-            # that follows it instead: a dip that recovers the next day (a
-            # `total` meter rebooting across midnight) nets to the water
-            # actually used, while a genuine swap or a lost run-up leaves
-            # the pair negative and is dropped whole. A fall that takes
-            # back the last admitted bucket has already been settled
-            # against it, and holding it as well would cost the next day.
-            refused += 1
-            taken = _took_back_a_spike(admitted, around, register)
-            if taken is None:
-                pending_drop += float(delta)
-            else:
-                taken_back += taken
-            continue
-        if pending_drop < 0.0:
-            netted = float(delta) + pending_drop
-            pending_drop = 0.0
-            if netted <= 0.0:
-                _LOGGER.debug("%s: dropping a register drop and its follow-up bucket", entity_id)
-                refused += 1
-                continue
-            if _exceeds_a_day(netted, entity_id, "netted", gap_days, level=level):
-                refused += 1
-                continue
-            admitted.append((bucket, netted))
-            # Its water is measured across the drop, not from the
-            # register before it, so there is no spike to read off it.
-            around = None
-            continue
-        if _change_exceeds_the_register(row):
-            # A register cannot consume more than it reads. Home Assistant
-            # treats a numeric dip on a total_increasing meter as a reset
-            # and then adds the whole recovered reading to the sum, so a
-            # meter that briefly reported 0 leaves a day whose change is
-            # its entire register. Billed into the year that became the
-            # high-water mark and pinned both sensors until January.
-            #
-            # The day still drew water, and the register's climb from the
-            # end of the bucket before is that water. Dropping the bucket
-            # whole lost it for good, and every later answer stayed short
-            # by it while still climbing, which is exactly what a whole
-            # history looks like to the fold. A previous register of 0 is
-            # the dip itself rather than a reading to climb from, and one
-            # above this bucket's is a different register, so either way
-            # the day is refused. So is one whose register shows the last
-            # admitted bucket was a spike, which is taken back out of that
-            # bucket instead. One below 0 is imported history joining the
-            # live register, see _change_exceeds_the_register, and climbs
-            # like any other.
-            taken = _took_back_a_spike(admitted, around, register)
-            if taken is not None:
-                taken_back += taken
-                refused += 1
-                continue
-            if register is not None and before is not None and before != 0.0 and before <= register:
-                climb = register - before
-                if _exceeds_a_day(climb, entity_id, "recovered", gap_days, level=level):
-                    refused += 1
-                    continue
-                admitted.append((bucket, climb))
-                around = (before, register)
-                continue
-            _LOGGER.debug(
-                "%s: dropping a bucket whose change %s exceeds the register %s",
-                entity_id,
-                delta,
-                row.get("state"),
-            )
-            refused += 1
-            continue
-        if _exceeds_a_day(float(delta), entity_id, "single", gap_days, level=level):
-            refused += 1
-            continue
-        admitted.append((bucket, float(delta)))
-        around = None if before is None or register is None else (before, register)
-    return admitted, refused, taken_back
-
-
-def _took_back_a_spike(
-    admitted: list[tuple[float | None, float]],
-    around: tuple[float, float] | None,
-    register: float | None,
-) -> float | None:
-    """Cap the last admitted bucket when ``register`` shows it was a misread.
-
-    Returns how much the cap took out of it, or ``None`` when the register
-    says nothing about that bucket.
-
-    ``around`` holds the registers at the end of the bucket before that
-    one and at its own end. A meter that misreads high before midnight and
-    is corrected after it leaves the spike in an admitted bucket and the
-    correction in the next one, either as a negative change or, past a
-    tenth of the register, as a reset that is refused. Netting only went
-    forward, so the spike stayed in the year and in the rolling year.
-
-    A register that comes back between the two shows the high one was the
-    outlier, and the bucket keeps only the climb to where it came back.
-    One that comes back below where it stood before is a dip or a swap,
-    and says nothing about the day before it.
-    """
-    if around is None or register is None:
-        return None
-    before, high = around
-    if not before <= register < high:
-        return None
-    bucket, m3 = admitted[-1]
-    capped = min(m3, register - before)
-    admitted[-1] = (bucket, capped)
-    return m3 - capped
-
-
-def _exceeds_a_day(
-    change: float, entity_id: str, kind: str, gap_days: float = 0.0, *, level: int
-) -> bool:
-    """Whether a bucket claims more water than the days behind it can hold.
-
-    The live path holds a single report that climbs more than
-    ``_MAX_STEP_M3``, plus whatever the meter's absence could have added,
-    until the next reading agrees with it. The recorder path had no bound of
-    any kind, so the same physical event was arbitrated when it arrived as a
-    reading and billed on sight when it arrived as a statistics row.
-
-    Two shapes reach here that :func:`_change_exceeds_the_register` cannot
-    see, because it compares a day against its own register rather than
-    against a day. A counter re-based onto the real meter reading leaves a
-    bucket whose change is the whole re-base but whose register is larger
-    still, so the shape test passes it. And a reset bucket that follows a
-    negative day is netted rather than checked, so one glitch day carried
-    4050 m3 into a year that had used half of one.
-
-    A day is dropped rather than held: there is no next reading to confirm
-    it against, and the year's figure is a high-water mark, so admitting
-    one bad day pins the bill until January.
-
-    ``gap_days`` is how many days with no bucket of their own sit behind
-    this one. A bucket is not always one day of water: Home Assistant
-    carries a meter's running total across a gap and attributes the whole
-    of it to the bucket the meter comes back in, so the day a meter returns
-    from an outage holds the outage. Read as one day it looked like a
-    re-based register and was dropped, and losing it cost the whole absence
-    rather than the one day this used to say. The gap buys room at the rate
-    a household plausibly draws, which is generous enough to keep a real
-    catch-up and far too mean to let a re-based register through: a
-    register carrying 4050 m3 is still refused after a year out of sight.
-    """
-    allowance = _IMPLAUSIBLE_JUMP_M3 + max(0.0, gap_days) * _AWAY_M3_PER_DAY
-    if change <= allowance:
-        return False
-    # The id only at DEBUG: diagnostics redact the meter, and the recorder
-    # readers warn here at a level that reaches the default log users
-    # attach to issues.
-    _LOGGER.log(
-        level,
-        "ignoring a %s change of %.1f m3 over %.0f day(s) on %s; no household uses "
-        "that much, so it reads as a re-based or reset register rather than water",
-        kind,
-        change,
-        gap_days + 1.0,
-        entity_id if level <= logging.DEBUG else "the water meter",
+    opens, yesterday = (
+        dt_util.start_of_local_day(day).timestamp() for day in (start, end - timedelta(days=1))
     )
-    return True
+    buckets = [row["start"] for row in rows if (row.get("start") or 0.0) >= opens]
+    current = bool(buckets) and buckets[-1] >= yesterday and not _trails(rows[-1], stands())
+    since = buckets[0] if current else None
+    return max(0.0, sum(m3 for _bucket, m3 in admitted)), taken_back, since
 
 
-def _row_change(row: Any) -> float | None:
-    """``row``'s change, with a float step either side of zero read as zero."""
-    change = row.get("change")
-    if change is None:
-        return None
-    change = float(change)
-    return 0.0 if abs(change) <= _SUM_NOISE_M3 else change
-
-
-def _change_exceeds_the_register(row: Any) -> bool:
-    """Whether ``row`` claims more consumption than its register shows.
-
-    True when the bucket's change is at least the register reading at its
-    end, which no monotonic meter can produce in a day: it is the shape
-    the recorder's reset arithmetic leaves behind after a dip.
-
-    A register below zero is not one that arithmetic produced. Imported
-    history does that: import_statistics in delta mode works each state
-    back from the first row after the file, so under a counter that
-    started near zero every imported state is negative, and measured
-    against them every imported day was refused. Such a day is left to
-    the daily bound instead.
-    """
-    change = _row_change(row)
+def _trails(row: Any, reading: float | None) -> bool:
+    """Whether the register ``row`` ends on is not where a meter at ``reading``
+    stands, by more than the hour not yet compiled usually makes."""
     state = row.get("state")
-    if change is None or state is None or float(state) < 0.0:
-        return False
-    return change > 0.0 and change >= float(state)
-
-
-def _change_is_the_whole_register(row: Any) -> bool:
-    """Whether ``row``'s change is really the meter's cumulative total.
-
-    True when the recorder had no earlier sum to subtract, which it
-    reports by leaving ``change`` equal to ``sum``.
-    """
-    change = row.get("change")
-    total = row.get("sum")
-    if change is None or total is None:
-        return False
-    return bool(total) and abs(float(change) - float(total)) < 1e-9
+    return (
+        reading is not None and state is not None and abs(reading - float(state)) > _RECORDER_LAG_M3
+    )
 
 
 async def _recorder_full_year_m3(
@@ -766,88 +499,29 @@ async def _recorder_full_year_m3(
     in three is the bar, which a meter offline for the summer clears and
     a meter installed in June does not.
 
-    A negative daily delta means the recorded register went backwards. On a
-    ``total`` meter that is what replacing the meter looks like, and the
-    deltas around it no longer describe one meter's consumption, so the year
-    is not offered rather than offered wrong. A ``total_increasing`` meter
-    never produces one: Home Assistant reads the drop as the start of a new
-    cycle and its running sum climbs straight through, which already gives
-    this the figure it wants.
+    A day :func:`_admitted_changes` refused is one whose water nobody knows:
+    the register went backwards, or claimed more than a day can hold. The
+    others no longer add up to the year then, which is not offered rather
+    than offered wrong.
     """
-    rows = await _recorder_daily_rows(
-        hass, entity_id, date(year - 1, 12, 1), date(year, 12, 31), register=register
-    )
+    jan1 = date(year, 1, 1)
+    dec31 = date(year, 12, 31)
+    rows = await _recorder_daily_rows(hass, entity_id, jan1 - _LOOK_BACK, dec31, register=register)
     if rows is None:
         return None
-    # Daily buckets start at local midnight, so each of these lands exactly
-    # on a bucket boundary. The upper one is not defensive: asking for a
-    # day period makes Home Assistant re-align the end of the window to the
-    # following local midnight, and the end handed over is already midnight,
-    # so it gains a whole day and the query returns 1 January of the year
-    # after. Summing that would count a day that belongs to the next year,
-    # and a meter replaced on New Year's day would put its negative delta in
-    # that bucket and have the whole year refused for it.
-    jan1 = dt_util.start_of_local_day(date(year, 1, 1)).timestamp()
-    dec1 = dt_util.start_of_local_day(date(year, 12, 1)).timestamp()
-    next_year = dt_util.start_of_local_day(date(year + 1, 1, 1)).timestamp()
-    before_year = False
-    into_december = False
-    days = 0
-    total = 0.0
-    # The day before the window, so its first bucket counts as following on.
-    # Kept across the December rows as well: a bucket on 20 December says the
-    # meter was reporting then, which is what makes the gap to the next one
-    # measurable at all.
-    previous = dt_util.start_of_local_day(date(year - 1, 12, 1)).timestamp() - _SECONDS_PER_DAY
-    # The register at the end of the bucket before, as in _admitted_changes.
-    reading: float | None = None
-    for row in rows:
-        before = reading
-        state = row.get("state")
-        reading = None if state is None else float(state)
-        bucket = row.get("start")
-        if bucket is None:
-            continue
-        gap_days = max(0.0, (bucket - previous) / _SECONDS_PER_DAY - 1.0)
-        previous = bucket
-        if bucket < jan1:
-            before_year = True
-            continue
-        if bucket >= next_year:
-            continue
-        if bucket >= dec1:
-            into_december = True
-        delta = _row_change(row)
-        if delta is None:
-            continue
-        if delta < 0:
-            return None
-        if _change_exceeds_the_register(row):
-            # The same reset arithmetic as above; a year that carries the
-            # whole register as one day's water is not a year to offer.
-            if before is None or before >= 0.0 or reading is None:
-                return None
-            # After a register below 0 it is imported history joining the
-            # live one, see _change_exceeds_the_register. Its water is the
-            # climb, as in _admitted_changes, and the daily bound below
-            # judges it.
-            delta = reading - before
-        if _exceeds_a_day(float(delta), entity_id, "full-year", gap_days, level=logging.WARNING):
-            # _change_exceeds_the_register is a shape test and by
-            # construction only catches a same-day reset: a counter
-            # re-based onto the real meter reading leaves a bucket whose
-            # register is larger still and sails through it. The daily
-            # bound is in the year-to-date reader and was never reached
-            # from here, so this offered 1262 m3 and a 6791.93 EUR
-            # projection where the household had used 82 m3 and owed
-            # 479.60, and accepting the Repair wrote it into the options.
-            return None
-        days += 1
-        total += float(delta)
-    days_in_year = 366 if calendar.isleap(year) else 365
-    if not (before_year and into_december) or not _enough_days(days, days_in_year):
+    admitted, refused, _taken_back = _admitted_changes(
+        rows, entity_id, jan1, dec31, level=logging.WARNING
+    )
+    if refused:
         return None
-    return total
+    opens = dt_util.start_of_local_day(jan1).timestamp()
+    dec1 = dt_util.start_of_local_day(date(year, 12, 1)).timestamp()
+    before_year = any((row.get("start") or opens) < opens for row in rows)
+    into_december = any(bucket is not None and bucket >= dec1 for bucket, _m3 in admitted)
+    days_in_year = 366 if calendar.isleap(year) else 365
+    if not (before_year and into_december) or not _enough_days(len(admitted), days_in_year):
+        return None
+    return sum(m3 for _bucket, m3 in admitted)
 
 
 def _enough_days(days: int, length: int) -> bool:

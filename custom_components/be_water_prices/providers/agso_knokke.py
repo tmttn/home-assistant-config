@@ -38,12 +38,11 @@ canonical "Integrale waterprijs" layout::
     Zuivering afvalwater| € 1,7019             | € 3,4038| € 1,9281    | € 1,9281 | € 20,00    | -€ 4,00
     Integrale prijs ex-BTW | €5,9886           | ...
 
-Picks the table the page labels with the year asked for, or the
-newest year that has already started, as long as every table carries
-a heading with a year. When one does not, or none of the dated tables
-has started yet, the table whose "Integrale waterprijs" total is the
-highest is taken as the current one, since operators only ever index
-up year-on-year.
+Picks the table the page labels with the year asked for, or, when every
+table carries a heading with a year, the newest that has already started.
+When one does not, or none of the dated tables has started yet, the table
+whose "Integrale waterprijs" total is the highest is taken as the current
+one, since operators only ever index up year-on-year.
 
 Stores all three components separately (drinkwater + afvoer +
 zuivering) the way Pidpa does, so the ``basis_rate`` /
@@ -58,11 +57,12 @@ import logging
 import re
 
 import aiohttp
-from bs4 import BeautifulSoup, Tag
+from bs4 import Tag
+from bs4.element import PageElement
 
 from ..const import REGION_FLANDERS
 from ._flanders import build_flanders_tariff, leg_total
-from ._html import extract_amounts, fetch_and_parse
+from ._html import extract_amounts, fetch_and_parse, parse_page, table_rows
 from .base import (
     ExtractorError,
     WaterExtractor,
@@ -79,14 +79,13 @@ LABEL = "AGSO Knokke-Heist"
 SOURCE_URL = "https://www.agsoknokke-heist.be/waterbedrijf/tarieven/tarieven-kleinverbruikers"
 
 
-def _row_first_amount(table: Tag, row_label: str, column: int = 1) -> float | None:
+def _row_first_amount(rows: list[list[str]], row_label: str, column: int = 1) -> float | None:
     """Return the amount in ``column`` (the basis column by default) for the
     row whose first cell contains ``row_label`` (case-insensitive substring
     match).
     """
     needle = row_label.lower()
-    for tr in table.find_all("tr"):
-        cells = [c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])]
+    for cells in rows:
         if len(cells) <= column:
             continue
         if needle in cells[0].lower():
@@ -96,15 +95,15 @@ def _row_first_amount(table: Tag, row_label: str, column: int = 1) -> float | No
     return None
 
 
-def _table_integrale_basis(table: Tag) -> float | None:
+def _table_integrale_basis(rows: list[list[str]]) -> float | None:
     """Return the integrale basis ex-BTW total used to rank tables."""
-    return _row_first_amount(table, "integrale")
+    return _row_first_amount(rows, "integrale")
 
 
-def _parse_one(table: Tag, year: int) -> WaterTariff | None:
-    drinkwater = _row_first_amount(table, "drinkwater")
-    afvoer = _row_first_amount(table, "afvoer")
-    zuivering = _row_first_amount(table, "zuivering")
+def _parse_one(rows: list[list[str]], year: int) -> WaterTariff | None:
+    drinkwater = _row_first_amount(rows, "drinkwater")
+    afvoer = _row_first_amount(rows, "afvoer")
+    zuivering = _row_first_amount(rows, "zuivering")
     if drinkwater is None or afvoer is None or zuivering is None:
         return None
     # The page prints the comforttarief right next to the basis column.
@@ -112,7 +111,7 @@ def _parse_one(table: Tag, year: int) -> WaterTariff | None:
     # reorder, an inserted incl-BTW column or a swapped cell from a real
     # rate: read by position alone, a swap shipped twice the drinkwater
     # rate with no error. The sanering comfort rates are still derived.
-    comfort = _row_first_amount(table, "drinkwater", column=2)
+    comfort = _row_first_amount(rows, "drinkwater", column=2)
     if comfort is None:
         raise ExtractorError("AGSO Knokke drinkwater row carries no comforttarief cell")
     if abs(comfort - 2.0 * drinkwater) > 0.01:
@@ -124,7 +123,7 @@ def _parse_one(table: Tag, year: int) -> WaterTariff | None:
     # and is the one guard that does not go stale: the 2x rule holds just
     # as well when a cell has been read from the wrong column, and a
     # Flanders-wide constant would have to be re-pinned every January.
-    integrale = _table_integrale_basis(table)
+    integrale = _table_integrale_basis(rows)
     if integrale is not None and abs(drinkwater + afvoer + zuivering - integrale) > 0.0001:
         raise ExtractorError(
             f"AGSO Knokke rows {drinkwater} + {afvoer} + {zuivering} do not add up to the "
@@ -135,7 +134,7 @@ def _parse_one(table: Tag, year: int) -> WaterTariff | None:
     fixed: list[float] = []
     for column, name in ((5, "vastrecht"), (6, "korting")):
         cells = [
-            _row_first_amount(table, row, column)
+            _row_first_amount(rows, row, column)
             for row in ("drinkwater", "afvoer", "zuivering", "integrale")
         ]
         amounts = [abs(cell) for cell in cells if cell is not None]
@@ -145,7 +144,7 @@ def _parse_one(table: Tag, year: int) -> WaterTariff | None:
     vastrecht, korting = fixed
     # The "Incl. BTW" row under the integrale one prints the vastrecht with
     # VAT, which gives the rate the card bills.
-    with_vat = _row_first_amount(table, "incl", 5)
+    with_vat = _row_first_amount(rows, "incl", 5)
     if with_vat is None:
         raise ExtractorError("AGSO Knokke table carries no VAT-inclusive vastrecht")
     return build_flanders_tariff(
@@ -163,43 +162,54 @@ def _parse_one(table: Tag, year: int) -> WaterTariff | None:
     )
 
 
-# Each table is introduced by its own heading, in one of the two shapes
-# the page has used: "OVERZICHT TARIEVEN 2025" and "OVERZICHT
-# TARIEVEN&nbsp; PER 1/1/2026".
+# Each table is introduced by its own heading. The page has used
+# "OVERZICHT TARIEVEN 2025", "OVERZICHT TARIEVEN&nbsp; PER 1/1/2026" and
+# "Wijziging per 1 januari 2026" within a year, so the wording and the way
+# the day is written are left open. Matched from the start of its line, as
+# a sentence can name a year too.
 _YEAR_HEADING_RE = re.compile(
-    r"OVERZICHT\s+TARIEVEN[\s\xa0]*(?:PER\s*\d{1,2}/\d{1,2}/)?(\d{4})",
+    r"\s*(?:OVERZICHT|WIJZIGING|TARIEVEN)\b[^\d]{0,40}"
+    r"(?:\d{1,2}(?:\s?[/.-]\s?\d{1,2}\s?[/.-]\s?|\s+[a-z]{3,9}\s+))?(20\d\d)\b",
     re.IGNORECASE,
 )
 
 
-def _year_for_table(table: Tag) -> int | None:
-    """The year of the nearest heading above ``table``, if one dates it.
+def _dated_tables(page: Tag) -> list[tuple[int | None, Tag]]:
+    """Every table with the year of the nearest heading above it, if one dates it.
 
-    The walk stops at the previous table: a heading beyond it dated that
-    table, not this one, and reading it here handed a reworded heading's
-    table the older year and served last year's card as the newest.
+    A heading dates no table past the first below it: read for the next one
+    too, it handed a reworded heading's table the older year and served last
+    year's card as the newest.
     """
-    for text in table.find_all_previous(string=True):
-        if text.find_parent("table") is not None:
-            return None
-        match = _YEAR_HEADING_RE.search(str(text))
-        if match:
-            return int(match.group(1))
-    return None
+    dated: list[tuple[int | None, Tag]] = []
+    year: int | None = None
+    todo: list[tuple[PageElement, bool]] = [(page, False)]
+    while todo:
+        node, in_table = todo.pop()
+        if isinstance(node, Tag):
+            if node.name == "table":
+                dated.append((year, node))
+                in_table = True
+            todo.extend((child, in_table) for child in reversed(node.contents))
+        elif in_table:
+            year = None
+        elif match := _YEAR_HEADING_RE.match(str(node)):
+            year = int(match.group(1))
+    return dated
 
 
 def parse_tariff(html: str, year: int | None = None) -> WaterTariff:
     """Parse a captured AGSO Knokke-Heist tarieven page."""
-    soup = BeautifulSoup(html, "html.parser")
-    tables = soup.find_all("table")
+    tables = _dated_tables(parse_page(html))
     if not tables:
         raise ExtractorError("could not locate AGSO Knokke tariff tables")
 
-    ranked: list[tuple[float, Tag]] = []
-    for table in tables:
-        score = _table_integrale_basis(table)
+    ranked: list[tuple[float, int | None, list[list[str]]]] = []
+    for own_year, table in tables:
+        rows = table_rows(table)
+        score = _table_integrale_basis(rows)
         if score is not None:
-            ranked.append((score, table))
+            ranked.append((score, own_year, rows))
     if not ranked:
         raise ExtractorError("none of the AGSO Knokke tables carry an Integrale waterprijs row")
 
@@ -209,31 +219,26 @@ def parse_tariff(html: str, year: int | None = None) -> WaterTariff:
     # meant a page publishing next year's card early was read as this
     # year's, which also stopped the stale-snapshot check ever firing:
     # the year was stamped from the clock, so it always looked current.
-    # Only when every table is dated, though: one whose heading no longer
-    # reads as a year is as likely the newest card as any, and dating the
-    # rest around it served the older card as the newest.
-    dated = [(_year_for_table(table), table) for _, table in ranked]
-    chosen: Tag | None = None
+    # The second only when every table is dated, though: one whose heading
+    # no longer reads as a year is as likely the newest card as any, and
+    # dating the rest around it served the older card as the newest.
+    known = [y for _, y, _ in ranked if y is not None]
     chosen_year = target
-    if all(y is not None for y, _ in dated):
-        chosen = next((table for y, table in dated if y == target), None)
-        if chosen is None:
-            past = sorted((y for y, _ in dated if y is not None and y <= target), reverse=True)
-            if past:
-                chosen_year = past[0]
-                chosen = next(table for y, table in dated if y == chosen_year)
+    if target not in known and len(known) == len(ranked):
+        chosen_year = max((y for y in known if y <= target), default=target)
+    chosen = next((rows for _, y, rows in ranked if y == chosen_year), None)
+    if len({score for score, y, _ in ranked if y == chosen_year}) > 1:
+        # A rate changed halfway through the year, or a table left behind.
+        raise ExtractorError(f"AGSO Knokke shows two different tables for {chosen_year}")
     if chosen is None:
         # Not every table is dated: fall back to the highest integrale
         # basis, since the operator only ever indexes up year on year.
-        ranked.sort(key=lambda x: x[0], reverse=True)
-        chosen = ranked[0][1]
+        _, own_year, chosen = max(ranked, key=lambda card: card[0])
         # Stamping the clock's year on it made a card published early read
         # as this year's, and stopped the staleness check ever firing,
         # because the stamp always looked current. If the table the price
         # picked does carry a heading, that is the year it is, whatever
         # its neighbours are missing.
-        own_year = _year_for_table(chosen)
-        known = [y for y, _ in dated if y is not None]
         if own_year is not None:
             chosen_year = own_year
         elif known:

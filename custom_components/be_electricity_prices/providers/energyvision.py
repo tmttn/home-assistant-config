@@ -104,12 +104,12 @@ from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
-from zoneinfo import ZoneInfo
 
 import aiohttp
 from homeassistant.util import dt as dt_util
 
 from ..const import (
+    BELGIAN_TIME,
     DSO_SIBELGA,
     REGION_BRUSSELS,
     REGION_WALLONIA,
@@ -181,9 +181,6 @@ from .base import (
 )
 from .energiebe import _NUM
 
-# The supplier's months end at midnight in Brussels, whatever zone Home
-# Assistant runs in.
-_BRUSSELS = ZoneInfo("Europe/Brussels")
 # The listing of every card on the EnergyVision site, Flemish and Walloon
 # alike. Since 30 October 2026 its script draws the cards and the page
 # links none.
@@ -213,7 +210,7 @@ _WELCOME_NOTE_RE = re.compile(
 _ANNIVERSARY_RE = re.compile(
     r"pas\s+toegekend\s+na\s+(?:één|een)\s+ononderbroken\s+jaar", re.IGNORECASE
 )
-# April to June 2026 add: "Indien de som van deze componenten lager is dan de
+# April to September 2026 add: "Indien de som van deze componenten lager is dan de
 # vermelde welkomstkorting, wordt de korting beperkt tot maximaal het bedrag
 # van deze som".
 _LUMP_CAP_RE = re.compile(r"korting\s+beperkt\s+tot\s+maximaal", re.IGNORECASE)
@@ -258,19 +255,18 @@ async def fetch(
         # 2026 cards on 1 October while the October ones had sat in its
         # 2026-09 folder since the 30th. A card named for a month before
         # this one sends the fetch to where this month's card would be
-        # filed, the archive's own lookup, and back to the linked card when
-        # nothing is there yet or the lookup fails: the page's card is what
-        # the fetch served before.
+        # filed, the archive's own lookup, then last month's, which the
+        # entry has billed on until this month's is up, and back to the
+        # linked card when neither is there or the lookup fails.
         linked = _card_month(url)
-        today = dt_util.now().date()
-        running = date(today.year, today.month, 1)
-        if linked is not None and linked < running:
+        running = dt_util.now().date().replace(day=1)
+        for month in (running, (running - timedelta(days=1)).replace(day=1)):
+            if linked is None or linked >= month:
+                break
             try:
-                newer = await _archived_card(
-                    session, contract_id, card, region, running
-                )
+                newer = await _archived_card(session, contract_id, card, region, month)
             except ExtractorError:
-                newer = None
+                break
             if newer is not None:
                 return newer
     text = await fetch_pdf_text_layout(session, url)
@@ -472,7 +468,7 @@ async def _uploads_newest_first(
     asked again rather than settled on a draft.
     """
     following = date(first.year + (first.month == 12), first.month % 12 + 1, 1)
-    month_end = datetime.combine(following, time(), _BRUSSELS)
+    month_end = datetime.combine(following, time(), BELGIAN_TIME)
     stem = url.removesuffix(".pdf")
     found: list[str] = []
     for n in range(_MAX_REUPLOADS):
@@ -573,8 +569,7 @@ async def _listed_codes(session: aiohttp.ClientSession) -> set[str]:
     Wallonia with no end month, a Walloon code without its "-WAL" (the card
     is ``EV-<MMYY>-GS1JV-WAL-fr.pdf``). The script is the one the listing
     names, so a renamed one is followed rather than an old copy read.
-    Nothing when either cannot be read, which the live check reports as
-    every product gone."""
+    Nothing when either cannot be read."""
     try:
         listing = await fetch_text(session, _LISTING_URL)
         src = _SCRIPT_SRC_RE.search(listing)
@@ -605,6 +600,10 @@ async def discover(session: aiohttp.ClientSession) -> set[str]:
     Only pages advertising the CURRENT cards are read. Brusol also publishes
     an archive page, and reading that would report every product it has ever
     sold as a new SKU.
+
+    Nothing when any of them cannot be read, which the live check asks again
+    and then reports as a failed discovery: the products of the others alone
+    read as the missing page's being withdrawn.
     """
     tokens = "|".join(
         sorted(
@@ -613,11 +612,13 @@ async def discover(session: aiohttp.ClientSession) -> set[str]:
         )
     )
     found = await _listed_codes(session)
+    if not found:
+        return set()
     for url in _index_urls():
         try:
             html = await fetch_text(session, url)
         except ExtractorError:
-            continue
+            return set()
         found |= set(re.findall(rf"EV-\d{{4}}-([A-Z0-9]+)-(?:{tokens})", html))
     return found
 
@@ -869,7 +870,8 @@ def _welcome_credit(text: str) -> float | None:
 
 
 def _welcome_credit_rule(text: str) -> tuple[str, bool]:
-    """How the card pays its welcome credit, and whether a lump is capped.
+    """How the card pays its welcome credit, and whether it is held to what
+    the year charged for the components it may come off.
 
     The cards up to June 2026 pay it at the anniversary, on the settlement
     invoice after a year of uninterrupted supply; from July 2026 it is
@@ -878,9 +880,11 @@ def _welcome_credit_rule(text: str) -> tuple[str, bool]:
     before it stated, which is also what a card printing no footnote gets.
     """
     note = _WELCOME_NOTE_RE.search(text)
-    if note is None or _ANNIVERSARY_RE.search(note.group(0)) is None:
-        return WELCOME_CREDIT_PRO_RATA, False
-    return WELCOME_CREDIT_ANNIVERSARY, _LUMP_CAP_RE.search(note.group(0)) is not None
+    stated = "" if note is None else note.group(0)
+    capped = _LUMP_CAP_RE.search(stated) is not None
+    if _ANNIVERSARY_RE.search(stated) is None:
+        return WELCOME_CREDIT_PRO_RATA, capped
+    return WELCOME_CREDIT_ANNIVERSARY, capped
 
 
 # ---- Wallonia parsers --------------------------------------------------------
@@ -929,6 +933,10 @@ EXTRACTOR = SupplierExtractor(
             direct_debit_discount=c.contract_id in _DIRECT_DEBIT,
             withdrawn=c.withdrawn,
             feed_in_floor_from=c.feed_in_floor_from,
+            existing_customers=c.existing_customers,
+            # "zowel verkregen bij het afsluiten van het contract door een
+            # nieuwe klant als door een bestaande klant"
+            renewal_credit_from=date.min,
         )
         for c in _CONTRACTS
     ),

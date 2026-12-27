@@ -76,7 +76,7 @@ from ._parse import elements, fold_accents, in_tag, require_contract, to_float
 from ._pdf import NL_MONTHS, fetch_pdf_text, fetch_text, is_transient_fetch_error
 from ._rates import Contract
 from ._validity import future_month, month_card
-from .base import ExtractorError, IndexTable, SupplierExtractor, SupplierSnapshot
+from .base import ExtractorError, IndexTable, SupplierExtractor, SupplierSnapshot, no_card_listed
 
 
 @dataclass(frozen=True)
@@ -93,6 +93,8 @@ class _ContractDef:
     brand: _Brand
     group: str  # the product group on /products and /products/history
     product: str  # the product as the card names it, "" for none
+    # Whether any household can sign on it (``Contract.unranked``).
+    open_to_all: bool = True
 
 
 _HOA = _Brand("hoa_energy", "HOA Energy", "www.hoa.energy")
@@ -116,7 +118,10 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
     ),
     _ContractDef("servolt_control", "Servolt Control", _SERVOLT, "Control", "CONTROL"),
     _ContractDef("servolt_comfort", "Servolt Comfort", _SERVOLT, "Comfort", "COMFORT"),
-    _ContractDef("servolt_solar", "Servolt Solar", _SERVOLT, "Servolt Solar", "SERVOLT SOLAR"),
+    # Its card sells it to households whose panels Servolt bv installed.
+    _ContractDef(
+        "servolt_solar", "Servolt Solar", _SERVOLT, "Servolt Solar", "SERVOLT SOLAR", False
+    ),
     # The Evident card names no product.
     _ContractDef("evident_flexi", "Evident Energie Flexi", _EVIDENT, "Flexi", ""),
     _ContractDef("power2you_variabel", "Power2You Variabel", _POWER2YOU, "Variabel", "VARIABEL"),
@@ -180,20 +185,26 @@ def _groups(
         yield name, page[closed.end() : len(page) if following is None else following.start()]
 
 
+def _gas_links(html: str) -> list[str]:
+    """The path of each gas card ``html`` links."""
+    return [opened[1] for opened, card in in_tag(html, _LINK_OPEN_RE, _LINK_RE) if _is_gas(card[1])]
+
+
 def current_card_path(page: str, contract: _ContractDef) -> str:
     """The path of the gas card the product group links on /products."""
     for name, body in _groups(page, _GROUP_RE, _GROUP_END_RE, attributes=False):
         if not _same(name, contract.group):
             continue
-        gas: list[str] = [
-            opened[1] for opened, card in in_tag(body, _LINK_OPEN_RE, _LINK_RE) if _is_gas(card[1])
-        ]
+        gas = _gas_links(body)
         if len(gas) != 1:
-            raise ExtractorError(
-                f"{contract.brand.label}: group {contract.group!r} links {len(gas)} gas cards"
+            raise no_card_listed(
+                f"{contract.brand.label}: group {contract.group!r} links {len(gas)} gas cards",
+                not gas and _gas_links(page),
             )
         return gas[0]
-    raise ExtractorError(f"{contract.brand.label}: product group {contract.group!r} not listed")
+    raise no_card_listed(
+        f"{contract.brand.label}: product group {contract.group!r} not listed", _gas_links(page)
+    )
 
 
 def archived_card_path(page: str, contract: _ContractDef, year_month: date) -> str | None:
@@ -354,6 +365,7 @@ def _extractor(brand: _Brand) -> SupplierExtractor:
                 label=c.label,
                 kind="indexed",
                 regions=frozenset({REGION_FLANDERS}),
+                unranked=frozenset() if c.open_to_all else frozenset({REGION_FLANDERS}),
             )
             for c in _CONTRACTS
             if c.brand is brand

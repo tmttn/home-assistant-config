@@ -51,6 +51,7 @@ from .cohort_legs import (
     _cohort_card,
     _cohort_energy_from_archived,
     _cohort_injection_from_archived,
+    _fees_on_billed_vat,
     _leg_vat,
     _manual_energy_leg,
     _month_indexed_leg,
@@ -61,16 +62,18 @@ from .cohort_legs import (
     _with_billed_impact_rule,
     _with_standing_charge,
     _with_yearly_fee,
+    month_index_leg,
 )
 from .const import (
     CONF_CONTRACT,
     CONF_CONTRACT_START_DATE,
+    CONF_REGION,
     CONF_SUPPLIER,
     CONF_YTD_FROM_CONTRACT_START,
     SUPPLIER_CUSTOM,
-    SUPPLIER_SOCIAL,
 )
-from .providers import takes_signing_rate
+from .pricing import renewables_eur_per_kwh
+from .providers import first_card_read, holds_signing_card, takes_signing_rate
 from .providers._rates import (
     DynamicRates,
     EnergyRates,
@@ -78,6 +81,7 @@ from .providers._rates import (
     SpotMonthlyRates,
 )
 from .providers._resolve import card_residential_vat, without_welcome_credit
+from .providers._validity import runs_out_in
 from .providers._vat_basis import rescale_vat
 from .providers.base import (
     SupplierExtractor,
@@ -168,6 +172,23 @@ class _CohortLegs(NamedTuple):
     # The yearly fee typed on a contract that takes no other signing figure,
     # already on ``energy``; for the month whose card stands in its place.
     yearly_fee: float | None = None
+    # The signing card, None where none was retrieved and the billed card's
+    # own charges stand.
+    signed: SupplierSnapshot | None = None
+
+    def charges(self) -> dict[str, object]:
+        """The snapshot fields signed for outside the energy and feed-in legs:
+        the supplier's own charge per kVA of a compensation install, 0 where
+        the signing card asks none, and the discount for a customer it keeps."""
+        card = self.signed
+        if card is None:
+            return {}
+        return {
+            "supplier_prosumer_eur_per_kva_year": (
+                card.supplier_prosumer_eur_per_kva_year or 0.0
+            ),
+            "loyalty_discounts": card.loyalty_discounts,
+        }
 
     def energy_on(
         self, snapshot: SupplierSnapshot, delivery_month: date
@@ -223,7 +244,7 @@ class _CohortLegs(NamedTuple):
                 brussels_renewables=0.0,
                 renewables_in_energy=True,
             )
-        if green is None or not taxes.renewables_in_energy:
+        if green is None or not (taxes.renewables_in_energy or green.renewables_signed):
             return taxes
         return replace(
             taxes,
@@ -248,6 +269,7 @@ class _CohortLegs(NamedTuple):
             energy=snapshot.energy if energy is None else energy,
             taxes=snapshot.taxes if energy is None else self.taxes_on(snapshot),
             injection=snapshot.injection if self.injection is None else self.injection,
+            **self.charges(),  # type: ignore[arg-type]
         )
 
 
@@ -302,12 +324,17 @@ async def _cohort_legs(
     meanwhile: the first tick runs inside config-entry setup, which must not
     wait on a supplier reading several PDFs to find it.
 
-    Both legs are ``None`` for a ``contract`` that isn't the entry's own (the
-    OptionsFlow compare path walks an alternative contract with no signing
-    history, so it must always price at the current card).
+    A ``contract`` that isn't the entry's own, which a comparison walks over
+    the year so far (``compare_year``), was never signed. Each of its months
+    is billed on its own card: at the rate it prints where that is the
+    month's, settled or stated, else on the month's own index, whatever source
+    the entry has, since the page asks for the day-ahead before it walks one.
     """
     if contract != entry.data.get(CONF_CONTRACT):
-        return _CohortLegs(None, None)
+        card = month_snapshot or current_snapshot
+        if getattr(card.energy, "index_realised", None) is not None:
+            return _CohortLegs(None, None)
+        return _CohortLegs(month_index_leg(card), None)
     if entry.data.get(CONF_SUPPLIER) == SUPPLIER_CUSTOM:
         # The custom supplier's rate IS what the user typed on the
         # custom_energy step, so there is nothing for a signing rate to
@@ -323,14 +350,15 @@ async def _cohort_legs(
         # Guarding here rather than only popping the keys in the flow is what
         # heals the entries already holding them.
         return _CohortLegs(None, None)
-    if entry.data.get(CONF_SUPPLIER) == SUPPLIER_SOCIAL:
-        # The social tariff is one card for every protected customer each
-        # month, whenever they signed: the CREG's quarter for the energy and
-        # Engie's month formulas for the feed-in. Freezing the signing card's
-        # feed-in coefficients credited a start-dated entry on a formula the
-        # supplier no longer applies, and dropped the day and night pairs.
-        return _CohortLegs(None, None)
     start = _tariff_card_month(entry)
+    # The social tariff is one card for every protected customer each month,
+    # whenever they signed: the CREG's quarter for the energy and Engie's
+    # month formulas for the feed-in. Freezing the signing card's feed-in
+    # coefficients credited a start-dated entry on a formula the supplier no
+    # longer applies, and dropped the day and night pairs. Wase Wind's cards
+    # apply to the year of use the same way.
+    if not holds_signing_card(entry.data.get(CONF_SUPPLIER)):
+        start = None
     if start is None or (
         year_month is not None and year_month < _cohort_first_month(entry, start)
     ):
@@ -363,16 +391,14 @@ async def _cohort_legs(
     # rate overlays onto. Fixed / dynamic re-price from its leg directly (the
     # locked value); variable re-prices from the cohort's parsed coefficients
     # against the current month's mean (see _cohort_energy_from_archived).
-    # TOU / Impact are not re-priced yet. Signed this month (the step accepts
-    # any date up to today) or dated in the future: the current card already
-    # is the signing-month card, so there is nothing to retrieve. A typed
-    # signing rate still applies, and used to sit unread until the month
-    # rolled over and the price jumped under the user.
+    # A TOU / Impact card indexed on the month that prints no formula is not
+    # re-priced; one of a contract fixing its bands is held to them. Signed
+    # this month (the step accepts any date up to today) or dated in the
+    # future: the current card already is the signing-month card, so there is
+    # nothing to retrieve. A typed signing rate still applies, and used to sit
+    # unread until the month rolled over and the price jumped under the user.
     archived: EnergyRates | None = None
     archived_snap: SupplierSnapshot | None = None
-    # A signed leg left unbilled for want of an index, whose standing charge
-    # still is the contract's.
-    unindexed: EnergyRates | None = None
     # What a retrieved signing card does not price and why, for its label.
     unbilled = "not re-priced: no formula on it to re-price"
     # The index the month being billed settled at, None on the live tick.
@@ -384,8 +410,8 @@ async def _cohort_legs(
     if start < this_month and _month_card_retrievable(
         extractor, contract, region, start, now.date(), entry
     ):
-        # The card of the day signed, where the entry names it and the month
-        # had more than one; the month's own otherwise.
+        # The card of the day signed on or by, where the month had more than
+        # one; the month's own otherwise.
         snap_start = await signing_day_card(
             hass,
             session,
@@ -402,7 +428,12 @@ async def _cohort_legs(
             )
         # None when no archive holds the signing month's card.
         if snap_start is not None:
-            archived_snap = snap_start
+            snap_start = archived_snap = _fees_on_billed_vat(
+                snap_start,
+                start,
+                month_snapshot or current_snapshot,
+                year_month or this_month,
+            )
             # A Bolt month bills each register on its own month's spread, or
             # its quarter's once settled, not the one the signing card prints.
             cohort = _cohort_energy_from_archived(
@@ -458,7 +489,7 @@ async def _cohort_legs(
             # through a cold start or an ENTSO-E outage.
             if isinstance(cohort, SpotMonthlyRates):
                 if settled is None and not spots_available(entry.data):
-                    unindexed, cohort = cohort, None
+                    cohort = None
                     unbilled = "not re-priced while the month runs: no ENTSO-E key"
                 else:
                     cohort = replace(cohort, index_realised=settled)
@@ -471,7 +502,6 @@ async def _cohort_legs(
                     snap_start.energy, month_snapshot or current_snapshot
                 )
                 if cohort is None:
-                    unindexed = snap_start.energy
                     unbilled = "not re-priced: the month's card names no index"
             archived = cohort
     # The typed rate overlays whichever card was retrieved, so a user who
@@ -492,11 +522,15 @@ async def _cohort_legs(
     # re-priced to a spot-monthly leg billed them, 113 to 130 EUR a year of
     # energy plus the old contract's standing charge.
     taxes = current_snapshot.taxes
+    signing = archived_snap if start < this_month else current_snapshot
     manual = (
         _manual_energy_leg(
             entry,
             current_snapshot.energy if archived is None else archived,
             taxes.published_vat_rate or taxes.vat_rate,
+            0.0
+            if signing is None or not signing.taxes.renewables_signed
+            else renewables_eur_per_kwh(signing.taxes, region),
         )
         if takes_signing_rate(entry.data)
         else None
@@ -508,7 +542,8 @@ async def _cohort_legs(
         # archive does not hold, and a card that WAS retrieved but exposes no
         # re-priceable leg (_cohort_energy_from_archived returns None for a
         # variable card whose coefficients would not parse and for a TOU or
-        # Impact card printing resolved bands with no formula behind them, and
+        # Impact card printing resolved bands with no formula behind them,
+        # unless its contract fixes them (bands_are_fixed), and
         # a spot-monthly leg is dropped above without a key in a month that
         # has not settled).
         #
@@ -523,15 +558,17 @@ async def _cohort_legs(
         # entry keeps the printed rate, the same answer the gate above
         # reached.
         energy = _month_indexed_leg(month_snapshot or current_snapshot, entry)
-    if energy is None and unindexed is not None:
-        # The rate a keyless cohort cannot re-price stays printed, and only
-        # that: the standing charge does not depend on the index, and a keyed
-        # cohort pays the signing card's every month. The running month and
-        # the projections kept the current card's instead, so a Mega Cosy
-        # Flex contract signed in January 2026 paid 90,10 EUR a year on its
-        # settled months and 105,00 on October.
+    if manual is None and archived is None and archived_snap is not None:
+        # A signing card not re-priced, for want of an index or of a formula,
+        # leaves its rate alone to the billed month's card: the standing
+        # charge depends on neither, and a keyed cohort pays the signing
+        # card's every month. The running month and the projections kept the
+        # current card's instead, so a Mega Cosy Flex contract signed in
+        # January 2026 paid 90,10 EUR a year on its settled months and 105,00
+        # on October.
         energy = _with_standing_charge(
-            (month_snapshot or current_snapshot).energy, unindexed
+            (month_snapshot or current_snapshot).energy if energy is None else energy,
+            archived_snap.energy,
         )
     # The fee follows no index, so one typed on a contract whose prices no
     # signing rate replaces goes onto whichever leg bills, the card's own where
@@ -541,8 +578,8 @@ async def _cohort_legs(
         source = "hand-entered signing rate"
     elif archived is not None:
         source = "archived signing-month card"
-    elif unindexed is not None:
-        source = "card's printed rate, standing charge off the signing-month card"
+    elif archived_snap is not None:
+        source = "billed month's card, standing charge off the signing-month card"
     elif energy is not None:
         source = "billed month's card, re-priced on its own index"
     else:
@@ -628,6 +665,7 @@ async def _cohort_legs(
             month_snapshot or current_snapshot,
             year_month or this_month,
             start,
+            archived_snap,
         )
     )
     if yearly_fee is not None:
@@ -650,6 +688,7 @@ async def _cohort_legs(
         green_unread=green_unread,
         green_in_rate=green_in_rate,
         yearly_fee=yearly_fee,
+        signed=archived_snap,
     )
 
 
@@ -704,18 +743,15 @@ async def signing_month_snapshot(
     for an answer nothing reads.
     """
     start = _tariff_card_month(entry)
-    if contract != entry.data.get(CONF_CONTRACT):
-        return _signed_in(current_snapshot, start)
-    if start is None:
-        return current_snapshot
-    now = dt_util.now()
-    if start >= date(now.year, now.month, 1):
+    today = dt_util.now().date()
+    if (
+        contract != entry.data.get(CONF_CONTRACT)
+        or start is None
         # The current card IS the signing-month card.
-        return _signed_in(current_snapshot, start)
-    if not _month_card_retrievable(
-        extractor, contract, region, start, now.date(), entry
+        or start >= today.replace(day=1)
+        or not _month_card_retrievable(extractor, contract, region, start, today, entry)
     ):
-        return _signed_in(current_snapshot, start)
+        return _signed_as(current_snapshot, entry)
     resolved = await signing_day_card(
         hass,
         session,
@@ -737,37 +773,54 @@ async def signing_month_snapshot(
             entry,
             cached_only=cached_only,
         )
-    if cached_only and (
-        (
-            resolved is None
-            and not month_card_cached(hass, extractor.id, contract, region, start)
-        )
-        or not signing_card_cached(hass, extractor, contract, region, start, entry)
+    label = current_snapshot.publication_label
+    if (
+        resolved is None
+        and not month_card_cached(hass, extractor.id, contract, region, start, entry)
+        and not runs_out_in(current_snapshot.valid_until, label, start)
+    ) or (
+        cached_only
+        and not signing_card_cached(hass, extractor, contract, region, start, entry)
     ):
-        # The setup path forbids a fetch, so this is today's card standing in
-        # for a month it is not the card of. That is the documented proxy and
-        # it is sound for RATES, which move slowly and whose stand-in is at
-        # worst a near miss. It is not sound for a welcome credit, which is
-        # the property of one month's card: Luminus's campaign exists only on
-        # the live card of the month it ran in, because the supplier archive
-        # strips it, so crediting a May cohort off September's card invents
-        # 100,43 EUR of campaign that cohort was never offered, and the figure
-        # then vanishes on the next tick when the archive answers properly.
+        # The setup path forbids a fetch and a later tick's may fail, so this
+        # is today's card standing in for a month it is not the card of. That
+        # is the documented proxy, sound for RATES, which move slowly. It is
+        # not sound for a welcome credit, the property of one month's card:
+        # Luminus's campaign exists only on the live card of the month it ran
+        # in, the supplier archive strips it, so crediting a May cohort off
+        # September's card invents 100,43 EUR of campaign it was never offered,
+        # gone on the next tick when the archive answers properly.
         #
         # Withhold it until the real card arrives, which makes the cold tick
-        # agree with every tick after it. Only a month never fetched is
-        # withheld: one cached as None is the archive's final "no card for
-        # this month", which every warm tick answers off the current card
-        # too. A supplier with no archive, a contract with no cohort month and
-        # a signing month inside the running one all return above, so they
-        # keep reading the credit off the card they already had. Nor is a
-        # signing day not read yet answered by its month's card, which may be
-        # another version (``signing_card``).
+        # agree with every tick after it. Only a month not answered for is
+        # withheld: one cached as None is the archive's "no card for this
+        # month", which every tick answers off the current card, as a contract
+        # with nothing to retrieve is above. Nor is it where the card in hand
+        # is still the signing month's own, the supplier not reached since it
+        # turned. The setup path withholds it too for a signing day whose card
+        # is read right after it (``signing_card``) and may be another version
+        # than the month's, which stands in only where that read fails.
         return without_welcome_credit(current_snapshot)
-    return _signed_in(current_snapshot if resolved is None else resolved, start)
+    return _signed_as(current_snapshot if resolved is None else resolved, entry)
 
 
-def _signed_in(snapshot: SupplierSnapshot, card_month: date | None) -> SupplierSnapshot:
+def _signed_as(snapshot: SupplierSnapshot, entry: ConfigEntry) -> SupplierSnapshot:
+    """``snapshot`` as signed when ``entry``'s contract was (:func:`_signed_in`),
+    less its welcome credit where that was before the product had a card
+    (``Contract.first_cards``). A business on Mega's Zen Fixed, first sold in
+    February 2026, that kept the date its supply began, November 2025, was
+    credited December's 756 EUR. With a card of the product's first year typed,
+    the credit counts from that month (``signing_month.credited_from``)."""
+    signed = _tariff_card_month(entry)
+    if signed is None:  # No start date either, and the credit needs one.
+        return snapshot
+    region = entry.data.get(CONF_REGION, "")
+    if signed < first_card_read(snapshot.supplier, snapshot.contract, region):
+        return without_welcome_credit(snapshot)
+    return _signed_in(snapshot, signed)
+
+
+def _signed_in(snapshot: SupplierSnapshot, card_month: date) -> SupplierSnapshot:
     """``snapshot``, less a welcome credit its card ties to another month.
 
     A card that names the month a contract must be signed in grants nothing
@@ -777,13 +830,10 @@ def _signed_in(snapshot: SupplierSnapshot, card_month: date | None) -> SupplierS
     so a Plenty Online contract signed in March read October's "reduction de
     9,0 c€/kWh ... au cours du mois d'octobre 2026", about 315 EUR it was never
     offered. A candidate on the compare page is credited as if signed when the
-    household signed its own, so the same rule holds for it.
-
-    No card month means no start date either, and the credit needs one, so
-    there is nothing to withhold.
+    household signed its own, so the same rule holds for it (:func:`_signed_as`).
     """
     month = snapshot.welcome_credit_signing_month
-    if month is None or card_month is None or month == card_month:
+    if month is None or month == card_month:
         return snapshot
     return without_welcome_credit(snapshot)
 
@@ -866,7 +916,7 @@ async def _effective_snapshot_for_month(
     # the month after. Only a variable card is so settled, and a variable
     # card takes no typed signing rate but the yearly fee.
     signed = year_month == _tariff_card_month(entry)
-    changes: dict[str, object] = {}
+    changes = legs.charges()
     energy = legs.energy_on(snap_m, year_month)
     if signed and getattr(snap_m.energy, "settled_as_stated", False):
         energy = None

@@ -32,13 +32,13 @@
       },
       "contract": {
         "title": "Contract",
-        "description": "Kies je product. De startdatum is optioneel: voor een vast of geïndexeerd contract geeft de tariefkaart van de maand waarin de levering begon de prijs die je betaalt. Heb je getekend op de kaart van een eerdere maand, of op een kaart die binnen de maand opnieuw werd uitgegeven (de vaste kaart van Elegant, de vaste kaarten van Bolt en OCTA+ van maart 2026, de variabele kaarten van Bolt van juni 2026, die van EnergyVision van 2 maart en 10 november 2026), vul dan de dag van je handtekening in onder Geavanceerd. Een product met † wordt niet meer verkocht: kies het alleen als je contract er nog op loopt. Het wordt dan berekend op zijn laatste tariefkaart, of, met een startdatum, op de kaart van de maand waarin je tekende.",
+        "description": "Kies je product. De startdatum is optioneel: voor een vast of geïndexeerd contract geeft de tariefkaart die gold op de dag waarop de levering begon de prijs die je betaalt. Heb je getekend op een andere kaart, die van een eerdere maand of een die binnen de maand opnieuw werd uitgegeven (de vaste kaart van Elegant, de vaste kaarten van Bolt en OCTA+ van maart 2026, die van Mega van maart en april 2026, de variabele kaarten van Bolt van juni 2026, die van EnergyVision van 2 maart en 10 november 2026), vul dan de dag van je handtekening in onder Geavanceerd. Een product met † wordt niet meer verkocht: kies het alleen als je contract er nog op loopt. Het wordt dan berekend op zijn laatste tariefkaart, of, met een startdatum, op de kaart van je contract. Ben je na 1 januari van dit jaar van contract gewisseld of werd het na die dag verlengd, stel dan het vorige contract in en leg daarna de wissel vast via \"Configureer\": de maanden ervoor worden berekend op de kaart die je had.",
         "data": {
           "contract": "Contract",
           "contract_start_date": "Startdatum contract"
         },
         "data_description": {
-          "contract_start_date": "De eerste dag van levering, zoals op je factuur."
+          "contract_start_date": "De eerste dag van levering, zoals op je factuur. Voor een contract dat op 1 januari van dit jaar of eerder verlengd werd, de eerste dag van de laatste verlenging."
         },
         "sections": {
           "advanced": {
@@ -52,7 +52,7 @@
               "remove_dates": "De datums verwijderen"
             },
             "data_description": {
-              "tariff_card_date": "De dag waarop je tekende, als je kaart niet die van de maand is waarin de levering begon. Elegant geeft zijn vaste kaart binnen de maand opnieuw uit, de vaste kaarten van Bolt en OCTA+ veranderden half maart 2026, de variabele kaarten van Bolt op 22 juni 2026 en die van EnergyVision op 2 maart en 10 november 2026: de dag bepaalt dan welke. Een verlenging bij TotalEnergies volgt de kaart van drie maanden ervoor: geef een dag van die maand.",
+              "tariff_card_date": "De dag waarop je tekende, als je kaart niet die is die gold op de dag waarop de levering begon. Elegant geeft zijn vaste kaart binnen de maand opnieuw uit, de vaste kaarten van Bolt en OCTA+ veranderden half maart 2026, die van Mega op 6 maart en 22 april 2026, de variabele kaarten van Bolt op 22 juni 2026 en die van EnergyVision op 2 maart en 10 november 2026: de dag bepaalt dan welke. Een verlenging bij TotalEnergies volgt de kaart van drie maanden ervoor: geef een dag van die maand.",
               "contract_end_date": "Dient alleen voor een herinnering aan de verlenging.",
               "ytd_from_contract_start": "Uit: de lopende kosten en het verbruik van dit jaar beginnen op 1 januari. Aan: ze beginnen op de startdatum van het contract als die later valt.",
               "signed_rate": "Voor een contract waarvan de prijs afwijkt van de kaart van de leverancier, of waarvan de kaart niet te vinden is. De volgende stap vraagt ernaar.",
@@ -84,7 +84,7 @@
           "caliber": "Staat op je gasmeter; de meeste woningen hebben een G4 of G6. Hij bepaalt een Brusselse heffing.",
           "gas_meter": "De sensor die je gasverbruik telt, in m³ of kWh. Laat leeg om die van het Energiedashboard te gebruiken.",
           "conversion_factor": "Hoeveel kWh één m³ gas waard is, staat op je factuur (ongeveer 11 tot 12, zoals 11,6). Laat leeg als je die niet hebt: je kiest dan je gasontvangststation.",
-          "card_archive": "Tariefkaarten ophalen uit het archief van dit project op GitHub wanneer die van de leverancier niet leesbaar zijn of niet meer gepubliceerd worden. Alleen de leverancier, het contract, het gewest en de maand worden verstuurd. Leest ook, één keer per dag, het btw-tarief waarover de gearchiveerde kaarten het eens zijn, voor de prijzen die een kaart zonder tarief vermeldt en de cijfers die van een contract overgenomen zijn, de federale heffingen die het archief bewaarde voor de maanden die de wet en het tarief van de FOD Financiën niet meer vermelden, en, voor een eigen invoer die zijn net van de tarieflijst van zijn netbeheerder overneemt of een stopgezet contract dat na het jaar van zijn laatste kaart wordt aangerekend, het net dat het archief bewaarde voor een maand die de lijst niet meer geeft. Staat dit uit, dan contacteert de integratie GitHub niet en houdt ze de tabellen die ze het laatst las toen dit aan stond; een btw-tarief dat een kaart niet vermeldt is anders 6%.",
+          "card_archive": "Tariefkaarten ophalen uit het archief van dit project op GitHub wanneer die van de leverancier niet leesbaar zijn, voor een voorbije maand gelden of niet meer gepubliceerd worden. Alleen de leverancier, het contract, het gewest en de maand worden verstuurd. Leest ook, één keer per dag, het btw-tarief waarover de gearchiveerde kaarten het eens zijn, voor de prijzen die een kaart zonder tarief vermeldt en de cijfers die van een contract overgenomen zijn, de federale heffingen die het archief bewaarde voor de maanden die de wet en het tarief van de FOD Financiën niet meer vermelden, en, voor een eigen invoer die zijn net van de tarieflijst van zijn netbeheerder overneemt of een stopgezet contract dat na het jaar van zijn laatste kaart wordt aangerekend, het net dat het archief bewaarde voor een maand die de lijst niet meer geeft. Staat dit uit, dan contacteert de integratie GitHub niet en houdt ze de tabellen die ze het laatst las toen dit aan stond; een btw-tarief dat een kaart niet vermeldt is anders 6%.",
           "daily_compare": "Vergelijk één keer per dag alle contracten in je gewest en toon de grootste besparing als sensor."
         }
       },
@@ -117,7 +117,11 @@
         "description": "Geef de cijfers van je contract zoals je kaart of factuur ze vermeldt, inclusief btw. Jij houdt ze actueel: er is geen kaart om te vernieuwen.",
         "data": {
           "custom_price": "Energieprijs (c€/kWh, incl. btw)",
-          "custom_fee": "Vaste vergoeding leverancier (€ per jaar, incl. btw)"
+          "custom_fee": "Vaste vergoeding leverancier (€ per jaar, incl. btw)",
+          "custom_supplier": "Leverancier van dit contract (optioneel)"
+        },
+        "data_description": {
+          "custom_supplier": "Geeft aan of je bij dezelfde leverancier blijft wanneer je een contractwissel van of naar dit contract vastlegt: sommige tariefkaarten rekenen iets aan wie vroeg bij een leverancier vertrekt. Het verandert niets aan de prijzen van dit contract. Laat leeg als je leverancier niet in de lijst staat."
         }
       },
       "custom_network": {
@@ -182,13 +186,13 @@
       },
       "contract": {
         "title": "Contract",
-        "description": "Kies je product. De startdatum is optioneel: voor een vast of geïndexeerd contract geeft de tariefkaart van de maand waarin de levering begon de prijs die je betaalt. Heb je getekend op de kaart van een eerdere maand, of op een kaart die binnen de maand opnieuw werd uitgegeven (de vaste kaart van Elegant, de vaste kaarten van Bolt en OCTA+ van maart 2026, de variabele kaarten van Bolt van juni 2026, die van EnergyVision van 2 maart en 10 november 2026), vul dan de dag van je handtekening in onder Geavanceerd. Een product met † wordt niet meer verkocht: kies het alleen als je contract er nog op loopt. Het wordt dan berekend op zijn laatste tariefkaart, of, met een startdatum, op de kaart van de maand waarin je tekende. Kies je een ander product, dan vallen de datums en bedragen van je huidige product weg, tenzij je ze wijzigt.",
+        "description": "Kies je product. De startdatum is optioneel: voor een vast of geïndexeerd contract geeft de tariefkaart die gold op de dag waarop de levering begon de prijs die je betaalt. Heb je getekend op een andere kaart, die van een eerdere maand of een die binnen de maand opnieuw werd uitgegeven (de vaste kaart van Elegant, de vaste kaarten van Bolt en OCTA+ van maart 2026, die van Mega van maart en april 2026, de variabele kaarten van Bolt van juni 2026, die van EnergyVision van 2 maart en 10 november 2026), vul dan de dag van je handtekening in onder Geavanceerd. Een product met † wordt niet meer verkocht: kies het alleen als je contract er nog op loopt. Het wordt dan berekend op zijn laatste tariefkaart, of, met een startdatum, op de kaart van je contract. Kies je een ander product, dan vallen de datums en bedragen van je huidige product weg, tenzij je ze wijzigt. Werd je contract na 1 januari van dit jaar verlengd, ook voor hetzelfde product, leg de verlenging dan in het menu vast via \"Een contractwissel van dit jaar vastleggen\": een datum die je wijzigt via \"Instellingen wijzigen\", verandert ook de prijs van de maanden ervoor.",
         "data": {
           "contract": "Contract",
           "contract_start_date": "Startdatum contract"
         },
         "data_description": {
-          "contract_start_date": "De eerste dag van levering, zoals op je factuur."
+          "contract_start_date": "De eerste dag van levering, zoals op je factuur. Voor een contract dat op 1 januari van dit jaar of eerder verlengd werd, de eerste dag van de laatste verlenging."
         },
         "sections": {
           "advanced": {
@@ -202,7 +206,7 @@
               "remove_dates": "De datums verwijderen"
             },
             "data_description": {
-              "tariff_card_date": "De dag waarop je tekende, als je kaart niet die van de maand is waarin de levering begon. Elegant geeft zijn vaste kaart binnen de maand opnieuw uit, de vaste kaarten van Bolt en OCTA+ veranderden half maart 2026, de variabele kaarten van Bolt op 22 juni 2026 en die van EnergyVision op 2 maart en 10 november 2026: de dag bepaalt dan welke. Een verlenging bij TotalEnergies volgt de kaart van drie maanden ervoor: geef een dag van die maand.",
+              "tariff_card_date": "De dag waarop je tekende, als je kaart niet die is die gold op de dag waarop de levering begon. Elegant geeft zijn vaste kaart binnen de maand opnieuw uit, de vaste kaarten van Bolt en OCTA+ veranderden half maart 2026, die van Mega op 6 maart en 22 april 2026, de variabele kaarten van Bolt op 22 juni 2026 en die van EnergyVision op 2 maart en 10 november 2026: de dag bepaalt dan welke. Een verlenging bij TotalEnergies volgt de kaart van drie maanden ervoor: geef een dag van die maand.",
               "contract_end_date": "Dient alleen voor een herinnering aan de verlenging.",
               "ytd_from_contract_start": "Uit: de lopende kosten en het verbruik van dit jaar beginnen op 1 januari. Aan: ze beginnen op de startdatum van het contract als die later valt.",
               "signed_rate": "Voor een contract waarvan de prijs afwijkt van de kaart van de leverancier, of waarvan de kaart niet te vinden is. De volgende stap vraagt ernaar.",
@@ -234,7 +238,7 @@
           "caliber": "Staat op je gasmeter; de meeste woningen hebben een G4 of G6. Hij bepaalt een Brusselse heffing.",
           "gas_meter": "De sensor die je gasverbruik telt, in m³ of kWh. Laat leeg om die van het Energiedashboard te gebruiken.",
           "conversion_factor": "Hoeveel kWh één m³ gas waard is, staat op je factuur (ongeveer 11 tot 12, zoals 11,6). Laat leeg als je die niet hebt: je kiest dan je gasontvangststation.",
-          "card_archive": "Tariefkaarten ophalen uit het archief van dit project op GitHub wanneer die van de leverancier niet leesbaar zijn of niet meer gepubliceerd worden. Alleen de leverancier, het contract, het gewest en de maand worden verstuurd. Leest ook, één keer per dag, het btw-tarief waarover de gearchiveerde kaarten het eens zijn, voor de prijzen die een kaart zonder tarief vermeldt en de cijfers die van een contract overgenomen zijn, de federale heffingen die het archief bewaarde voor de maanden die de wet en het tarief van de FOD Financiën niet meer vermelden, en, voor een eigen invoer die zijn net van de tarieflijst van zijn netbeheerder overneemt of een stopgezet contract dat na het jaar van zijn laatste kaart wordt aangerekend, het net dat het archief bewaarde voor een maand die de lijst niet meer geeft. Staat dit uit, dan contacteert de integratie GitHub niet en houdt ze de tabellen die ze het laatst las toen dit aan stond; een btw-tarief dat een kaart niet vermeldt is anders 6%.",
+          "card_archive": "Tariefkaarten ophalen uit het archief van dit project op GitHub wanneer die van de leverancier niet leesbaar zijn, voor een voorbije maand gelden of niet meer gepubliceerd worden. Alleen de leverancier, het contract, het gewest en de maand worden verstuurd. Leest ook, één keer per dag, het btw-tarief waarover de gearchiveerde kaarten het eens zijn, voor de prijzen die een kaart zonder tarief vermeldt en de cijfers die van een contract overgenomen zijn, de federale heffingen die het archief bewaarde voor de maanden die de wet en het tarief van de FOD Financiën niet meer vermelden, en, voor een eigen invoer die zijn net van de tarieflijst van zijn netbeheerder overneemt of een stopgezet contract dat na het jaar van zijn laatste kaart wordt aangerekend, het net dat het archief bewaarde voor een maand die de lijst niet meer geeft. Staat dit uit, dan contacteert de integratie GitHub niet en houdt ze de tabellen die ze het laatst las toen dit aan stond; een btw-tarief dat een kaart niet vermeldt is anders 6%.",
           "daily_compare": "Vergelijk één keer per dag alle contracten in je gewest en toon de grootste besparing als sensor."
         }
       },
@@ -282,20 +286,24 @@
       },
       "compare_all_result": {
         "title": "Alle contracten, gerangschikt",
-        "description": "Een jaar van {annual_kwh} kWh volgens elke kaart die in je gewest verkocht wordt, zoals vandaag gepubliceerd, goedkoopste eerst, je eigen contract in het vet en, wanneer je item zijn kaart heeft, berekend volgens de kaart en de cijfers waarop het item het factureert. Een geïndexeerd contract wordt geprijsd tegen zijn indexwaarde van deze maand of, zolang de leverancier die niet gepubliceerd heeft, die van vorige maand, waarop de meeste kaarten gebaseerd zijn, of voor een index die per kwartaal gepubliceerd wordt die van dit of vorig kwartaal; anders tegen de prijs op zijn kaart. Je eigen contract, getekend op een andere index dan die van zijn kaart, wordt geprijsd tegen de laatste waarde van die index, zoals je kosten. Een ~ duidt een prijs aan die de maand nog kan wijzigen. OCR duidt een kaart aan die als afbeeldingen gepubliceerd is, geprijsd met de lezing van het kaartarchief. Een † duidt een product aan dat niet meer verkocht wordt. Niet bereikt binnen de tijd: {skipped}.\n\n{table}"
+        "description": "Een jaar van {annual_kwh} kWh volgens elke kaart die in je gewest verkocht wordt, zoals vandaag gepubliceerd, goedkoopste eerst, je eigen contract in het vet en, wanneer je item zijn kaart heeft, berekend volgens de kaart en de cijfers waarop het item het factureert. Een geïndexeerd contract wordt geprijsd tegen zijn indexwaarde van deze maand of, zolang de leverancier die niet gepubliceerd heeft, die van vorige maand, waarop de meeste kaarten gebaseerd zijn, of voor een index die per kwartaal gepubliceerd wordt die van dit of vorig kwartaal; anders tegen de prijs op zijn kaart. Je eigen contract, getekend op een andere index dan die van zijn kaart, wordt geprijsd tegen de laatste waarde van die index, zoals je kosten. Een ~ duidt een prijs aan die de maand nog kan wijzigen. OCR duidt een kaart aan die als afbeeldingen gepubliceerd is, geprijsd met de lezing van het kaartarchief. Een † duidt een product aan dat niet meer verkocht wordt. Contracten die niet voor elk huishouden openstaan, ontbreken. Niet bereikt binnen de tijd: {skipped}.\n\n{table}"
       },
       "compare_all_stored": {
         "title": "Alle contracten, gerangschikt",
-        "description": "De dagelijkse rangschikking van {day}: een jaar van {annual_kwh} kWh volgens elke kaart die in je gewest verkocht wordt, goedkoopste eerst, je eigen contract in het vet, geprijsd zoals in de volledige vergelijking. Een ~ duidt een prijs aan die de maand nog kan wijzigen, OCR een kaart die als afbeeldingen gepubliceerd is en geprijsd met de lezing van het kaartarchief, en een † een product dat niet meer verkocht wordt. Een contract dat niet geprijsd kon worden, ontbreekt. Vink het vakje aan om nu elk contract opnieuw te prijzen, wat ongeveer twee minuten duurt.\n\n{table}",
+        "description": "De dagelijkse rangschikking van {day}: een jaar van {annual_kwh} kWh volgens elke kaart die in je gewest verkocht wordt, goedkoopste eerst, je eigen contract in het vet, geprijsd zoals in de volledige vergelijking. Een ~ duidt een prijs aan die de maand nog kan wijzigen, OCR een kaart die als afbeeldingen gepubliceerd is en geprijsd met de lezing van het kaartarchief, en een † een product dat niet meer verkocht wordt. Een contract dat niet geprijsd kon worden, ontbreekt. Contracten die niet voor elk huishouden openstaan, ontbreken. Vink het vakje aan om nu elk contract opnieuw te prijzen, wat ongeveer twee minuten duurt.\n\n{table}",
         "data": {
           "price_again": "Nu elk contract opnieuw prijzen"
         }
       },
       "switch": {
         "title": "Een contractwissel vastleggen",
-        "description": "Geef de eerste dag waarop het nieuwe contract leverde. De huidige instellingen blijven bewaard als het vorige contract tot de dag ervoor, berekend volgens de kaarten van die leverancier, en de volgende stappen stellen het nieuwe contract in.",
+        "description": "Geef de eerste dag waarop het nieuwe contract leverde. Een verlenging is een nieuw contract, ook voor hetzelfde product. De huidige instellingen blijven bewaard als het vorige contract tot de dag ervoor, berekend volgens de kaarten van die leverancier, en de volgende stappen stellen het nieuwe contract in.",
         "data": {
-          "switch_date": "Eerste dag van het nieuwe contract"
+          "switch_date": "Eerste dag van het nieuwe contract",
+          "renewed": "Het contract dat ik verlaat was een verlenging"
+        },
+        "data_description": {
+          "renewed": "De meeste kaarten rekenen een nieuwe klant die vroeg vertrekt zes maanden of een volledig jaar van de vaste vergoeding aan. Wat daarvan nog verschuldigd is, wordt op de laatste dag van het contract toegevoegd als het contract een startdatum heeft. Vink dit aan als dat contract verlengd was: dan wordt niets toegevoegd, behalve bij de vaste contracten van Mega en OCTA+, die elk begonnen contractjaar aanrekenen. Vink het ook aan als je van een ander product van dezelfde leverancier kwam, maar niet bij Dots, Elegant, Mega, OCTA+ of, voor een contract getekend sinds november 2026, Belvus: zij tellen vanaf elk contract. Vink het niet aan voor een Elegant Zeker & Vast die een andere verving waarvan de twaalf maanden nog niet voorbij waren."
         }
       },
       "remove_switch": {
@@ -317,7 +325,11 @@
         "description": "Geef de cijfers van je contract zoals je kaart of factuur ze vermeldt, inclusief btw. Jij houdt ze actueel: er is geen kaart om te vernieuwen.",
         "data": {
           "custom_price": "Energieprijs (c€/kWh, incl. btw)",
-          "custom_fee": "Vaste vergoeding leverancier (€ per jaar, incl. btw)"
+          "custom_fee": "Vaste vergoeding leverancier (€ per jaar, incl. btw)",
+          "custom_supplier": "Leverancier van dit contract (optioneel)"
+        },
+        "data_description": {
+          "custom_supplier": "Geeft aan of je bij dezelfde leverancier blijft wanneer je een contractwissel van of naar dit contract vastlegt: sommige tariefkaarten rekenen iets aan wie vroeg bij een leverancier vertrekt. Het verandert niets aan de prijzen van dit contract. Laat leeg als je leverancier niet in de lijst staat."
         }
       },
       "custom_network": {
@@ -497,7 +509,7 @@
     },
     "meter_unit": {
       "title": "Gasmeter kan niet gelezen worden",
-      "description": "De gasmeter van {entry} kan niet gebruikt worden: {error}. Tot dit is opgelost houden de lopende kosten de laatst gelezen cijfers aan, of blijven ze onbekend als er geen zijn of de meter geen statistieken heeft."
+      "description": "De gasmeter van {entry} kan niet gebruikt worden: {error}. Tot dit is opgelost houden de lopende kosten de laatst gelezen cijfers aan, lopen ze zonder gas door als de meter verdwenen is, of blijven ze onbekend als er geen zijn of de meter geen statistieken heeft. Is de meter vervangen, verwijder dan de oude sensor en geef de nieuwe zijn entiteits-ID: het jaar loopt dan door. Kies je in plaats daarvan de nieuwe sensor in de instellingen, dan worden de maanden voor zijn eerste dag zonder gas gefactureerd."
     },
     "several_meters": {
       "title": "Meerdere gasmeters in het Energiedashboard",
@@ -537,17 +549,17 @@
         },
         "start_date": {
           "name": "Startdatum",
-          "description": "Standaard het begin van het venster van dit jaar. Nooit vóór de laatst vastgelegde contractwissel, noch vóór 1 januari van vorig jaar, noch in de toekomst. Een maand vóór het venster wordt alleen geschreven als de eigen tariefkaart ervan te vinden is."
+          "description": "Standaard het begin van het venster van dit jaar. Nooit vóór de laatst vastgelegde contractwissel of een startdatum van het contract tot en met 1 januari van dit jaar, noch vóór 1 januari van vorig jaar, noch in de toekomst. Een maand vóór het venster wordt alleen geschreven als de eigen tariefkaart ervan te vinden is."
         },
         "clear": {
           "name": "Eerst wissen",
-          "description": "Wist de statistieken van de prijssensoren volledig voor het schrijven; vereist een item. De kosten van het jaar worden herschreven, niet gewist."
+          "description": "Wist de statistieken van de prijssensoren volledig voor het schrijven; vereist een item. Die van een sensor met een uur vanaf de startdatum dat bij een vorig contract hoort of niet berekend kan worden, worden alleen overschreven. De kosten van het jaar worden herschreven, niet gewist."
         }
       }
     },
     "bill_cost": {
       "name": "Kosten van een factuur",
-      "description": "Berekent de prijs van het gas dat de meter over een reeks afgesloten dagen registreerde, zoals de kosten van het jaar, om de factuur van een leverancier ermee te vergelijken. Geeft de kosten incl. btw, de kWh, welk deel van die dagen de meter dekt en de maand waarin het contract werd ondertekend als de kaart daarvan nu niet gelezen kon worden.",
+      "description": "Berekent de prijs van het gas dat de meter over een reeks afgesloten dagen registreerde, zoals de kosten van het jaar, om de factuur van een leverancier ermee te vergelijken. Geeft de kosten incl. btw, de kWh, welk deel van die dagen de meter dekt, de maand waarin het contract werd ondertekend als de kaart daarvan nu niet gelezen kon worden, en de maanden die op hun eigen kaart berekend zijn omdat die van het contract niet te vinden is.",
       "fields": {
         "entry_id": {
           "name": "Item",
@@ -555,7 +567,7 @@
         },
         "start": {
           "name": "Startdatum",
-          "description": "De eerste gefactureerde dag. Niet vroeger dan 1 januari twee jaar terug, noch dan de laatst vastgelegde contractwissel."
+          "description": "De eerste gefactureerde dag. Niet vroeger dan 1 januari twee jaar terug, noch dan de startdatum van het contract of de laatst vastgelegde contractwissel."
         },
         "end": {
           "name": "Einddatum",
@@ -565,7 +577,7 @@
     },
     "energy_rate": {
       "name": "Energieprijs",
-      "description": "Geeft de energieprijs van elke maand, btw inbegrepen, zoals het contract op zijn tariefkaarten en index gefactureerd wordt, om de komende factuur van een leverancier te ramen. Een maand waarvan de index nog niet gepubliceerd is, krijgt de laatste en is voorlopig. Noemt de maand waarin het contract werd ondertekend als de kaart daarvan nu niet gelezen kon worden.",
+      "description": "Geeft de energieprijs van elke maand, btw inbegrepen, zoals het contract op zijn tariefkaarten en index gefactureerd wordt, om de komende factuur van een leverancier te ramen. Een maand waarvan de index nog niet gepubliceerd is, krijgt de laatste en is voorlopig. Noemt de maand waarin het contract werd ondertekend als de kaart daarvan nu niet gelezen kon worden, en de maanden die op hun eigen kaart berekend zijn omdat die van het contract niet te vinden is.",
       "fields": {
         "entry_id": {
           "name": "Item",
@@ -573,7 +585,7 @@
         },
         "start": {
           "name": "Eerste maand",
-          "description": "Een dag in de eerste maand. Niet vroeger dan 1 januari twee jaar terug, noch dan de laatst vastgelegde contractwissel."
+          "description": "Een dag in de eerste maand. Niet vroeger dan 1 januari twee jaar terug, noch dan de startdatum van het contract of de laatst vastgelegde contractwissel."
         },
         "end": {
           "name": "Laatste maand",

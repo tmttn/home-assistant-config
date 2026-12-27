@@ -51,10 +51,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
-from .backfill import _backfill_end, _compiled, _hours, _statistic_id
+from .backfill import _backfill_end, _hours, _statistic_id
 from .bill import MonthBill
 from .coordinator import GasCoordinator
-from .gas_meter import RecorderUnavailable, hourly_changes, statistic_kind
+from .gas_meter import RecorderUnavailable, compiled, hourly_changes, statistic_kind
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -94,9 +94,13 @@ def cost_rows(
         span_hours = [hour for day in span for hour in days.get(day, [])]
         if not span_hours:
             continue
+        daily = (bill.fixed_cost - bill.fee_owed) / bill.days
         for day in span:
             if day in days:
-                cost[days[day][0]] += bill.fixed_cost / bill.days
+                cost[days[day][0]] += daily
+        if span[-1] in days:
+            # Owed the day the contract was left, not over its month.
+            cost[days[span[-1]][0]] += bill.fee_owed
         variable = bill.total - bill.fixed_cost
         units = sum(weight[hour] for hour in span_hours)
         if units == 0.0:
@@ -133,7 +137,7 @@ async def backfill_cost(hass: HomeAssistant, coordinator: GasCoordinator) -> dic
         # A tick that read no meter holds the cost without its bills.
         return {}
     sid = _statistic_id(hass, coordinator.entry.entry_id, _KEY)
-    if sid is None or not _compiled(hass, sid):
+    if sid is None or not compiled(hass, sid):
         # The cycle joins the live rows, and a sensor the recorder does not
         # compile never has any: every tick would read the meter's year for
         # it again.
@@ -197,7 +201,7 @@ async def _import_cost_rows(
 
     The rows the live compile wrote are moved onto the imported total by the
     recorder: an adjustment queued ahead of the import shifts the total of
-    every row from the reset by what lies between the two, five-minute and
+    every row of the cycle by what lies between the two, five-minute and
     hourly alike, and the import then writes its hours over the live ones. A
     row compiled before the adjustment reaches the queue is shifted with the
     rest, and one compiled after it carries on from a shifted one. Read and
@@ -233,8 +237,10 @@ async def _import_cost_rows(
     # One join at a time, each read once the one before it is written: the
     # shift is what the reads found between the two totals, and two joins
     # that read before either wrote, a tick's and a service call's, moved the
-    # live rows twice.
+    # live rows twice. A join cancelled by a reload lets go of the lock with
+    # its shift still queued, so the queue is waited out before the reads too.
     async with hass.data.setdefault(_JOIN_LOCKS, {}).setdefault(sid, asyncio.Lock()):
+        await instance.async_block_till_done()
         base = await _total_before(hass, sid, totals[0][0])
         if base is None:
             return False
@@ -258,7 +264,10 @@ async def _import_cost_rows(
         # every run after the first.
         shift = round(base - (total - state), 4)
         if shift:
-            instance.async_adjust_statistics(sid, reset, shift, "EUR")
+            # From the first hour written, not the reset: the recorder takes
+            # the hour a start lies in, which in a zone off the hour is the
+            # row ``base`` was read from.
+            instance.async_adjust_statistics(sid, totals[0][0], shift, "EUR")
         instance.async_import_statistics(metadata, rows, Statistics)
         await instance.async_block_till_done()
     return True

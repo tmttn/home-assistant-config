@@ -45,6 +45,8 @@ from ..const import (
     DSO_SIBELGA,
     FEDERAL_CONTRIBUTION_ZEROED_FROM,
     FLUVIUS_KEYS,
+    METER_BI,
+    METER_DYNAMIC,
     METER_EXCLUSIVE_NIGHT,
     METER_MONO,
     PROFESSIONAL_CONTRIBUTION_ZEROED_FROM,
@@ -54,9 +56,9 @@ from ..const import (
 from ..excise_law import protected_excise, standard_excise
 from ..vat_rates import residential_vat, standard_vat
 from ._rates import (
+    DynamicRates,
     EnergyRates,
     FixedRates,
-    InjectionRates,
     SpotMonthlyRates,
     VariableRates,
 )
@@ -115,33 +117,6 @@ def _vat_dso(dso: DsoOverlay, factor: float) -> DsoOverlay:
     )
 
 
-def _vat_injection(injection: InjectionRates, factor: float) -> InjectionRates:
-    def scaled(value: float | None) -> float | None:
-        return None if value is None else value * factor
-
-    return replace(
-        injection,
-        current=scaled(injection.current),
-        factor=scaled(injection.factor),
-        base=scaled(injection.base),
-        peak=scaled(injection.peak),
-        transition=scaled(injection.transition),
-        offpeak=scaled(injection.offpeak),
-        factor_peak=scaled(injection.factor_peak),
-        base_peak=scaled(injection.base_peak),
-        factor_transition=scaled(injection.factor_transition),
-        base_transition=scaled(injection.base_transition),
-        factor_offpeak=scaled(injection.factor_offpeak),
-        base_offpeak=scaled(injection.base_offpeak),
-        impact_pic=scaled(injection.impact_pic),
-        impact_medium=scaled(injection.impact_medium),
-        impact_eco=scaled(injection.impact_eco),
-        # The guaranteed floor is a rate like the rest; left as printed it
-        # would sit ex-VAT beside grossed coefficients.
-        minimum=scaled(injection.minimum),
-    )
-
-
 def apply_vat(snapshot: SupplierSnapshot, *, include_vat: bool) -> SupplierSnapshot:
     """Resolve a snapshot against the entry's VAT preference.
 
@@ -166,8 +141,12 @@ def apply_vat(snapshot: SupplierSnapshot, *, include_vat: bool) -> SupplierSnaps
     is 1.0 and the numbers stay as the card printed them.
 
     Two values are exempt outright and stay as parsed whatever the card's
-    basis. Injection is baked only when the card taxes it
-    (``InjectionRates.vat_applies``); residential injection is VAT-exempt.
+    basis. Residential injection is VAT-exempt. Professional cards tax theirs
+    ("soumis a la TVA (21%), sauf si votre entreprise n'est pas assujettie TVA,
+    ou bien si elle en est exemptee"), but an entry priced with VAT is a
+    business that cannot deduct it, which is one that charges none either; a
+    business that can owes the VAT it is paid to the state. Grossed, the
+    feed-in of an exempt business was credited 21% too high.
     The Flemish energy fund is never baked at all: the cards say so in as
     many words, Engie footnoting its ``Cotisation Fonds Energie Region
     Flamande`` with "Vous ne payez pas de TVA sur ces couts" and DATS 24 its
@@ -183,16 +162,10 @@ def apply_vat(snapshot: SupplierSnapshot, *, include_vat: bool) -> SupplierSnaps
     if rate == 0.0:
         return snapshot
     factor = 1.0 + rate if include_vat else 1.0
-    injection = snapshot.injection
     return replace(
         snapshot,
         energy=_vat_energy(snapshot.energy, factor),
         dsos={k: _vat_dso(v, factor) for k, v in snapshot.dsos.items()},
-        injection=(
-            _vat_injection(injection, factor)
-            if injection is not None and injection.vat_applies
-            else injection
-        ),
         # energy_fund_eur_per_month is deliberately absent: the levy is
         # VAT-free, so it is billed exactly as the card prints it.
         taxes=replace(
@@ -250,15 +223,8 @@ def apply_vat(snapshot: SupplierSnapshot, *, include_vat: bool) -> SupplierSnaps
             if snapshot.welcome_credit_kwh_rate is None
             else snapshot.welcome_credit_kwh_rate * factor
         ),
-        # A bonus on the feed-in price, so it takes that price's VAT
-        # treatment rather than the consumption credit's: grossed where the
-        # card taxes its feed-in, left as printed where it does not.
-        welcome_credit_injection_eur_per_kwh=(
-            None
-            if snapshot.welcome_credit_injection_eur_per_kwh is None
-            else snapshot.welcome_credit_injection_eur_per_kwh
-            * (factor if injection is not None and injection.vat_applies else 1.0)
-        ),
+        # welcome_credit_injection_eur_per_kwh is absent as well: a bonus on
+        # the feed-in price, credited without VAT like it.
     )
 
 
@@ -474,13 +440,23 @@ def on_card_basis(snapshot: SupplierSnapshot, month: date, rate: float) -> float
     return rate * (1.0 + card_residential_vat(snapshot, month))
 
 
+def prices_direct_debit(snapshot: SupplierSnapshot) -> bool:
+    """Whether the card itself prices a direct-debit payer differently, which
+    a product flagged for it need not in every month."""
+    return (
+        snapshot.direct_debit_discount_eur is not None
+        or snapshot.welcome_credit_direct_debit_eur is not None
+        or snapshot.welcome_credit_requires_direct_debit
+    )
+
+
 def resolve_direct_debit(
     snapshot: SupplierSnapshot, *, direct_debit: bool
 ) -> SupplierSnapshot:
-    """Take the card's direct-debit reduction off the standing charge, or not.
+    """Take the card's direct-debit reduction off the standing charge, or not,
+    and settle the ristourne a Mega card ties to it.
 
-    Identity on a card that offers none, which is every card but Brusol's
-    Groene stroom today, so this is free for every existing entry.
+    Identity on a card that prices neither by it.
 
     Applied here rather than at the six places that read the standing charge
     (the live tick, the year-to-date, the backfill accrual, the config-flow
@@ -498,12 +474,11 @@ def resolve_direct_debit(
     otherwise pay the household to be supplied, which no card offers and
     which would flow straight into the yearly-cost sensors.
     """
+    if not prices_direct_debit(snapshot):
+        return snapshot
     discount = snapshot.direct_debit_discount_eur
     supplement = snapshot.welcome_credit_direct_debit_eur
-    conditional = snapshot.welcome_credit_requires_direct_debit
-    if discount is None and supplement is None and not conditional:
-        return snapshot
-    if conditional and not direct_debit:
+    if snapshot.welcome_credit_requires_direct_debit and not direct_debit:
         # The whole offer was conditional, so nothing survives: clearing only
         # the supplement would leave the base and the per-kWh leg crediting a
         # household the card grants nothing, worth 522,58 EUR on Cosy Flex at
@@ -592,12 +567,17 @@ def resolve_welcome_credit_meter(
     :func:`resolve_direct_debit` is: a transform that has to reach every cost
     path is baked into the snapshot the entry reads.
 
-    Identity on every card that states no such exclusion, and on every meter
-    but the excluded one, so this is free for every existing entry. The flag
-    is cleared either way, the way the direct-debit answer is, so no later
-    reader can apply it twice.
+    A volume of free energy is granted once per contract, priced at its
+    single rate, and a night circuit is a second entry on the same contract:
+    credited there too, Luminus's 675 kWh counted twice.
+
+    Identity on every other card, and on every meter but the night one, so
+    this is free for every existing entry. The flag is cleared either way,
+    the way the direct-debit answer is, so no later reader can apply it twice.
     """
     if not snapshot.welcome_credit_excludes_night_meter:
+        if snapshot.welcome_credit_kwh and meter == METER_EXCLUSIVE_NIGHT:
+            return replace(snapshot, welcome_credit_kwh=None)
         return snapshot
     if meter != METER_EXCLUSIVE_NIGHT:
         return replace(snapshot, welcome_credit_excludes_night_meter=False)
@@ -936,13 +916,25 @@ def resolve_volume_tier(
     return replace(snapshot, energy=replace(energy, **changes))
 
 
-def card_formula(energy: SpotMonthlyRates) -> tuple[float, float]:
-    """The factor and base the card prints, before a tranche was folded into
-    them by :func:`resolve_volume_tier`. The leg's own pair where nothing was."""
-    share = energy.tier_formula_share
-    if not share:
-        return energy.factor, energy.base
-    return energy.factor / share, (energy.base - (energy.tier_base or 0.0)) / share
+def card_formulas(
+    energy: DynamicRates | SpotMonthlyRates, meter: str | None
+) -> list[tuple[float, float]]:
+    """The factor and base the card prints for ``meter``: the night circuit's
+    own pair, or one per register, where it prints them, as the meter is billed
+    them. Before the green option was added (:func:`resolve_green_option`)."""
+    pairs = [(energy.factor, energy.base)]
+    if isinstance(energy, SpotMonthlyRates):
+        night, day, off = (
+            energy.factor_exclusive_night,
+            energy.factor_peak,
+            energy.factor_offpeak,
+        )
+        if meter == METER_EXCLUSIVE_NIGHT and night is not None:
+            pairs = [(night, energy.base_exclusive_night or 0.0)]
+        elif meter in (METER_BI, METER_DYNAMIC) and day is not None and off is not None:
+            pairs = [(day, energy.base_peak or 0.0), (off, energy.base_offpeak or 0.0)]
+    option = energy.green_option_base or 0.0
+    return [(factor, base - option) for factor, base in pairs]
 
 
 def card_residential_vat(snapshot: SupplierSnapshot, month: date) -> float:

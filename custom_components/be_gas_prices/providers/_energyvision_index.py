@@ -51,8 +51,9 @@ one walked before follows a change of its file. The snapshot's own are
 taken as the script gives them, as the listing takes them. A document that
 fails is counted as missing, as the script counts it, and asked once more
 at the walk's end; one failing again is passed over and asked again at
-each walk after. A batch failing whole fails the walk where the snapshot's
-last document fails too, the site not answering. The snapshot holds the
+each walk after. A batch failing whole, or answered with pages in place of
+files, fails the walk where the snapshot's last document does too, the site
+not answering. The snapshot holds the
 cards of the products the script lists alone, so the index accounts for
 those alone, and the others are asked by name. The live check reads the
 same index (scripts/energyvision_listing.py).
@@ -76,6 +77,7 @@ import aiohttp
 from homeassistant.util import dt as dt_util
 from yarl import URL
 
+from ._parse import NUMBER_START, QUOTE_RE, elements
 from ._pdf import (
     checked_request,
     error_text,
@@ -95,10 +97,13 @@ _LOGGER = logging.getLogger(__name__)
 SITE = "https://www.energyvision.be"
 LISTING_URL = f"{SITE}/nl-be/tariefkaart"
 
-_SCRIPT_RE = re.compile(r'src="([^"]*/tariefkaarten[^"/]*\.js[^"]*)"')
-_SNAPSHOT_RE = re.compile(r"docSnapshot:\{max:(\d+),files:\{(.*?)\}\}", re.S)
-_SNAPSHOT_FILE_RE = re.compile(r'(\d+):"([^"]+)"')
-_SETTING_RE = '{name}:"?([^",}}]+)"?[,}}]'
+# The page and the script are remote text: each pattern reads a stretch
+# bounded or cut first, so none takes a time quadratic in either.
+_SRC_RE = re.compile('src="')
+_SCRIPT_RE = re.compile(r"/tariefkaarten[^/]*\.js")
+_SNAPSHOT_RE = re.compile(r"docSnapshot:\{max:(\d{1,9}),files:\{")
+_SNAPSHOT_FILE_RE = re.compile(NUMBER_START + r'(\d{1,9}):"([^"]+)"')
+_SETTING_RE = '{name}:"?([^",}}]{{1,200}})"?[,}}]'
 # The script's own pattern for a card's file.
 NAME_RE = re.compile(
     r"/EV-(\d{2})(\d{2})-(.+)-(nl|fr)(?:-(\d+)(?:_(\d{2})(\d{2}))?)?(?:_(\d{1,2}))?\.pdf$"
@@ -232,11 +237,18 @@ async def _read_script(session: aiohttp.ClientSession) -> _Script:
     # process, and is no source of the card a caller is reading.
     with memoise_text_fetches({}):
         listing = await fetch_text(session, LISTING_URL, timeout=_TIMEOUT)
-        linked = _SCRIPT_RE.search(listing)
+        linked = next(
+            (
+                src
+                for _opened, src, _closed in elements(listing, _SRC_RE, QUOTE_RE, attributes=False)
+                if _SCRIPT_RE.search(src[:_MAX_PATH])
+            ),
+            None,
+        )
         if linked is None:
             raise ExtractorError(f"EnergyVision: no listing script linked from {LISTING_URL}")
         try:
-            script_url = str(URL(LISTING_URL).join(URL(linked.group(1))))
+            script_url = str(URL(LISTING_URL).join(URL(linked)))
         except ValueError as err:
             raise ExtractorError(
                 f"EnergyVision: the listing script link does not read: {err}"
@@ -245,7 +257,8 @@ async def _read_script(session: aiohttp.ClientSession) -> _Script:
             raise ExtractorError("EnergyVision: the listing script is not on its site")
         script = await fetch_text(session, script_url, timeout=_TIMEOUT)
     snapshot = _SNAPSHOT_RE.search(script)
-    if snapshot is None:
+    end = -1 if snapshot is None else script.find("}}", snapshot.end())
+    if snapshot is None or end < 0:
         raise ExtractorError("EnergyVision: the listing script holds no document snapshot")
     at = script.find("products:[")
     products = frozenset(_PRODUCT_RE.findall(script, at)) if at >= 0 else frozenset()
@@ -256,7 +269,7 @@ async def _read_script(session: aiohttp.ClientSession) -> _Script:
         files_path = files_path.removeprefix(SITE)
     documents = _setting(script, "documentPath", "/nl-be/document/")
     gap = _setting(script, "documentGap", "12")
-    listed = _SNAPSHOT_FILE_RE.findall(snapshot.group(2))
+    listed = _SNAPSHOT_FILE_RE.findall(script, snapshot.end(), end)
     files = {
         int(doc): path for doc, rel in listed if (path := _card_path(files_path + rel)) is not None
     }
@@ -278,8 +291,8 @@ async def _read_script(session: aiohttp.ClientSession) -> _Script:
 
 
 async def _document(session: aiohttp.ClientSession, url: str) -> str | None:
-    """The path ``url`` redirects to, "" for a document off EnergyVision's
-    site, or None where nothing is filed there. Only a 404 or a 410 is
+    """The path of the file ``url`` redirects to, "" for a page or a document
+    off EnergyVision's site, or None where nothing is filed there. Only a 404 or a 410 is
     nothing filed: any other failure raises, so a site that refuses or
     rate-limits the walk does not end it as if no document came after."""
     try:
@@ -288,7 +301,8 @@ async def _document(session: aiohttp.ClientSession, url: str) -> str | None:
                 return None
             if resp.status >= 400:
                 raise ExtractorError(f"HTTP {resp.status} fetching {shown_url(url)}")
-            return resp.url.path if on_site(str(resp.url), SITE) else ""
+            path = resp.url.path
+            return path if on_site(str(resp.url), SITE) and path.startswith(_FILES) else ""
     except (aiohttp.ClientError, TimeoutError) as err:
         raise ExtractorError(f"network error fetching {shown_url(url)}: {error_text(err)}") from err
 
@@ -352,7 +366,16 @@ async def _walk(
         doc += _BATCH
         answers = await _ask(session, script, batch)
         errors = [answer for answer in answers if isinstance(answer, ExtractorError)]
-        if len(errors) == len(answers) and not await _answers(session, script):
+        if "" in answers:
+            # A site down may answer every address with one page.
+            errors.append(
+                ExtractorError(
+                    f"network error fetching {shown_url(script.documents)}: a page, not a file"
+                )
+            )
+        if not any(
+            answer is None or (isinstance(answer, str) and answer) for answer in answers
+        ) and (not await _answers(session, script)):
             # One that may pass, where there is one, says the site is down.
             raise next((e for e in errors if is_transient_fetch_error(str(e))), errors[0])
         for n, answer in zip(batch, answers, strict=True):
@@ -379,10 +402,9 @@ async def _answers(session: aiohttp.ClientSession, script: _Script) -> bool:
     a batch failing whole while it does is a run of documents that fail, as
     unpublished drafts might, which the script passes over one by one."""
     try:
-        await _document(session, f"{script.documents}{script.snapshot_max}")
+        return await _document(session, f"{script.documents}{script.snapshot_max}") != ""
     except ExtractorError:
         return False
-    return True
 
 
 def _served(held: _Held, now: float, after: datetime | None) -> dict[int, str]:

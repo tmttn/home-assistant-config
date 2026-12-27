@@ -45,6 +45,7 @@ Utilities that publish VAT-incl numbers (VIVAQUA does) divide by
 from __future__ import annotations
 
 import dataclasses
+import logging
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -56,6 +57,8 @@ from ..const import DEFAULT_VAT_RATE
 
 if TYPE_CHECKING:
     import aiohttp
+
+_LOGGER = logging.getLogger(__name__)
 
 # Resolved once, at import: the registry is built off the event loop, and
 # the lookup reads the zone file.
@@ -177,13 +180,26 @@ class ExtractorError(Exception):
 class TransientFetchError(ExtractorError):
     """A fetch failed for an infrastructure reason rather than a content one.
 
-    Network timeouts, connection resets, and HTTP 5xx / 429 responses are
-    upstream hiccups that usually clear on a retry; they do not mean the
-    parser or the published page has changed. The live-check classifies
-    these separately so a brief outage does not open a false GitHub issue
-    (see ``scripts/live_check.py``). It subclasses :class:`ExtractorError`
-    so existing ``except ExtractorError`` callers keep treating it as a
-    fetch failure.
+    Network timeouts, connection resets, HTTP 5xx / 429 responses and a bot
+    check sent in place of a page are upstream hiccups that usually clear on
+    a retry; they do not mean the parser or the published page has changed.
+    The live-check classifies these separately so a brief outage does not
+    open a false GitHub issue (see ``scripts/live_check.py``). It subclasses
+    :class:`ExtractorError` so existing ``except ExtractorError`` callers
+    keep treating it as a fetch failure.
+    """
+
+
+class PageNotFound(ExtractorError):
+    """The server says there is no such page or file (HTTP 404 or 410)."""
+
+
+class CardNotPublished(ExtractorError):
+    """The operator has put up no card for the year asked for, or one it
+    says itself is not complete.
+
+    Told apart from a card that is there and cannot be read: only the first
+    is what last year's card stands in for, see :func:`newest_published`.
     """
 
 
@@ -203,12 +219,17 @@ def vat_from_percent(label: str, percent: float) -> float:
 def vat_from_pair(label: str, ex_vat: float, with_vat: float) -> float:
     """The VAT rate a card's ex-VAT figure and its VAT-inclusive twin give.
 
-    Read off a figure the card prints whole, such as a vastrecht, so the
-    rounding of the VAT-inclusive figure cannot move the rate.
+    A twin is rounded to the cent, a sum of three legs' to a cent and a
+    half, so a whole percentage within that is the rate: a vastrecht of
+    104,17 and its 110,43 give 6,01 %.
     """
     if ex_vat <= 0:
         raise ExtractorError(f"{label} prints {ex_vat} ex-VAT, which gives no VAT rate")
-    return vat_from_percent(label, (with_vat / ex_vat - 1.0) * 100.0)
+    percent = (with_vat / ex_vat - 1.0) * 100.0
+    whole = round(percent)
+    if abs(ex_vat * (1.0 + whole / 100.0) - with_vat) <= 0.0151:
+        percent = whole
+    return vat_from_percent(label, percent)
 
 
 def finite_figure(value: object) -> float | None:
@@ -271,11 +292,69 @@ def carry_prior_year_card(tariff: WaterTariff, target_year: int) -> WaterTariff:
     prior card in that window rather than going blank. Served with its
     own 31 December it counted as stale from the first day of the year,
     so the Repair card stood for however long the utility took. The
-    grace period ends on 31 March, after which staleness is real.
+    grace period ends on 31 March, after which staleness is real. An
+    older card gets none: that is no publisher running late.
     """
-    if tariff.valid_from.year >= target_year:
+    if tariff.valid_from.year != target_year - 1:
         return tariff
-    return dataclasses.replace(tariff, valid_until=date(target_year, 3, 31))
+    return dataclasses.replace(tariff, valid_until=_grace_end(target_year))
+
+
+def _grace_end(year: int) -> date:
+    return date(year, 3, 31)
+
+
+async def newest_published[T](label: str, read: Callable[[int], Awaitable[T]]) -> T:
+    """What ``read`` makes of this year's card, or of last year's until 31
+    March while this year's is not out.
+
+    ``read`` raises :class:`CardNotPublished` for a year with no card. Any
+    other failure is raised as it is: a card that is up and does not parse
+    is a parser to fix, and last year's in its place kept every sensor, the
+    Repair and the live check quiet about it for three months. The entry
+    keeps the card it holds either way. After 31 March last year's card is
+    no answer to anything.
+    """
+    today = belgian_today()
+    try:
+        return await read(today.year)
+    except CardNotPublished:
+        if today > _grace_end(today.year):
+            raise
+        _LOGGER.info("%s has no %d card yet; trying %d", label, today.year, today.year - 1)
+    return await read(today.year - 1)
+
+
+def in_force_on(tariff: WaterTariff, day: date) -> bool:
+    """Whether ``tariff`` is the card of ``day`` by its own dates.
+
+    The grace :func:`carry_prior_year_card` adds is left out: last year's
+    card may stand in for a January day, but it is not that day's card.
+    """
+    until = tariff.valid_until
+    if until is not None and tariff.valid_from.year < until.year:
+        until = min(until, date(tariff.valid_from.year, 12, 31))
+    return tariff.valid_from <= day and (until is None or day <= until)
+
+
+async def refuse_a_dropped_commune(
+    label: str, listing: Awaitable[tuple[CommuneOption, ...]], commune: str
+) -> None:
+    """Raise when ``listing`` no longer offers ``commune``.
+
+    Asked once a commune's card could not be had: an id the operator dropped
+    fails the way an outage or a year not out yet does, and no retry helps
+    it. A list that cannot be read tells nothing.
+    """
+    try:
+        communes = await listing
+    except ExtractorError:
+        return
+    if all(option.id != commune for option in communes):
+        # The commune is not named: the message reaches the diagnostics.
+        raise ExtractorError(
+            f"{label} no longer lists the saved commune; choose it again in the entry's settings"
+        ) from None
 
 
 def relabel_with_human_commune(

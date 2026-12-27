@@ -57,8 +57,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import date
@@ -78,10 +78,14 @@ SITE = "https://www.energyvision.be"
 LISTING_URL = f"{SITE}/nl-be/tariefkaart"
 _HOSTS = (URL(SITE).host or "",)
 
-_SCRIPT_RE = re.compile(r'src="([^"]*/tariefkaarten[^"/]*\.js[^"]*)"')
-_SNAPSHOT_RE = re.compile(r"docSnapshot:\{max:(\d+),files:\{(.*?)\}\}", re.S)
-_SNAPSHOT_FILE_RE = re.compile(r'(\d+):"([^"]+)"')
-_SETTING_RE = '{name}:"?([^",}}]+)"?[,}}]'
+# The page and the script are remote text read on the event loop: each run a
+# pattern reads is bounded, or it took the square of a long one's length, 7 s
+# for 40 kB.
+_SRC_RE = re.compile(r'src="([^"]{1,512})"')
+_SCRIPT_RE = re.compile(r"/tariefkaarten[^/]*\.js")
+_SNAPSHOT_RE = re.compile(r"docSnapshot:\{max:(\d{1,9}),files:\{")
+_SNAPSHOT_FILE_RE = re.compile(r'(?<!\d)(\d{1,9}):"([^"]{1,512})"')
+_SETTING_RE = r'{name}:(?:"([^"]{{1,200}})"|([\w./-]{{1,200}}+))[,}}]'
 # The script's own pattern for a card's file, held to the file's name: tried
 # from every "/EV-" of a long path, its ".+" took the square of its length,
 # 2,2 s for 40.000 characters.
@@ -108,6 +112,12 @@ _MISSING = frozenset({404, 410})
 _OFF_SITE = "its redirect is off the supplier's site"
 _MAX_WALK = 3000
 _TIMEOUT = 30
+# How long one document is waited for, which only answers a redirect, and how
+# long the index is read for in one go: the walk runs inside the probe, which
+# the tick and the setup wait for, and a few addresses that hang held each of
+# its batches for 30 s, minutes in all. A walk cut off goes on from there.
+_DOCUMENT_TIMEOUT = 10
+_READ_BUDGET_S = 60.0
 # How long the walk and the script are held.
 _WALK_TTL_S = 3600.0
 _SCRIPT_TTL_S = 86400.0
@@ -205,7 +215,7 @@ def listed_products(script: str) -> frozenset[tuple[str, str]]:
 
 def _setting(script: str, name: str, default: str) -> str:
     found = re.search(_SETTING_RE.format(name=name), script)
-    return default if found is None else found.group(1)
+    return default if found is None else found[1] or found[2]
 
 
 def card_name(path: str) -> re.Match[str] | None:
@@ -224,12 +234,14 @@ def _card_path(path: str) -> str | None:
 async def _read_script(session: aiohttp.ClientSession, held: _Held) -> None:
     """Read the listing's script into ``held``: its snapshot and settings."""
     listing = await fetch_text(session, LISTING_URL, timeout=_TIMEOUT)
-    linked = _SCRIPT_RE.search(listing)
+    linked = next(
+        (src for src in _SRC_RE.findall(listing) if _SCRIPT_RE.search(src)), None
+    )
     if linked is None:
         raise ExtractorError(
             f"EnergyVision: no listing script linked from {LISTING_URL}"
         )
-    script_url = URL(LISTING_URL).join(URL(linked.group(1)))
+    script_url = URL(LISTING_URL).join(URL(linked))
     if script_url.host not in _HOSTS:
         raise ExtractorError("EnergyVision: the listing script is not on its site")
     script = await fetch_text(session, str(script_url), timeout=_TIMEOUT)
@@ -240,7 +252,8 @@ async def _read_script(session: aiohttp.ClientSession, held: _Held) -> None:
     # not failed by a script whose snapshot no longer reads.
     held.listed = listed
     snapshot = _SNAPSHOT_RE.search(script)
-    if snapshot is None:
+    end = -1 if snapshot is None else script.find("}}", snapshot.end())
+    if snapshot is None or end < 0:
         raise ExtractorError(
             "EnergyVision: the listing script holds no document snapshot"
         )
@@ -249,13 +262,13 @@ async def _read_script(session: aiohttp.ClientSession, held: _Held) -> None:
     gap = _setting(script, "documentGap", "12")
     held.snapshot = {
         int(doc): path
-        for doc, rel in _SNAPSHOT_FILE_RE.findall(snapshot.group(2))
+        for doc, rel in _SNAPSHOT_FILE_RE.findall(script, snapshot.end(), end)
         if (path := _card_path(files_path + rel)) is not None
     }
     held.snapshot_max = int(snapshot.group(1))
     if documents.startswith("/") and not documents.startswith("//"):
         held.documents = SITE + documents
-    held.gap = int(gap) if gap.isdigit() and 0 < int(gap) <= 100 else 12
+    held.gap = int(gap) if gap.isdecimal() and 0 < int(gap) <= 100 else 12
 
 
 def _under_the_snapshot(held: _Held) -> None:
@@ -280,18 +293,19 @@ def _under_the_snapshot(held: _Held) -> None:
 
 
 async def _document(session: aiohttp.ClientSession, url: str) -> str | None:
-    """The path ``url`` redirects to, or None where nothing is filed there
-    (``_MISSING``), and an empty path for a document filed off the site,
-    which is no card; any other answer raises."""
+    """The path of the file ``url`` redirects to, or None where nothing is
+    filed there (``_MISSING``), and an empty path for a page or a document
+    filed off the site, which are no card; any other answer raises."""
     try:
         async with checked_request(
-            session, url, timeout=_TIMEOUT, head=True, hosts=_HOSTS
+            session, url, timeout=_DOCUMENT_TIMEOUT, head=True, hosts=_HOSTS
         ) as resp:
             if resp.status in _MISSING:
                 return None
             if resp.status >= 400:
                 raise ExtractorError(f"HTTP {resp.status} fetching {shown_text(url)}")
-            return resp.url.path
+            path = resp.url.path
+            return path if unquote(path).startswith(_FILES) else ""
     except ExtractorError as err:
         # Its redirect leaves the site: a document, but none of its files.
         # Any other refusal, to http or to the LAN, says the site is wrong.
@@ -328,11 +342,23 @@ def _found(held: _Held, doc: int, path: str) -> None:
         held.walked[doc] = card
 
 
+async def _answers(session: aiohttp.ClientSession, held: _Held) -> bool:
+    """Whether the site answers the snapshot's last document, a file or none:
+    a batch with no such answer while it does is a run of documents that fail,
+    which the walk passes over one by one."""
+    try:
+        return await _document(session, f"{held.documents}{held.snapshot_max}") != ""
+    except ExtractorError:
+        return False
+
+
 async def _walk_on(session: aiohttp.ClientSession, held: _Held) -> None:
     """Ask the documents after the last one ``held`` knows of, as the
     listing's script does, keeping the cards' files and the ids that failed
     (``_Held.pending``). A failure counts towards the misses that end the
-    walk."""
+    walk. A site that answers none of a batch, or one page for all of it, as
+    one down may, fails it: counted as documents, the pages took the walk to
+    its end and hid every later card for a day."""
     # Three thousand past the snapshot, all walks together, as the script
     # bounds its own from the snapshot it holds.
     doc = max(held.snapshot_max, held.walked_to) + 1
@@ -340,7 +366,17 @@ async def _walk_on(session: aiohttp.ClientSession, held: _Held) -> None:
     while misses < held.gap and doc - held.snapshot_max <= _MAX_WALK:
         batch = list(range(doc, doc + _BATCH))
         doc += _BATCH
-        for n, answer in zip(batch, await _asked(session, held, batch), strict=True):
+        answers = await _asked(session, held, batch)
+        if all(
+            answer == "" or isinstance(answer, ExtractorError) for answer in answers
+        ) and not await _answers(session, held):
+            raise next(
+                (answer for answer in answers if isinstance(answer, ExtractorError)),
+                ExtractorError(
+                    f"network error fetching {held.documents}: a page, not a file"
+                ),
+            )
+        for n, answer in zip(batch, answers, strict=True):
             if isinstance(answer, ExtractorError):
                 held.pending.add(n)
                 misses += 1
@@ -388,6 +424,22 @@ async def _walk(session: aiohttp.ClientSession, held: _Held) -> None:
             return
 
 
+@asynccontextmanager
+async def _budget() -> AsyncIterator[None]:
+    """Hold a read of the index to ``_READ_BUDGET_S``."""
+    limit = asyncio.timeout(_READ_BUDGET_S)
+    try:
+        async with limit:
+            yield
+    except TimeoutError as err:
+        if not limit.expired():
+            raise
+        raise ExtractorError(
+            f"network error fetching {LISTING_URL}: no index within "
+            f"{_READ_BUDGET_S:g} s"
+        ) from err
+
+
 async def index_files(session: aiohttp.ClientSession) -> dict[int, str]:
     """Every card file the listing's index holds, by document id, read
     again where it is due. A read that fails leaves what was held, which is
@@ -411,17 +463,18 @@ async def index_files(session: aiohttp.ClientSession) -> dict[int, str]:
                 raise ExtractorError(held.error)
             return held.walked | held.snapshot
         try:
-            if held.script_at is None or now - held.script_at >= _SCRIPT_TTL_S:
-                await _read_script(session, held)
-                held.script_at = now
-                # Walked again from the snapshot: an id walked before may name
-                # another file now, and one passed over may answer.
-                held.walked_to, held.walked_at = held.snapshot_max, None
-                _under_the_snapshot(held)
-            if held.walked_at is None or now - held.walked_at >= _WALK_TTL_S:
-                await _walk(session, held)
-                held.walked_at = now
-                held.complete = True
+            async with _budget():
+                if held.script_at is None or now - held.script_at >= _SCRIPT_TTL_S:
+                    await _read_script(session, held)
+                    held.script_at = now
+                    # Walked again from the snapshot: an id walked before may name
+                    # another file now, and one passed over may answer.
+                    held.walked_to, held.walked_at = held.snapshot_max, None
+                    _under_the_snapshot(held)
+                if held.walked_at is None or now - held.walked_at >= _WALK_TTL_S:
+                    await _walk(session, held)
+                    held.walked_at = now
+                    held.complete = True
         except ExtractorError as err:
             # When it failed, not when it began: a timeout takes its 30 s.
             held.failed_at, held.error = loop.time(), str(err)

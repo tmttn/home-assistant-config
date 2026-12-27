@@ -39,7 +39,7 @@ import json
 import logging
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import aiohttp
 from homeassistant.util import dt as dt_util
@@ -90,6 +90,17 @@ class ArchiveUnavailable(Exception):
     """GitHub did not answer; the month may well be there."""
 
 
+class ArchivedRow(NamedTuple):
+    """The card archive's row for one month."""
+
+    snapshot: SupplierSnapshot
+    # Read off page images, with the archive's OCR engine.
+    read_by_ocr: bool
+    # The day the archive read the card, moved on when it or its reader
+    # changed. A replay of the stored text keeps it.
+    seen_on: date | None = None
+
+
 async def fetch_archived_card(
     session: aiohttp.ClientSession,
     supplier: str,
@@ -99,7 +110,7 @@ async def fetch_archived_card(
 ) -> SupplierSnapshot | None:
     """The card archive's row for one month, or None where it holds none."""
     row = await fetch_archived_row(session, supplier, contract, region, month)
-    return None if row is None else row[0]
+    return None if row is None else row.snapshot
 
 
 async def fetch_archived_row(
@@ -108,9 +119,8 @@ async def fetch_archived_row(
     contract: str,
     region: str,
     month: str,
-) -> tuple[SupplierSnapshot, bool] | None:
-    """The card archive's row for one month and whether the archive read that
-    card with its OCR engine, or None where it holds none."""
+) -> ArchivedRow | None:
+    """The card archive's row for one month, or None where it holds none."""
     url = f"{CARD_ARCHIVE_URL}/{supplier}/{contract}/{region}/{month}.json"
     try:
         async with checked_request(session, url, timeout=20) as resp:
@@ -127,16 +137,26 @@ async def fetch_archived_row(
         return None
     try:
         snapshot = snapshot_from_json(blob)
-    except SnapshotDecodeError as err:
+    except (SnapshotDecodeError, RecursionError) as err:
+        # RecursionError: the decoder reads nesting the codec cannot quote.
         _LOGGER.debug("card archive row %s unreadable: %s", url, err)
         return None
     if (snapshot.supplier, snapshot.contract) != (supplier, contract):
         return None
-    sources = blob.get("_sources") if isinstance(blob, dict) else None
+    if snapshot.valid_until is not None and f"{snapshot.valid_until:%Y-%m}" != month:
+        # Another month's card, which a later date would keep in place of
+        # every card after it.
+        _LOGGER.debug("card archive row %s ends on %s", url, snapshot.valid_until)
+        return None
+    sources = blob.get("_sources")
     read_by_ocr = isinstance(sources, list) and any(
         isinstance(source, dict) and source.get("ocr") for source in sources
     )
-    return snapshot, read_by_ocr
+    try:
+        seen_on = date.fromisoformat(blob["_seen_on"])
+    except (KeyError, TypeError, ValueError):
+        seen_on = None
+    return ArchivedRow(snapshot, read_by_ocr, seen_on)
 
 
 CurrentSource = Literal["live", "ocr", "archive"]
@@ -164,9 +184,10 @@ async def current_card(
 
     A card put up before its month began (OCTA+'s, on the last day of the
     month before) is not yet in force: the running month's own card, from
-    the supplier's archive, stands in where it has one. An archive that
-    fails to answer raises, so the card is asked for again, rather than the
-    month being priced on the next one's.
+    the supplier's archive or, for a supplier that keeps none (Dots), the
+    card archive, stands in where it has one. An archive that fails to
+    answer raises, so the card is asked for again, rather than the month
+    being priced on the next one's.
     """
     try:
         snapshot = await guarded(extractor.label, extractor.fetch(session, contract, region))
@@ -180,14 +201,12 @@ async def current_card(
             row = None
         if row is None:
             raise err from None
-        snapshot, read_by_ocr = row
-        return snapshot, "ocr" if read_by_ocr else "archive"
-    valid_until = snapshot.valid_until
-    if (
-        extractor.fetch_for_month is not None
-        and valid_until is not None
-        and f"{valid_until:%Y-%m}" > month
-    ):
+        return row.snapshot, "ocr" if row.read_by_ocr else "archive"
+    if snapshot.valid_until is None or f"{snapshot.valid_until:%Y-%m}" <= month:
+        return snapshot, "live"
+    running: SupplierSnapshot | None = None
+    source: CurrentSource = "live"
+    if extractor.fetch_for_month is not None:
         year, number = (int(part) for part in month.split("-"))
         try:
             running = await guarded(
@@ -198,16 +217,24 @@ async def current_card(
             if is_transient_fetch_error(str(err)):
                 raise
             _LOGGER.debug("%s card for %s not read: %s", extractor.label, month, err)
-            running = None
-        # Only the running month's own card: a supplier archive answering
-        # with another month's is no better than the card online.
-        if (
-            running is not None
-            and running.valid_until is not None
-            and f"{running.valid_until:%Y-%m}" == month
-        ):
-            return running, "live"
+    elif use_archive:
+        try:
+            row = await fetch_archived_row(session, extractor.id, contract, region, month)
+        except ArchiveUnavailable as err:
+            raise ExtractorError(str(err)) from err
+        if row is not None:
+            running = row.snapshot
+            source = "ocr" if row.read_by_ocr else "archive"
+    # Only the running month's own card: an archive answering with another
+    # month's is no better than the card online.
+    if running is not None and card_of_month(running, month):
+        return running, source
     return snapshot, "live"
+
+
+def card_of_month(card: SupplierSnapshot, month: str) -> bool:
+    """Whether ``card`` ends with ``month``, "2026-12"."""
+    return card.valid_until is not None and f"{card.valid_until:%Y-%m}" == month
 
 
 class MonthCardCache:

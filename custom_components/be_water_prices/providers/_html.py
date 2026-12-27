@@ -43,7 +43,8 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import aiohttp
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
+from bs4.element import CData, NavigableString, PageElement
 
 from ._pdf import fetch_text, to_float
 
@@ -56,8 +57,63 @@ __all__ = [
     "fetch_and_parse",
     "fetch_html",
     "first_href",
+    "own_text",
+    "parse_page",
+    "table_rows",
     "to_float",
 ]
+
+
+# Inline tags between two halves of a number. AIEM's page printed
+# "0,0332</span><span>0€" all through 2025: one figure in a browser, two once
+# a space stands for every tag. <sup> is left out, "m<sup>3" being no number.
+_SPLIT_NUMBER_RE = re.compile(
+    r"(?<=[\d.,])(?:</?(?:span|strong|b|em|i|font)\b[^<>]*+>)++(?=[\d.,])", re.IGNORECASE
+)
+
+
+def parse_page(html: str) -> BeautifulSoup:
+    """The page's tree, a number split over inline tags put back in one piece."""
+    return BeautifulSoup(_SPLIT_NUMBER_RE.sub("", html), "html.parser")
+
+
+def _own_content(tag: Tag) -> Iterator[Tag | str]:
+    """The tags and the stripped texts ``tag`` holds, in the page's order, up to
+    any tag of its own name nested in it, which is read for itself.
+
+    An unclosed one holds all that follow it. Read with them, each in turn, a
+    page took the square or the cube of its length: 3.6 kB took 25 seconds.
+    """
+    todo: list[PageElement] = [*reversed(tag.contents)]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, Tag):
+            if node.name != tag.name:
+                yield node
+                todo.extend(reversed(node.contents))
+        elif type(node) in (NavigableString, CData) and (text := str(node).strip()):
+            yield text
+
+
+def own_text(tag: Tag) -> str:
+    """The text of ``tag``, without the tags of its own name nested in it."""
+    return " ".join(part for part in _own_content(tag) if isinstance(part, str))
+
+
+def table_rows(table: Tag) -> list[list[str]]:
+    """The text of each cell of each row of ``table``, without the tables nested
+    in it. A row or a cell left unclosed ends where the next one begins, as it
+    does in a browser."""
+    rows: list[list[list[str]]] = []
+    for part in _own_content(table):
+        if isinstance(part, str):
+            if rows and rows[-1]:
+                rows[-1][-1].append(part)
+        elif part.name == "tr":
+            rows.append([])
+        elif part.name in ("td", "th") and rows:
+            rows[-1].append([])
+    return [[" ".join(cell) for cell in row] for row in rows]
 
 
 async def fetch_and_parse[T](

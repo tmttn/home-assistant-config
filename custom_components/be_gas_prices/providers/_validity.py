@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import calendar
 from collections.abc import Awaitable
-from datetime import date, datetime, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 from email.utils import parsedate_to_datetime
 
 from homeassistant.util import dt as dt_util
@@ -70,6 +70,13 @@ def future_month(year_month: date) -> bool:
     """
     today = dt_util.now().date()
     return (year_month.year, year_month.month) > (today.year, today.month)
+
+
+def last_closed_month() -> str:
+    """The month before today's in Home Assistant's zone, "2026-11": the
+    newest one an index weighted over its month can be known for."""
+    last = dt_util.now().date().replace(day=1) - timedelta(days=1)
+    return f"{last:%Y-%m}"
 
 
 async def card_or_none(load: Awaitable[SupplierSnapshot | None]) -> SupplierSnapshot | None:
@@ -127,8 +134,8 @@ async def day_card(
     that names another month, or one that does not parse, which no read at
     the next tick mends: Bolt's variable card of 22 June 2026 prints no
     Flemish network, and its signing days would have failed every hour for
-    good. A page at a listing or an API is no card either: it is what a
-    changed layout answers too.
+    good. A page with links at a listing or an API is no card either: it is
+    what a changed layout answers too.
     """
     try:
         snapshot = await load

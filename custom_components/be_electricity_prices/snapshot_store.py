@@ -42,15 +42,15 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
-from typing import Any
-from zoneinfo import ZoneInfo
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any, NamedTuple
 
 import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    BELGIAN_TIME,
     DOMAIN,
 )
 from .providers._pdf import is_transient_fetch_error, shown_text
@@ -62,6 +62,7 @@ from .providers._validity import (
 )
 from .providers.base import (
     CardNotReadableError,
+    ExtractorError,
     SupplierExtractor,
     SupplierSnapshot,
 )
@@ -131,7 +132,7 @@ _MONTHLY_SNAPSHOTS_KEY = "monthly_snapshot_cache"
 # every month that failed, short enough that the next hourly tick does.
 _MONTHLY_FAILED_FETCHES_KEY = "monthly_snapshot_failed_fetches"
 _MONTHLY_FETCHED_AT_KEY = "monthly_snapshot_fetched_at"
-_MONTHLY_ARCHIVE_SKIPPED_KEY = "monthly_snapshot_archive_skipped"
+_MONTHLY_SOURCES_KEY = "monthly_snapshot_sources"
 _MONTHLY_FAILURE_TTL = timedelta(minutes=30)
 # How long a per-month archive row that can still MOVE is trusted. A card for
 # a closed month is immutable once parsed and is cached for the process life;
@@ -151,6 +152,16 @@ class _SharedSnapshot:
     # suppliers without a probe path - those fall back to the time-based
     # TTL alone.
     probe_key: str | None = None
+
+
+class FailedFetch(NamedTuple):
+    """The last failed fetch on a key: when, its message, how many in a row,
+    and an error of its kind for a sibling that backs off on it."""
+
+    at: datetime
+    message: str
+    in_a_row: int
+    error: Exception
 
 
 @dataclass(frozen=True)
@@ -209,7 +220,7 @@ def _row_is_fresh(
     if probe_key is not None:
         key, held, month = (row.probe_key or "").partition(_HELD_IN)
         if held:
-            return key == probe_key and month == f"{now.astimezone(_BELGIUM):%Y-%m}"
+            return key == probe_key and month == f"{now.astimezone(BELGIAN_TIME):%Y-%m}"
         return row.probe_key == probe_key
     age = now - row.fetched_at
     valid_until = card_valid_until(
@@ -358,16 +369,7 @@ async def fetch_shared(
         and known_bad[0] == probe_key
         and now - known_bad[1] < _UNREADABLE_RETRY
     ):
-        last_fail = failed.get(key)
-        return SharedFetch(
-            None,
-            "backoff",
-            probe_key,
-            confirmed,
-            None,
-            last_fail[1] if last_fail is not None else "",
-            last_fail[2] if last_fail is not None else 0,
-        )
+        return _backed_off(failed.get(key), probe_key, confirmed)
 
     # Negative cache: a sibling that just failed on this key means back off
     # rather than refire the same broken request. ``force`` bypasses it, or the
@@ -376,11 +378,9 @@ async def fetch_shared(
         last_fail = failed.get(key)
         if (
             last_fail is not None
-            and dt_util.utcnow() - last_fail[0] < _SHARED_FAILURE_TTL
+            and dt_util.utcnow() - last_fail.at < _SHARED_FAILURE_TTL
         ):
-            return SharedFetch(
-                None, "backoff", probe_key, confirmed, None, last_fail[1], last_fail[2]
-            )
+            return _backed_off(last_fail, probe_key, confirmed)
 
     gen_at_entry = _tuple_generation(hass, key)
     async with _shared_lock(hass, key):
@@ -403,17 +403,9 @@ async def fetch_shared(
             last_fail = failed.get(key)
             if (
                 last_fail is not None
-                and dt_util.utcnow() - last_fail[0] < _SHARED_FAILURE_TTL
+                and dt_util.utcnow() - last_fail.at < _SHARED_FAILURE_TTL
             ):
-                return SharedFetch(
-                    None,
-                    "backoff",
-                    probe_key,
-                    confirmed,
-                    None,
-                    last_fail[1],
-                    last_fail[2],
-                )
+                return _backed_off(last_fail, probe_key, confirmed)
         try:
             budget = asyncio.timeout(_CARD_FETCH_BUDGET_S)
             try:
@@ -477,7 +469,7 @@ async def fetch_shared(
             # transient timeout does not immediately raise a repair issue; it
             # rides the shared row and resets the moment a fetch succeeds.
             prev = failed.get(key)
-            fail_count = (prev[2] if prev is not None else 0) + 1
+            fail_count = (prev.in_a_row if prev is not None else 0) + 1
             # Cut where it is kept: a parser's message can quote the card as
             # long as the card makes it, and this one becomes last_error, the
             # warning of every failed tick, the compare page's status and the
@@ -486,7 +478,19 @@ async def fetch_shared(
             # the cut keeps.
             message = shown_text(str(err))
             if record_failure and _tuple_generation(hass, key) == gen_at_entry:
-                failed[key] = (dt_util.utcnow(), message, fail_count)
+                # Its kind alone, without the traceback and the card its
+                # frames hold.
+                kind = next(
+                    (
+                        known
+                        for known in (TimeoutError, CardNotReadableError)
+                        if isinstance(err, known)
+                    ),
+                    ExtractorError,
+                )
+                failed[key] = FailedFetch(
+                    dt_util.utcnow(), message, fail_count, kind(message)
+                )
                 # Only a card that came back and could not be read: a network
                 # failure says nothing about the card behind the key. Nor a
                 # card with no text layer, which fails before any parse and
@@ -503,10 +507,35 @@ async def fetch_shared(
             )
 
 
-# "2026-12", which label_month_end leaves alone: Ecopower dates its card by the
-# month its index settled, an earlier one, so it says nothing here, where only
-# a month after today's counts.
+def _backed_off(
+    last_fail: FailedFetch | None, probe_key: str | None, confirmed: bool
+) -> SharedFetch:
+    """The answer to an entry held back on a sibling's failure: that failure,
+    so it raises the same notice and falls back the same way."""
+    if last_fail is None:
+        return SharedFetch(None, "backoff", probe_key, confirmed)
+    return SharedFetch(
+        None,
+        "backoff",
+        probe_key,
+        confirmed,
+        last_fail.error,
+        last_fail.message,
+        last_fail.in_a_row,
+    )
+
+
 _ISO_MONTH_RE = re.compile(r"\s*(\d{4})-(0[1-9]|1[0-2])\s*")
+
+
+def iso_month(label: str) -> date | None:
+    """The first of the month a title like "2026-12" names, or ``None``.
+    ``label_month_end`` leaves it alone: Ecopower dates its card by the month
+    its index settled, an earlier one than it is used in, so it only says
+    which of two such cards is the later one, and that a card has not begun
+    (``_not_begun``)."""
+    iso = _ISO_MONTH_RE.fullmatch(label)
+    return None if iso is None else date(int(iso.group(1)), int(iso.group(2)), 1)
 
 
 def _not_begun(snapshot: SupplierSnapshot) -> bool:
@@ -515,12 +544,8 @@ def _not_begun(snapshot: SupplierSnapshot) -> bool:
     next card up on the last day of the month before."""
     label = snapshot.publication_label
     end = label_month_end(label)
-    if end is not None:
-        return ahead_in_belgium(end.replace(day=1))
-    iso = _ISO_MONTH_RE.fullmatch(label)
-    return iso is not None and ahead_in_belgium(
-        date(int(iso.group(1)), int(iso.group(2)), 1)
-    )
+    month = iso_month(label) if end is None else end.replace(day=1)
+    return month is not None and ahead_in_belgium(month)
 
 
 # What a stand-in's probe key carries after the probe's answer: the running
@@ -533,7 +558,7 @@ def _held_key(probe_key: str | None, now: datetime) -> str | None:
     """The probe key a running month's stand-in is kept under."""
     if probe_key is None:
         return None
-    return f"{probe_key}{_HELD_IN}{now.astimezone(_BELGIUM):%Y-%m}"
+    return f"{probe_key}{_HELD_IN}{now.astimezone(BELGIAN_TIME):%Y-%m}"
 
 
 def _in_force(snapshot: SupplierSnapshot) -> bool:
@@ -542,7 +567,7 @@ def _in_force(snapshot: SupplierSnapshot) -> bool:
     if _not_begun(snapshot):
         return False
     until = card_valid_until(snapshot.valid_until, snapshot.publication_label)
-    return until is None or until >= dt_util.now(_BELGIUM).date()
+    return until is None or until >= dt_util.now(BELGIAN_TIME).date()
 
 
 def _holds(row: SupplierSnapshot, local: _SharedSnapshot | None) -> bool:
@@ -560,7 +585,7 @@ async def _running_month_card(
     """The running month's own card from the supplier's archive, or None
     where it has none for the month, cannot be reached or answers another
     month's."""
-    first = dt_util.now(_BELGIUM).date().replace(day=1)
+    first = dt_util.now(BELGIAN_TIME).date().replace(day=1)
     fetch_for_month = extractor.month_fetcher(contract, region, first)
     if fetch_for_month is None:
         return None
@@ -593,14 +618,13 @@ def _shared_snapshots(
 
 def _shared_failed_fetches(
     hass: HomeAssistant,
-) -> dict[tuple[str, str, str], tuple[datetime, str, int]]:
-    """Per-key (timestamp, last-error-message, consecutive-count) of recent
-    fetch failures.
+) -> dict[tuple[str, str, str], FailedFetch]:
+    """Per-key recent fetch failures.
 
     Storing the error message alongside the timestamp lets a sibling
     coordinator that hits the negative-cache short-circuit surface the
     real failure reason in its UpdateFailed instead of an opaque
-    'cold start'. The third field counts consecutive failures on the key so
+    'cold start'. ``in_a_row`` counts consecutive failures on the key so
     the coordinator can defer the 'extractor failed' repair issue past a lone
     transient timeout (see _EXTRACTOR_ISSUE_THRESHOLD); it resets whenever a
     fetch succeeds and the row is popped.
@@ -620,7 +644,9 @@ def failure_since(
     says the row has not expired, not that the failure is over.
     """
     failed = _shared_failed_fetches(hass).get(key)
-    return failed[1] if failed is not None and failed[0] >= row.fetched_at else None
+    return (
+        failed.message if failed is not None and failed.at >= row.fetched_at else None
+    )
 
 
 def evict_shared_caches(
@@ -673,30 +699,66 @@ def evict_shared_caches(
 def _drop_monthly_rows(
     hass: HomeAssistant, key: tuple[str, str, str], extractor_id: str
 ) -> list[tuple[str, str, str, str]]:
-    """Drop every per-month archive row pinned to one supplier tuple.
+    """Drop every per-month archive row pinned to one supplier tuple, and the
+    marker of every month whose read failed.
 
-    Returns the keys removed so a caller can clean up alongside them. A closed
-    month's parsed card has no TTL, so whoever wants that re-fetched has to say
-    so: on unload that is eviction, on the refresh service it is the user
-    asking for the current card again. Rows that can still move expire on
-    their own (``_MONTHLY_PROVISIONAL_TTL``).
+    Returns the keys removed so a caller can clean up alongside them: on
+    unload, the eviction of an entry's tuple.
     """
     monthly = _monthly_snapshots(hass)
     monthly_failed = _monthly_failed_fetches(hass)
     monthly_stamped = _monthly_fetched_at(hass)
-    _, contract, region = key
     stale = [
         k
-        for k in monthly
-        if k[0] == extractor_id and k[1] == contract and k[2] == region
+        for k in {*monthly, *monthly_failed}
+        if k[:3] == (extractor_id, key[1], key[2])
     ]
-    skipped = _monthly_archive_skipped(hass)
+    sources = _monthly_sources(hass)
     for k in stale:
         monthly.pop(k, None)
         monthly_failed.pop(k, None)
         monthly_stamped.pop(k, None)
-        skipped.discard(k)
+        sources.pop(k, None)
     return stale
+
+
+# The stamp of a row the refresh service asked for again (``_month_row``).
+MONTH_ROW_RECALLED = datetime.fromtimestamp(0, UTC)
+
+
+def recall_monthly_rows(
+    hass: HomeAssistant, key: tuple[str, str, str]
+) -> list[tuple[str, str, str, str]]:
+    """Have every per-month row of one supplier tuple asked for again, for the
+    refresh service: a closed month's card has no TTL, so nothing else would.
+
+    Each keeps billing its month until the answer is in. Dropped at once, a
+    refresh pressed with the network down billed the whole year on today's
+    card, 1.946 EUR for 1.554 on an Engie Easy Variable year, and the store
+    saved beside it had nothing for a restart to bring back. All but a "no
+    card" given before its month was over, which says nothing of the closed
+    month: under this stamp it passed for an answer about it once the month
+    had turned.
+    """
+    failed = _monthly_failed_fetches(hass)
+    for k in [k for k in failed if k[:3] == key]:
+        del failed[k]
+    cache = _monthly_snapshots(hass)
+    stamped = _monthly_fetched_at(hass)
+    held = [k for k in cache if k[:3] == key]
+    for k in held:
+        at = stamped.get(k)
+        # A signing day's row, "2026-11-05", answers for that day.
+        if (
+            cache[k] is None
+            and len(k[3]) == len("2026-11")
+            and at not in (None, MONTH_ROW_RECALLED)
+            and f"{dt_util.as_local(at):%Y-%m}" <= k[3]
+        ):
+            del cache[k], stamped[k]
+        else:
+            stamped[k] = MONTH_ROW_RECALLED
+    return held
 
 
 def _shared_lock(hass: HomeAssistant, key: tuple[str, str, str]) -> asyncio.Lock:
@@ -746,11 +808,8 @@ def _month_key(
 def _monthly_fetched_at(
     hass: HomeAssistant,
 ) -> dict[tuple[str, str, str, str], datetime]:
-    """Per-(supplier, contract, region, YYYY-MM) time the row was cached.
-
-    Only read for a provisional row; a closed month's card never expires, so
-    its timestamp is written and then ignored.
-    """
+    """Per-(supplier, contract, region, YYYY-MM) time the row was last read, or
+    ``MONTH_ROW_RECALLED``."""
     bucket: dict[str, Any] = hass.data.setdefault(DOMAIN, {})
     return bucket.setdefault(_MONTHLY_FETCHED_AT_KEY, {})  # type: ignore[no-any-return]
 
@@ -790,22 +849,20 @@ def _asked_while_it_ran(
     the live card moved on the closed month was billed on the new month's
     card: 0,0487 EUR/kWh over on a Bolt Variable September for most of 1
     October, and for good wherever a backfill ran meanwhile, while the
-    archive, which held the month, was never asked.
+    archive, which held the month, was never asked. A row the refresh service
+    asked for again no longer says when it was asked before, and the service
+    drops a "no card" of that kind itself (``recall_monthly_rows``).
     """
-    if stamped is None or (year_month.year, year_month.month) >= (
-        today.year,
-        today.month,
+    if (
+        stamped is None
+        or stamped == MONTH_ROW_RECALLED
+        or (year_month.year, year_month.month) >= (today.year, today.month)
     ):
         return False
     after = date(
         year_month.year + (year_month.month == 12), year_month.month % 12 + 1, 1
     )
     return dt_util.as_local(stamped).date() < after
-
-
-# Cards are Belgian, whatever zone Home Assistant keeps: a supplier can still
-# put up or correct a month's card until the month is over in Belgium.
-_BELGIUM = ZoneInfo("Europe/Brussels")
 
 
 def _belgian_close(stamped: datetime | None, year_month: date) -> datetime | None:
@@ -823,7 +880,7 @@ def _belgian_close(stamped: datetime | None, year_month: date) -> datetime | Non
     after = date(
         year_month.year + (year_month.month == 12), year_month.month % 12 + 1, 1
     )
-    close = datetime.combine(after, time(), _BELGIUM)
+    close = datetime.combine(after, time(), BELGIAN_TIME)
     local = datetime.combine(after, time(), dt_util.get_default_time_zone())
     return close if stamped is not None and local <= stamped < close else None
 
@@ -858,17 +915,31 @@ def next_card_not_out(
     return ends is not None and ends < following
 
 
-def _monthly_archive_skipped(hass: HomeAssistant) -> set[tuple[str, str, str, str]]:
-    """Month rows cached as "no card" without asking the project's archive.
+# Who gave a month's row: the project's archive, the archive on a card an older
+# parser had read, or the supplier.
+ARCHIVE, OLDER, SUPPLIER = "archive", "older", "supplier"
 
-    The cache is shared by every entry on a tuple, and whether the archive may
-    be asked is each entry's own choice. A "no card" established by an entry
-    that switched the archive off says nothing about what the archive holds,
-    so an entry that may ask it asks again rather than billing that month on
-    its current card.
+
+class RowSource(NamedTuple):
+    """Who gave a month's row, a "no card" included, and whether the archive
+    was asked the last time the row was."""
+
+    giver: str = ARCHIVE
+    asked: bool = True
+
+
+def _monthly_sources(
+    hass: HomeAssistant,
+) -> dict[tuple[str, str, str, str], RowSource]:
+    """Each month row's source.
+
+    Entries share the rows, and whether the archive may be asked is each one's
+    own choice. What one that switched it off found says nothing of what the
+    archive holds, so an entry that may ask does (``_unasked``): it would miss
+    a correction, or the campaign Luminus leaves out of its own archive.
     """
     bucket: dict[str, Any] = hass.data.setdefault(DOMAIN, {})
-    return bucket.setdefault(_MONTHLY_ARCHIVE_SKIPPED_KEY, set())  # type: ignore[no-any-return]
+    return bucket.setdefault(_MONTHLY_SOURCES_KEY, {})  # type: ignore[no-any-return]
 
 
 def _monthly_failed_fetches(

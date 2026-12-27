@@ -25,9 +25,8 @@
 
 """Bolt gas tariff card extractor.
 
-Bolt prints one gas card per product for all three regions, all on the
-listing page https://www.boltenergie.be/fr/listes-des-prix, which is how
-:func:`fetch` finds the current one.
+Bolt prints one gas card per product for all three regions, all linked on
+https://www.boltenergie.be/fr/listes-des-prix, where :func:`fetch` looks.
 
 Since 18 December 2026 the listing links each card on Bolt's CDN, once per
 region and dated by its name, which holds the current cards alone:
@@ -38,8 +37,7 @@ files.boltenergie.be, linked before, still serves the cards of December
 2026 and before under the names below, and answers for those months; a
 later month is the card archive's, or the current card's while in force.
 
-The fixed products, Bolt Fixe and Plenty Fixe, rolled monthly there under a
-YYYYMM suffix:
+The fixed products, Bolt Fixe and Plenty Fixe, rolled monthly there:
 
     https://files.boltenergie.be/pricelists/fix/<fix|plenty_fix>_res_ng_fr_<YYYYMM>.pdf
 
@@ -57,14 +55,12 @@ Plenty Variable Online) carry a version number instead:
 
     https://files.boltenergie.be/pricelists/var/<bolt|online|plenty|plenty_online>_res_ng_fr_<n>.pdf
 
-Bolt publishes a new version on no fixed schedule (in 2026 June, twice for
-Bolt Variable and Bolt Variable Online, then September and October, none in
-July or August) and keeps serving the old ones. A version is in force until
-the next, so a variable card has no end date, and the card of a past month is
-the newest version whose title names that month or an earlier one. A
-contract keeps the formula of the card it was signed on: the general terms
-put the price in its particular conditions and let Bolt change it only with
-two months' notice.
+Bolt publishes a new version on no fixed schedule and keeps serving the old
+ones. A version is in force until the next, so a variable card has no end
+date, and the card of a past month is the newest version whose title names
+that month or an earlier one. A contract keeps the formula of the card it
+was signed on: the general terms put the price in its particular conditions
+and let Bolt change it only with two months' notice.
 
 The four print the same formula, "TTF *1,049 + 10,10" in EUR/MWh excluding
 VAT in October 2026, and differ by their platform fee. The card bills each
@@ -76,8 +72,7 @@ per month, under no name; it matches OCTA+'s "TTF RLP Mois" (EGSI day-ahead
 weighted by the RLP) to 0,03 EUR/MWh from September 2025 to September 2026.
 The series also holds forward values for the running month and the ones
 after, which :func:`fetch_index` leaves out. A household whose daily values
-reach Bolt is billed on its own daily profile, which the monthly mean only
-approximates.
+reach Bolt is billed on its own profile, which the mean only approximates.
 
 The fee is billed per month and kept here per year. Every figure is VAT
 inclusive ("TTC") except the formula, and no rate is stated; the residential
@@ -87,16 +82,8 @@ pdfplumber sets each table value on its own line after its label, so
 :func:`_join_value_lines` puts every row back on one line before the shared
 readers run. What the cards print against the grid and the law (old
 Fluvius rows, ORES and RESA terms, one excise rate, the Brussels levy
-table) is read as printed, and listed in docs/providers/bolt.md.
-
-The current three-page card starts with April 2026. The fixed cards of
-January 2025 to March 2026 are an older two-page template, read apart
-(``_parse_older``); the January 2025 variable one checked is of that
-template too and is not read. The Flemish fixed cards of 2024 checked (June
-and December) name the Fluvius areas before the merger and are refused. The
-second June 2026 cards of Bolt Variable and Bolt Variable Online lack their
-Flanders rows and levy column: they read in Wallonia and Brussels and leave
-Flanders without a card that month.
+table) is read as printed, and listed in docs/providers/bolt.md with the
+cards of older layouts and which of them are read (``_parse_older``).
 """
 
 from __future__ import annotations
@@ -119,6 +106,7 @@ from ..const import (
     REGIONS,
     VAT_RATE_REDUCED,
 )
+from ._minimum_fee import minimum_fee
 from ._network import (
     FLUVIUS_LABELS,
     METERING,
@@ -165,6 +153,7 @@ from .base import (
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
+    no_card_listed,
     stand_in_name,
 )
 
@@ -209,6 +198,12 @@ class _ContractDef:
     @property
     def kind(self) -> TariffKind:
         return "fixed" if self.folder == "fix" else "indexed"
+
+    @property
+    def unranked(self) -> frozenset[str]:
+        # Outside Flanders the listing shows these two Plenty products alone.
+        everywhere = self.slug in ("plenty_fix", "plenty")
+        return frozenset() if everywhere else frozenset({REGION_WALLONIA, REGION_BRUSSELS})
 
 
 _CONTRACTS: tuple[_ContractDef, ...] = (
@@ -286,7 +281,8 @@ async def _current_url(session: aiohttp.ClientSession, contract: _ContractDef, r
         return _card_url(contract, max(linked)[2])
     if (ahead := _cdn_card(listing, contract, region)) is not None:
         raise CardNotListedError(f"Bolt: the {contract.slug} gas card is linked from {ahead[1]}")
-    raise ExtractorError(f"Bolt: the listing links no {contract.slug} gas card")
+    others = _CDN_RE.search(listing) or _FILES_RE.search(listing)
+    raise no_card_listed(f"Bolt: the listing links no {contract.slug} gas card", others)
 
 
 def _check_region(region: str) -> None:
@@ -464,15 +460,16 @@ async def _cdn_in_force(
     session: aiohttp.ClientSession, contract: _ContractDef, region: str, month: date, by: date
 ) -> str | None:
     """The variable card in force on ``by``, a day of ``month``, past
-    :data:`_FILES_LAST_MONTH`: the newest linked dated by then, where its
-    title names ``month`` or an earlier one, else none. Bolt retitles it
-    monthly (version 14 "Octobre 2026", then "Novembre" and "Decembre"), so
-    a month that is over is the card archive's."""
-    link = _cdn_card(await fetch_text(session, _LISTING_URL), contract, region, by)
-    if link is None:
+    :data:`_FILES_LAST_MONTH`: the newest linked dated by then, titled
+    ``month`` or, once that is over in Belgium, an earlier month. Until then
+    its own can still come (January and October 2026's came on the 2nd).
+    Bolt retitles it monthly (version 14 "Octobre 2026", then "Novembre"),
+    so a month that is over is the card archive's."""
+    if (link := _cdn_card(await fetch_text(session, _LISTING_URL), contract, region, by)) is None:
         return None
-    text = await fetch_pdf_text(session, link[0], timeout=_PDF_TIMEOUT)
-    return link[0] if _card_month(text, contract) <= month else None
+    titled = _card_month(await fetch_pdf_text(session, link[0], timeout=_PDF_TIMEOUT), contract)
+    running = dt_util.now(await belgium_zone("Bolt")).date().replace(day=1)
+    return link[0] if titled == month or titled < month < running else None
 
 
 async def _read_on_day(
@@ -565,6 +562,7 @@ def parse_snapshot(
         publication_label=f"{card_month:%Y-%m}",
         # A variable card is in force until Bolt publishes the next.
         valid_until=end_of_month(card_month.year, card_month.month) if fixed else None,
+        minimum_fee=minimum_fee(text),
     )
 
 
@@ -795,7 +793,7 @@ def _osp(text: str) -> dict[str, float]:
     end = text.find("Informations sur les éléments", start)
     block = text[start:] if end < 0 else text[start:end]
     amounts = [to_float(value) for value in _OSP_ROW_RE.findall(block)]
-    return osp_table(amounts, supplier="Bolt")
+    return osp_table(amounts, supplier="Bolt", rows=8)
 
 
 # ---- the older template ----------------------------------------------------
@@ -910,6 +908,7 @@ def _parse_older(
         source_url=source_url,
         publication_label=f"{card_month:%Y-%m}",
         valid_until=end_of_month(card_month.year, card_month.month),
+        minimum_fee=minimum_fee(text),
     )
 
 
@@ -987,7 +986,10 @@ async def fetch_index(session: aiohttp.ClientSession) -> IndexTable:
 EXTRACTOR = SupplierExtractor(
     id="bolt",
     label="Bolt",
-    contracts=tuple(Contract(id=c.contract_id, label=c.label, kind=c.kind) for c in _CONTRACTS),
+    contracts=tuple(
+        Contract(id=c.contract_id, label=c.label, kind=c.kind, unranked=c.unranked)
+        for c in _CONTRACTS
+    ),
     fetch=fetch,
     probe=probe,
     fetch_for_month=fetch_for_month,

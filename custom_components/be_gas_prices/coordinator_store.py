@@ -32,8 +32,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from dataclasses import asdict
-from datetime import date, datetime
+from dataclasses import asdict, replace
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
@@ -64,8 +64,9 @@ def _digest(value: Any) -> str:
 
 
 def _card_digest(card: SupplierSnapshot) -> str:
-    """A card's figures, digested."""
-    return _digest(snapshot_to_json(card))
+    """A card's figures, digested, less what leaving its contract early
+    owes, which prices nothing while it runs."""
+    return _digest(snapshot_to_json(replace(card, minimum_fee=None)))
 
 
 class _StoreMixin:
@@ -80,7 +81,9 @@ class _StoreMixin:
     _fetched_at: datetime | None
     _gcv: dict[str, float]
     _held: dict[str, Any] | None
+    _index_fetched_at: datetime | None
     _index_table: IndexTable | None
+    _just_read: bool
     _months: MonthCardCache
     _periods: PeriodBilling
     _release: str | None
@@ -98,6 +101,8 @@ class _StoreMixin:
     price_history_day: date | None
     price_history_since: date | None
     price_history_settings: str
+    _pricing_error: str
+    _stored_for: dict[str, Any]
     extractor: SupplierExtractor
     hass: HomeAssistant
     household: Household | None
@@ -131,19 +136,28 @@ class _StoreMixin:
         except (SnapshotDecodeError, KeyError, TypeError, ValueError):
             snapshot = None
             fetched_at = None
+        # A setup that failed because the card does not price the household is
+        # tried again every 80 s, for as long as the supplier serves that
+        # card: it is asked again once an hour, as by a loaded entry.
+        just_read = (
+            fetched_at is not None
+            and blob.get("unpriced_for") == [self._release, self._stored_for["settings"]]
+            and timedelta(0) <= dt_util.utcnow() - fetched_at < timedelta(hours=1)
+        )
         # Only a card for this contract that prices this household's DSO: a
         # move to another region keeps the supplier and the contract, and a
         # card of the old region would stand in for the new one's.
         restored = (
             snapshot is not None
             and (snapshot.supplier, snapshot.contract) == (self.extractor.id, self.contract)
-            and str(self._data.get(CONF_DSO)) in snapshot.dsos
+            and (just_read or str(self._data.get(CONF_DSO)) in snapshot.dsos)
         )
         if restored:
             self._snapshot = snapshot
             self._fetched_at = fetched_at
             self._card_source = "cache"
-            self._stand_in = True
+            self._just_read = just_read
+            self._stand_in = not just_read
             # The archive's OCR reading, as the store says: stored as such
             # again whatever the next check finds, and waited on like one.
             self.card_read_by_ocr = blob.get("read_by_ocr") is True
@@ -158,7 +172,7 @@ class _StoreMixin:
         # there, the first tick after a restart does not delete a Repairs
         # card the user ignored for the next to raise it afresh, and setup
         # retries with no card raise it at all.
-        if restored or blob.get("failures_for") == self._card_key():
+        if restored or blob.get("failures_for") == self._stored_for["card"]:
             failures = blob.get("failures")
             self._failures = failures if isinstance(failures, int) else 0
             unreachable = blob.get("unreachable")
@@ -186,6 +200,8 @@ class _StoreMixin:
                 for name, values in table.items()
                 if isinstance(values, dict)
             }
+            if self._just_read:
+                self._index_fetched_at = fetched_at
         excise_law.restore(blob.get("excise_law"))
         excise_law.restore_protected(blob.get("excise_law_protected"))
         excise_law.restore_contribution(blob.get("excise_law_contribution"))
@@ -197,7 +213,7 @@ class _StoreMixin:
         law_archive.restore(blob.get("law_archive"))
         network_archive.restore(blob.get("network_archive"))
         gcv = blob.get("gcv")
-        if isinstance(gcv, dict) and gcv.get("station") == self._data.get(CONF_STATION):
+        if isinstance(gcv, dict) and gcv.get("station") == self._stored_for["station"]:
             self._gcv = {
                 str(k): number
                 for k, v in (gcv.get("values") or {}).items()
@@ -219,7 +235,7 @@ class _StoreMixin:
         if (
             ranking is not None
             and ranking.own == (self.extractor.id, self.contract)
-            and blob.get("ranking_for") == self._settings_digest()
+            and blob.get("ranking_for") == self._stored_for["settings"]
         ):
             self.daily_ranking = ranking
 
@@ -237,10 +253,14 @@ class _StoreMixin:
             "failing_since": None if since is None else since.isoformat(),
             "unreadable": self.card_unreadable,
             "missing": self.card_missing,
-            "failures_for": self._card_key(),
+            "failures_for": self._stored_for["card"],
+            # The settings and the release a card just read could not price.
+            "unpriced_for": [self._release, self._stored_for["settings"]]
+            if self._pricing_error and not self._stand_in
+            else None,
             "index": self._index_table,
             "index_supplier": self.extractor.id,
-            "gcv": {"station": self._data.get(CONF_STATION), "values": self._gcv},
+            "gcv": {"station": self._stored_for["station"], "values": self._gcv},
             "excise_law": excise_law.held_table(),
             "excise_law_protected": excise_law.protected_held_table(),
             "excise_law_contribution": excise_law.contribution_held_table(),
@@ -256,7 +276,7 @@ class _StoreMixin:
             "cost_backfill": self.cost_backfill_stamp,
             "price_history": self._price_history_blob(),
             "ranking": None if self.daily_ranking is None else self.daily_ranking.to_json(),
-            "ranking_for": self._settings_digest(),
+            "ranking_for": self._stored_for["settings"],
             "held": self._held,
         }
         if self._sheet_dsos(dt_util.now().date()):
@@ -295,10 +315,17 @@ class _StoreMixin:
             "months": dict(self.price_history),
         }
 
-    def _card_key(self) -> list[str]:
-        """The supplier, contract and region the card is fetched for: what
-        the stored count of failed fetches belongs to."""
-        return [self.extractor.id, self.contract, self.region]
+    def _store_labels(self) -> dict[str, Any]:
+        """The settings what the store holds belongs to: the reception
+        station of the calorific values, the supplier, contract and region
+        of the count of failed fetches, and all of them for the ranking. An
+        edit saved while the entry sets up reloads it only afterwards, and
+        what it read until then was read for the settings before."""
+        return {
+            "station": self._data.get(CONF_STATION),
+            "card": [self.extractor.id, self.contract, self.region],
+            "settings": self._settings_digest(),
+        }
 
     def _settings_digest(self, *skip: str) -> str:
         """The entry's settings, digested, less those named in ``skip``: what

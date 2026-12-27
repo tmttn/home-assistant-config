@@ -92,6 +92,7 @@ from ._pdf import (
     NL_MONTHS,
     fetch_pdf_text_layout,
     fetch_text,
+    is_missing_card_error,
     is_transient_fetch_error,
     printed_vat_rate,
 )
@@ -194,7 +195,7 @@ _PRINTED_RE: Final = re.compile(
     rf"^({_LEGS})[ \t]+([{SIGN_CHARS}]?)({_PRICE})[ \t]*$", re.MULTILINE
 )
 # "geschatte Belpex: 180,03122", the figure on the same line or the next.
-_ESTIMATE_RE: Final = re.compile(rf"Belpex:[ \t]*\n?[ \t]*({_PRICE})")
+_ESTIMATE_RE: Final = re.compile(rf"Belpex:[ \t]*+(?:\n[ \t]*+)?({_PRICE})")
 # "Vlaamse nutsregulator in november 2026" or "in november,", the year on
 # the next line on the 2027 cards.
 _MONTH_RE: Final = re.compile(
@@ -257,7 +258,7 @@ _FIXED_FEED_IN_HEAD_RE: Final = re.compile(
     r"Injectievergoeding[ \t]+in[ \t]+c€/kWh[ \t]*$", re.MULTILINE
 )
 _PV_RE: Final = re.compile(
-    rf"^Tariefelement analoge meter[ \t]*\+[ \t]*pv[ \t]*€[ \t]*({_NUM})[ \t]*/?[ \t]*kva[ \t]*/[ \t]*jaar",
+    rf"^Tariefelement analoge meter[ \t]*\+[ \t]*pv[ \t]*€[ \t]*({_NUM})[ \t]*+(?:/[ \t]*+)?kva[ \t]*/[ \t]*jaar",
     re.MULTILINE | re.IGNORECASE,
 )
 # The index each formula names, defined in EUR/MWh in the card's footnote,
@@ -470,8 +471,13 @@ async def probe(
 async def discover(session: aiohttp.ClientSession) -> set[str]:
     """The products the running year's household tariffs page links, and the
     next year's once it is up, by contract id where one is registered and as
-    ``wasewind_<name>`` where none is. Nothing when the running year's page
-    cannot be read."""
+    ``wasewind_<name>`` where none is.
+
+    A next year with no page yet is answered with the site's last one, whose
+    products are of another year and left out, and a 404 would say the same.
+    Nothing when either page cannot be read otherwise, which the live check
+    asks again and then reports as a failed discovery: the products of the
+    other page alone read as this one's being withdrawn."""
     year = dt_util.now().year
     out: set[str] = set()
     for listed in (year, year + 1):
@@ -479,10 +485,10 @@ async def discover(session: aiohttp.ClientSession) -> set[str]:
             page = await fetch_text(
                 session, f"{_SITE}/klant-worden/gezin/tarieven/tarieven-{listed}-gezin"
             )
-        except ExtractorError:
-            if listed == year:
-                return set()
-            continue
+        except ExtractorError as err:
+            if listed > year and is_missing_card_error(str(err)):
+                continue
+            return set()
         for href in _HREF_RE.findall(page):
             path = URL(href).path if href.startswith(_SITE) else href
             match = _PRODUCT_PATH_RE.fullmatch(path)
@@ -781,6 +787,9 @@ def _taxes(text: str) -> TaxOverlay:
 EXTRACTOR = SupplierExtractor(
     id=_SUPPLIER,
     label=_LABEL,
+    # "Van toepassing op afname en injectie in de periode 1/1/2026 tot
+    # 1/1/2027": the card prices the year of use, not the year signed.
+    one_card_for_all=True,
     # 3,6 s to read the slowest card, Vol dynamisch energiedelen's two (0,74
     # and 2,8 s), on a Raspberry Pi 4, plus 10%.
     sweep_cost_s=4.0,

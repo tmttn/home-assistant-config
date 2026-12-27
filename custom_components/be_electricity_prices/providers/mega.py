@@ -77,6 +77,7 @@ from homeassistant.util import dt as dt_util
 
 from ..const import (
     REGION_BRUSSELS,
+    REGION_DSO_KEYS,
     REGION_FLANDERS,
     REGION_WALLONIA,
     VAT_RATE_STANDARD,
@@ -97,8 +98,21 @@ from ._mega_contracts import (
     _CONTRACTS,
     _CONTRACTS_BY_ID,
     _DIRECT_DEBIT_RISTOURNE,
+    _FIRST_READ,
     _KNOWN_UNSUPPORTED_PRODUCTS,
+    _RENEWALS_CREDITED_FROM,
     _ContractDef,
+)
+from ._mega_days import (
+    card_on_day,
+    days_listed,
+    is_filed,
+    issued_cards,
+    issued_on,
+    linked_first,
+    listed_cards,
+    month_segment,
+    with_undated,
 )
 from ._mega_overlays import (
     _extract_brussels_dsos,
@@ -117,11 +131,15 @@ from ._mega_overlays import (
     injection_bonus_years,
     ristourne_kind,
     ristourne_requires_direct_debit,
+    ristourne_rest_on_leaving,
     ristourne_wait_months,
 )
+from ._minimum_fee import minimum_fee
 from ._parse import (
     fold_accents,
     require_contract,
+    require_every_area,
+    running_month_short_of_an_area,
     tier_bound_kwh,
     to_float,
 )
@@ -131,9 +149,11 @@ from ._pdf import (
     is_transient_fetch_error,
     printed_vat_rate,
 )
-from ._rates import Contract
+from ._rates import Contract, last_card_month
+from ._settle import settled_as
 from ._validity import (
     archive_validity_check,
+    end_of_month,
     parse_valid_until,
 )
 from .base import (
@@ -142,6 +162,7 @@ from .base import (
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
+    no_card_listed,
     with_vat_basis,
 )
 
@@ -176,27 +197,6 @@ _REGION_SEGMENT_RE = re.compile(r"(?<=-B2C-)(?:BX|VL|WL)(?=-\d{6}-)")
 # ---- listing HTML -> PDF URL --------------------------------------------------
 
 
-def _find_pdf_url(listing_html: str, product_name: str, region_code: str) -> str | None:
-    """Find the current month's electricity PDF URL for product+region.
-
-    The listing HTML structure repeats per product: each `<a data-product-
-    element="<Product Name>" ... href="<PDF URL>">` carries an electricity
-    or gas link. We pin the regex to ``Mega-FR-EL-B2C-<REGION>-`` so the
-    gas links (``Mega-FR-NG-...``) and other-region links don't match.
-    """
-    # The gap to the link stops at the next mention of the same product: a
-    # page of those with no link after them was read to its end from each.
-    head = 'data-product-element="' + re.escape(product_name) + '"'
-    pattern = re.compile(
-        head + f"(?:(?!{head})[^>])*?"
-        r'href="(https://my\.mega\.be/resources/tarif/'
-        r"Mega-FR-EL-B2C-" + region_code + r"-\d{6}-[^\"]+\.pdf)\"",
-        re.S,
-    )
-    match = pattern.search(listing_html)
-    return match.group(1) if match else None
-
-
 def _resolve_pdf_url(
     listing_html: str, product_name: str, region_code: str
 ) -> str | None:
@@ -213,25 +213,23 @@ def _resolve_pdf_url(
     region resolves to the CDN's HTML stub, which fetch_pdf_text rejects,
     so a wrong guess fails loud instead of mis-pricing.
     """
-    url = _find_pdf_url(listing_html, product_name, region_code)
+    cards = listed_cards(listing_html)
+    url = cards.get((product_name, region_code))
     if url is not None:
         return url
     for sibling_code in _REGION_TO_CODE.values():
-        if sibling_code == region_code:
-            continue
-        sibling_url = _find_pdf_url(listing_html, product_name, sibling_code)
+        sibling_url = cards.get((product_name, sibling_code))
         if sibling_url is None:
             continue
-        rewritten, count = _REGION_SEGMENT_RE.subn(region_code, sibling_url, count=1)
-        if count:
-            _LOGGER.warning(
-                "Mega listing has no %s block for %r; resolved %s from the %s edition",
-                region_code,
-                product_name,
-                rewritten,
-                sibling_code,
-            )
-            return rewritten
+        rewritten = _REGION_SEGMENT_RE.sub(region_code, sibling_url, count=1)
+        _LOGGER.warning(
+            "Mega listing has no %s block for %r; resolved %s from the %s edition",
+            region_code,
+            product_name,
+            rewritten,
+            sibling_code,
+        )
+        return rewritten
     return None
 
 
@@ -271,7 +269,7 @@ _CDN_BASE = "https://my.mega.be/resources/tarif/"
 _PRO_PUBLICATION_GRACE_DAYS = 5
 
 # Last month's professional cards read during that grace, as (text, url) by
-# contract, region and month. Superseded, so they cannot change, and a card
+# contract, region and last day. Superseded, so they cannot change, and a card
 # fetched already expired is asked for again every hour to notice this
 # month's: without this each of those asks downloaded last month's whole card
 # again. Only the latest month is kept.
@@ -284,14 +282,15 @@ def _pro_pdf_url(
     """Build the professional card's URL for a month.
 
     Mega serves the B2B cards from the same CDN as the residential ones
-    but never links them from the public listing, so there is nothing to
-    scrape: the filename is the residential grammar with the B2B segment,
+    but links only the SME pair from the public listing, so none is scraped
+    from it: the filename is the residential grammar with the B2B segment,
 
         Mega-FR-EL-B2B-<REGION>-<MMYYYY>-<Family>01<MM>[-<Variant>].pdf
 
-    where the 01<MM> is the card's validity start, always the first of its
-    month. A month Mega has not published resolves to the CDN's HTML stub,
-    which fetch_pdf_text rejects, so a wrong guess fails loud.
+    where the 01<MM> is the day the card came out: the first of its month,
+    the later ones being found from it (``issued_cards``). A month Mega has
+    not published resolves to the CDN's HTML stub, which fetch_pdf_text
+    rejects, so a wrong guess fails loud.
     """
     mm = f"{year_month.month:02d}"
     if variant is None:
@@ -309,35 +308,52 @@ def _pro_pdf_urls(c: _ContractDef, region_code: str, year_month: date) -> list[s
     Off-peak has always been "-Fix" and the rest "-Fixed", until the October
     2026 pro Zen Fixed card came out as "-Fix" while "-Fixed" answered the
     CDN's HTML stub. So the registry's spelling is tried first and the other
-    one after it.
+    one after it. The SME pair is filed in two editions at one price, "-ND"
+    without the first-year ristourne and one with it: the listing linked "-ND"
+    until the first days of October 2026, and the other since.
     """
     variants = [c.file_variant]
     if c.file_variant.endswith("-Fixed"):
         variants.append(c.file_variant[: -len("ed")])
     elif c.file_variant.endswith("-Fix"):
         variants.append(c.file_variant + "ed")
-    return [_pro_pdf_url(c, region_code, year_month, v) for v in variants]
+    if c.b2b_listed:
+        undiscounted = [f"-ND{v}" for v in variants]
+        first_linked = year_month < date(2026, 10, 1)
+        variants = undiscounted + variants if first_linked else variants + undiscounted
+    return with_undated([_pro_pdf_url(c, region_code, year_month, v) for v in variants])
 
 
-async def _fetch_first_card(
-    session: aiohttp.ClientSession, urls: list[str]
+async def _card_in_force(
+    session: aiohttp.ClientSession,
+    urls: list[str],
+    until: date,
+    days: set[int] | None = None,
 ) -> tuple[str, str]:
-    """The text of the first of ``urls`` that serves a card, and that URL.
+    """The text of the newest card Mega issued in ``until``'s month up to that
+    day (``issued_cards``), and its address. Where it issued none, the CDN's
+    answer for the last of ``urls`` raises as for any card that is not there."""
+    issued = await issued_cards(session, urls, until, days)
+    url = issued[max(issued)] if issued else urls[-1]
+    return await fetch_pdf_text(session, url), url
 
-    Only a URL that is not there (a 404, or the CDN's HTML stub) moves on to
-    the next spelling. A card that downloaded with no text layer, and any
-    transient failure, raise at once: neither says the card lives elsewhere.
-    ``urls`` is never empty, and the last one's failure is what surfaces.
-    """
-    for url in urls[:-1]:
-        try:
-            return await fetch_pdf_text(session, url), url
-        except CardNotReadableError:
-            raise
-        except ExtractorError as err:
-            if is_transient_fetch_error(str(err)):
-                raise
-    return await fetch_pdf_text(session, urls[-1]), urls[-1]
+
+async def _pro_card_in_force(
+    session: aiohttp.ClientSession,
+    contract: _ContractDef,
+    region_code: str,
+    until: date,
+) -> tuple[str, str]:
+    """``contract``'s professional card in force on ``until``, today or the
+    last day of the month before. Only the days the listing shows are asked
+    for, or every one where it cannot be read or shows another month, and an
+    SME card it links is asked for first."""
+    try:
+        listing = await _fetch_listing_html(session)
+    except ExtractorError:
+        listing = ""
+    urls = linked_first(listing, _pro_pdf_urls(contract, region_code, until), until)
+    return await _card_in_force(session, urls, until, days_listed(listing, until))
 
 
 async def probe(
@@ -356,7 +372,7 @@ async def probe(
     if contract is None or region_code is None:
         return None
     if contract.professional:
-        # No listing carries the professional cards, and the built URL
+        # The listing links only the SME pair of them, and the built URL
         # only changes at a month boundary - returning it would pin the
         # snapshot for a whole month and swallow a mid-month re-publish.
         # Fall back to the time-based TTL instead.
@@ -379,11 +395,11 @@ async def fetch(
     if region_code is None:
         raise ExtractorError(f"Mega: unknown region {region!r}")
 
+    today = dt_util.now().date()
     if contract.professional:
-        today = dt_util.now().date()
         try:
-            text, pdf_url = await _fetch_first_card(
-                session, _pro_pdf_urls(contract, region_code, today)
+            text, pdf_url = await _pro_card_in_force(
+                session, contract, region_code, today
             )
         except CardNotReadableError:
             # Downloaded fine but has no text layer: not an unpublished
@@ -410,40 +426,50 @@ async def fetch(
                 raise
             if today.day > _PRO_PUBLICATION_GRACE_DAYS:
                 raise
-            previous = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
+            previous = today.replace(day=1) - timedelta(days=1)
             key = (contract_id, region_code, previous)
             held = _ROLLED_BACK.get(key)
             if held is None:
-                held = await _fetch_first_card(
-                    session, _pro_pdf_urls(contract, region_code, previous)
+                held = await _pro_card_in_force(
+                    session, contract, region_code, previous
                 )
                 for older in [k for k in _ROLLED_BACK if k[2] != previous]:
                     del _ROLLED_BACK[older]
                 _ROLLED_BACK[key] = held
             text, pdf_url = held
-        return parse_snapshot(contract_id, text, region, pdf_url)
+        return _live_card(contract_id, text, region, pdf_url)
 
     listing = await _fetch_listing_html(session)
     listed_url = _resolve_pdf_url(listing, contract.product_name, region_code)
-    if listed_url is None and contract.last_card:
+    if listed_url is not None:
+        text = await fetch_pdf_text(session, listed_url)
+    elif contract.last_card:
         # Off the listing: this month's card by its name. For a product Mega
         # still sells that is this month's card. For a withdrawn one it is the
         # last card until its month ends, then the CDN's stub for a card it
         # never published, which the coordinator takes for the end of a
         # withdrawn product's cards and keeps the last one.
-        moved = _moved_urls(
-            _last_card_url(contract, region_code),
-            dt_util.now().date(),
-            allow_current=True,
-            first_day_first=False,
+        first = issued_on(_last_card_url(contract, region_code), today.replace(day=1))
+        text, listed_url = await _card_in_force(
+            session, [first], today, days_listed(listing, today)
         )
-        listed_url = moved[0] if moved else None
-    if listed_url is None:
-        raise ExtractorError(
-            f"Mega {contract_id}: no listing entry for region {region!r}"
+    else:
+        cards = listed_cards(listing)
+        raise no_card_listed(
+            _LISTING_URL,
+            f"Mega {contract_id}: no listing entry for region {region!r}",
+            any((other.product_name, region_code) in cards for other in _CONTRACTS),
         )
-    text = await fetch_pdf_text(session, listed_url)
-    return parse_snapshot(contract_id, text, region, listed_url)
+    return _live_card(contract_id, text, region, listed_url)
+
+
+def _live_card(contract_id: str, text: str, region: str, url: str) -> SupplierSnapshot:
+    """The live card read, refused where it lacks a network area: the Walloon
+    cards of March and April 2025 printed nothing for the Régie de Wavre."""
+    snap = parse_snapshot(contract_id, text, region, url)
+    # Here and not in the reader: a past month's card keeps a short table.
+    require_every_area("Mega", snap, REGION_DSO_KEYS[region])
+    return snap
 
 
 async def _archive_pdf_urls(
@@ -453,24 +479,18 @@ async def _archive_pdf_urls(
     year_month: date,
     *,
     allow_current: bool = False,
-    first_day_first: bool = False,
 ) -> list[str]:
-    """The CDN URLs ``contract``'s card for one month may sit under, or none.
+    """The CDN URLs ``contract``'s card of the 1st of one month may sit under,
+    or none.
 
-    Professional cards never appear in the public listing, so they take the
+    Professional cards are not read off the public listing: they take the
     same built filenames ``fetch`` tries with the requested month. Residential
-    ones resolve the current URL from the listing, or the last card it linked
-    where it no longer links the product, and rewrite BOTH month
-    placeholders: the ``-MMYYYY-`` segment and the ``<MM>`` half of the
-    product's effective-date ``<DD><MM>`` suffix, while preserving the
-    effective day, which is not the 1st for every product.
-
-    The day the listing shows today says nothing about another month,
-    though. Mega publishes every card on the 1st and re-issues some on the
-    8th: Cosy Flex has a ``Cosy0101`` and a ``Cosy0801`` for January 2026,
-    and while the listing showed ``Cosy0809`` the February card was asked
-    for as ``Cosy0802``, which does not exist. The card of the 1st is the
-    second candidate, or the first under ``first_day_first``.
+    ones take the name the listing links, or the last one it linked where it
+    no longer links the product, moved to that day (``issued_on``). The day
+    the listing shows is its newest card's and says nothing about another
+    month: with the listing on Cosy0809, the February card was asked for as
+    Cosy0802, which does not exist. A month's later cards are found from the
+    one of the 1st (``issued_cards``).
     """
     if contract.professional:
         return _pro_pdf_urls(contract, region_code, year_month)
@@ -483,14 +503,35 @@ async def _archive_pdf_urls(
             raise
         return []
     current_url = _current_url(listing, contract, region_code)
-    if current_url is None:
+    month = None if current_url is None else month_segment(current_url)
+    if current_url is None or month is None:
         return []
-    return _moved_urls(
-        current_url,
-        year_month,
-        allow_current=allow_current,
-        first_day_first=first_day_first,
-    )
+    # The month the listing shows is the running one. fetch_for_month refuses
+    # that, so a current card can never be served as a historical month. The
+    # realized-rate lookup wants it though: for the most recently completed
+    # month, the card carrying its billed figures is precisely the current
+    # one. And a withdrawn product's last card is that of the month its name
+    # gives, a past one, and no current card.
+    if (
+        month[0] == f"-{year_month:%m%Y}-"
+        and not allow_current
+        and contract.withdrawn is None
+    ):
+        return []
+    urls = [issued_on(current_url, year_month)]
+    if (
+        contract.contract_id == "mega_zen_fixed"
+        and _ZEN_TWICE[0] <= year_month <= _ZEN_TWICE[1]
+    ):
+        urls.insert(0, urls[0].replace("-Fix.pdf", "-Fixed.pdf"))
+    return with_undated(urls)
+
+
+# The months Mega served two residential Zen Fixed cards of, "-Fixed" and
+# "-Fix", at one energy price and with another ristourne: September 2026's
+# grants 74,2 and 106 EUR without direct debit. The listing linked "-Fixed"
+# then, and has "-Fix" alone since.
+_ZEN_TWICE = (date(2026, 2, 1), date(2026, 9, 1))
 
 
 def _last_card_url(contract: _ContractDef, region_code: str) -> str:
@@ -507,73 +548,6 @@ def _current_url(
     if url is None and contract.last_card:
         return _last_card_url(contract, region_code)
     return url
-
-
-# The -MMYYYY- segment of a card's file name.
-_MMYYYY_RE = re.compile(r"-(\d{2})\d{4}-")
-
-
-def _month_segment(url: str) -> re.Match[str] | None:
-    """The first -MMYYYY- segment of ``url``'s file name, the part after its
-    last slash and before the ".pdf" it ends in, or ``None``.
-
-    Searched for inside those bounds rather than checked ahead from each
-    candidate: that check read the rest of the name again from every one, so
-    a name made of such segments cost the square of its length. A line break
-    ending ``url`` is passed over, as ``$`` passes over it.
-    """
-    end = len(url) - 1 if url.endswith("\n") else len(url)
-    if not url.endswith(".pdf", 0, end):
-        return None
-    return _MMYYYY_RE.search(url, url.rfind("/", 0, end) + 1, end - len(".pdf"))
-
-
-def _moved_urls(
-    current_url: str, year_month: date, *, allow_current: bool, first_day_first: bool
-) -> list[str]:
-    """The URLs ``current_url``'s card for ``year_month`` may sit under, the
-    month moved in both places ``_archive_pdf_urls`` describes."""
-    mmyyyy_match = _month_segment(current_url)
-    if mmyyyy_match is None:
-        return []
-    current_mm = mmyyyy_match.group(1)
-    target_mm = f"{year_month.month:02d}"
-    historical_mmyyyy = f"{target_mm}{year_month.year}"
-    new_url = (
-        current_url[: mmyyyy_match.start()]
-        + f"-{historical_mmyyyy}-"
-        + current_url[mmyyyy_match.end() :]
-    )
-    # Online0106-Fixed -> Online0105-Fixed, Cosy1306 -> Cosy1305. A product
-    # whose publication day varies month to month resolves to the CDN's HTML
-    # stub, which the PDF magic-byte check rejects, so the card of the 1st is
-    # tried next, and without one the walk falls back to the proxy rather
-    # than mis-billing.
-    prefix, sep, tail = new_url.partition(f"-{historical_mmyyyy}-")
-    if sep:
-        tail = re.sub(
-            rf"(\d{{2}}){current_mm}(?=[-.])",
-            rf"\g<1>{target_mm}",
-            tail,
-            count=1,
-        )
-        first_day = (
-            prefix
-            + sep
-            + re.sub(rf"\d{{2}}({target_mm})(?=[-.])", r"01\g<1>", tail, count=1)
-        )
-        new_url = prefix + sep + tail
-    else:
-        first_day = new_url
-    # A rewrite that lands back on the listing's own URL means the requested
-    # month IS the current one. fetch_for_month refuses that, so a current
-    # card can never be served as a historical month. The realized-rate
-    # lookup wants it though: for the most recently completed month, the
-    # card carrying its billed figures is precisely the current one.
-    if new_url == current_url and not allow_current:
-        return []
-    urls = [new_url] if first_day == new_url else [new_url, first_day]
-    return urls[::-1] if first_day_first else urls
 
 
 def _next_month(year_month: date) -> date:
@@ -613,20 +587,15 @@ async def _realized_rates_for_month(
     following = _next_month(year_month)
     if following > date(dt_util.now().year, dt_util.now().month, 1):
         return None
-    # The card of the 1st first: a re-issue later in the month states the
-    # same figures for this month, and the 1st is the one always published.
+    # The card of the 1st: one issued later in the month states the same
+    # figures for this month.
     urls = await _archive_pdf_urls(
-        session,
-        contract,
-        region_code,
-        following,
-        allow_current=True,
-        first_day_first=True,
+        session, contract, region_code, following, allow_current=True
     )
     if not urls:
         return None
     try:
-        text, url = await _fetch_first_card(session, urls)
+        text, url = await _card_in_force(session, urls, following)
         following_snap = parse_snapshot(contract.contract_id, text, region, url)
     except ExtractorError as err:
         if is_transient_fetch_error(str(err)):
@@ -654,40 +623,39 @@ async def fetch_for_month(
 ) -> SupplierSnapshot | None:
     """Fetch the Mega card for a specific ``(year, month)``.
 
-    Mega's CDN keeps every monthly issue under a stable URL pattern:
-    ``Mega-FR-EL-B2C-<REGION>-<MMYYYY>-<Product><DD><MM>[-<Variant>].pdf``.
-    The month appears twice: the ``<MMYYYY>`` segment and the ``<MM>``
-    half of the product's effective-date ``<DD><MM>`` suffix, and both
-    must rotate while the effective day ``<DD>`` is preserved (most
-    products publish on the 1st, but some, e.g. Cosy, use another day).
-    The suffix can sit mid-token before a ``-Fixed`` / ``-Green`` /
-    ``-Fix`` variant, so the rewrite can't anchor on ``.pdf``. Resolve
-    the current URL via the listing first, then swap both month
-    placeholders.
+    Mega's CDN keeps every card it issued, several in some months
+    (``_mega_days``), and the month's is the newest: the one in force on its
+    last day, or today in the running month. The card archive files a running
+    month's card as the listing shows it and asks here once the month has
+    closed, to settle it. Taking the card of the 1st, that put back what a
+    later card had replaced: the 2,65 c/kWh off a first year on Cosy Flex in
+    November 2026, 6,36 from the 17th.
 
-    The professional cards never appear in that listing, so there is no
-    URL to rewrite: they take the same built filename ``fetch`` uses,
-    with the requested month. Resolving them through the listing matched
-    the residential card of the same product name and billed a B2B
-    contract at residential rates.
+    The professional cards do not take their name from the listing, as the
+    residential ones do, but the one ``fetch`` builds, with the requested
+    month. Resolving them through the listing matched the
+    residential card of the same product name and billed a B2B contract at
+    residential rates.
 
-    Returns ``None`` when the URL 404s (or returns the CDN's HTML stub
-    for a non-archived effective day, which ``_is_pdf_payload`` rejects),
-    the parse fails, or the requested month falls outside the archive. A
-    transient fetch failure is raised instead, so the month cache retries
+    Returns ``None`` when Mega has no card for the month (its CDN answers
+    with a web page), the parse fails, or the card found is another month's.
+    A transient fetch failure is raised instead, so the month cache retries
     the month rather than caching it as absent.
     """
     if contract_id not in _CONTRACTS_BY_ID:
         return None
     contract = _CONTRACTS_BY_ID[contract_id]
     region_code = _REGION_TO_CODE.get(region)
-    if region_code is None:
+    if region_code is None or year_month < contract.first_card_in(region):
         return None
     urls = await _archive_pdf_urls(session, contract, region_code, year_month)
     if not urls:
         return None
+    last_day = end_of_month(year_month.year, year_month.month)
     try:
-        text, url = await _fetch_first_card(session, urls)
+        text, url = await _card_in_force(
+            session, urls, min(last_day, dt_util.now().date())
+        )
         snap = parse_snapshot(contract_id, text, region, url)
     except ExtractorError as err:
         # Deliberately no previous-month retry, unlike fetch(): a month Mega
@@ -706,11 +674,70 @@ async def fetch_for_month(
     checked = archive_validity_check(
         snap, text, year_month, month_names=_FR_MONTH_NAMES
     )
-    if checked is None:
+    if checked is None or running_month_short_of_an_area(
+        checked.dsos, REGION_DSO_KEYS[region], year_month
+    ):
         return None
     return await _apply_realized_for_month(
         session, contract, region, region_code, year_month, checked
     )
+
+
+async def fetch_on_day(
+    session: aiohttp.ClientSession,
+    contract_id: str,
+    region: str,
+    day: date,
+) -> SupplierSnapshot | None:
+    """The card in force on ``day``, for a month Mega issued more than one card
+    in, or None where the month's own lookup answers: a month with one card, or
+    with none on file.
+
+    None is kept for good, so any failure raises and the day is asked again, a
+    card that does not read included, and so does a product the listing has
+    dropped, whose card has no known name until its ``last_card`` is set. A
+    month with no card is one only where the CDN holds the card the listing
+    links: a site answering every name with a web page would look the same.
+    The card is not settled on the next one as a month's is, since a contract
+    takes its formulas and its discount off the card it was signed on, never
+    its index.
+    """
+    contract = _CONTRACTS_BY_ID.get(contract_id)
+    region_code = _REGION_TO_CODE.get(region)
+    if contract is None or region_code is None or day < contract.first_card_in(region):
+        return None
+    first = day.replace(day=1)
+    urls = await _archive_pdf_urls(
+        session, contract, region_code, first, allow_current=True
+    )
+    issued = await issued_cards(session, urls, end_of_month(day.year, day.month))
+    if not urls or not (issued or await _holds_a_listed_card(session)):
+        raise ExtractorError(f"Mega: could not look for the card in force on {day}")
+    if len(issued) < 2:
+        return None
+    url, sold_on = card_on_day(issued, day)
+    text = await fetch_pdf_text(session, url)
+    snap = archive_validity_check(
+        parse_snapshot(contract_id, text, region, url),
+        text,
+        first,
+        month_names=_FR_MONTH_NAMES,
+    )
+    if snap is None:
+        raise ExtractorError(f"Mega: the card in force on {day} did not read")
+    return replace(snap, publication_label=sold_on)
+
+
+async def _holds_a_listed_card(session: aiohttp.ClientSession) -> bool:
+    """Whether the CDN holds the first card the listing links."""
+    cards = listed_cards(await _fetch_listing_html(session))
+    url = next(iter(cards.values()), None)
+    return url is not None and await is_filed(session, url)
+
+
+# The variable product a withdrawn one's last month settles on. The November
+# 2026 cards of Smart, Cosy and Online Flex state one index for October.
+_SETTLES_WITHDRAWN = "mega_smart_flex"
 
 
 async def _apply_realized_for_month(
@@ -746,6 +773,15 @@ async def _apply_realized_for_month(
     """
     if contract.kind not in ("variable", "tou_impact"):
         return snap
+    if contract.withdrawn is not None and year_month.replace(day=1) == last_card_month(
+        contract.withdrawn
+    ):
+        # No card of its own follows. The variable cards state one index for
+        # the month, so it settles on the one another of them does.
+        other = await fetch_for_month(session, _SETTLES_WITHDRAWN, region, year_month)
+        if other is None or other.provisional:
+            return replace(snap, provisional=True)
+        return settled_as(snap, other)
     following = await _realized_rates_for_month(
         session, contract, region, region_code, year_month
     )
@@ -830,7 +866,7 @@ def parse_snapshot(
 
     # Mega grants a first-year ristourne on most of its range and states it in
     # prose under the tariff table. Until October 2026 it was granted "apres
-    # douze mois ininterrompus", or fourteen on Zen Fixed and Smart Flex, and
+    # douze mois ininterrompus", or thirteen or fourteen on some cards, and
     # paid on the first regularisation invoice after that, the anniversary
     # shape; the October residential cards pay it pro rata from the first
     # advance invoice. ristourne_kind reads which.
@@ -874,6 +910,8 @@ def parse_snapshot(
             welcome_credit_requires_direct_debit=ristourne_requires_direct_debit(text),
             welcome_credit_after_months=ristourne_wait_months(text),
             welcome_credit_kind=ristourne_kind(text),
+            welcome_credit_rest_on_leaving=ristourne_rest_on_leaving(text),
+            minimum_fee=minimum_fee(text),
         ),
         None if professional else printed_vat_rate(text, *_VAT_PATTERNS),
         professional=professional,
@@ -902,6 +940,15 @@ EXTRACTOR = SupplierExtractor(
             regions=c.regions,
             professional=c.professional,
             withdrawn=c.withdrawn,
+            first_cards=tuple(
+                (region, first)
+                for region in sorted(c.regions)
+                if (first := c.first_card_in(region)) > _FIRST_READ
+            ),
+            first_read=_FIRST_READ,
+            renewal_credit_from=(
+                date.max if c.professional else _RENEWALS_CREDITED_FROM
+            ),
             # The variable and Impact cards index the feed-in credit on the
             # monthly Epex SPP, which their own energy leg fetches no spots
             # for. Dynamic collects the key via its energy formula; the
@@ -916,7 +963,7 @@ EXTRACTOR = SupplierExtractor(
             # Billing that figure bills last month's index, so the re-price
             # needs the optional key step on every solar regime.
             month_indexed_energy=c.kind in ("variable", "tou_impact"),
-            # Nineteen of the cards price a direct-debit payer differently,
+            # Nineteen products have cards that price a direct-debit payer apart,
             # and say so in the ristourne paragraph: "soit une reduction de
             # base de 37.1 EUR + 5.3 EUR supplementaires en cas de paiement
             # par domiciliation bancaire", or, on four of them, by granting
@@ -931,5 +978,6 @@ EXTRACTOR = SupplierExtractor(
     ),
     fetch=fetch,
     fetch_for_month=fetch_for_month,
+    fetch_on_day=fetch_on_day,
     probe=probe,
 )

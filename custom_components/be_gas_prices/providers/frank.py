@@ -69,6 +69,7 @@ contract signed on the card; see ``_with_waived_fee``.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, replace
 from datetime import date
@@ -78,6 +79,8 @@ import aiohttp
 from homeassistant.util import dt as dt_util
 
 from ..const import REGION_FLANDERS
+from . import octaplus
+from ._minimum_fee import minimum_fee
 from ._network import (
     FLUVIUS_LABELS,
     METERING,
@@ -103,13 +106,15 @@ from ._parse import (
 from ._pdf import (
     MONTH_NAMES,
     NL_MONTHS,
+    error_text,
     fetch_pdf_text_layout,
     fetch_text,
+    guarded,
     parse_json,
     printed_vat_rate,
 )
 from ._rates import Contract, IndexedRates
-from ._validity import end_of_month, future_month, month_card
+from ._validity import end_of_month, future_month, last_closed_month, month_card
 from .base import (
     DsoOverlay,
     ExtractorError,
@@ -117,7 +122,11 @@ from .base import (
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
+    add_stand_in,
+    no_card_listed,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 _SANITY_URL = "https://8navd656.api.sanity.io/v2023-01-01/data/query/production-be"
 # Where the files of the project's dataset the query reads are served, which
@@ -145,6 +154,8 @@ class _ContractDef:
     files: tuple[str, ...]
     # The first day Frank no longer sold the tier (``Contract.withdrawn``).
     withdrawn: date | None = None
+    # Regions the ranking leaves it out of (``Contract.unranked``).
+    unranked: frozenset[str] = frozenset()
 
 
 _CONTRACTS: tuple[_ContractDef, ...] = (
@@ -155,8 +166,14 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
     _ContractDef(
         "frank_variable_jn", "Frank Energie Gas Variabel JN", ("JN", "June"), ("JN", "June")
     ),
+    # Its card: "Dit tarief kan alleen afgesloten worden in combinatie met een
+    # 'SL' elektriciteitscontract".
     _ContractDef(
-        "frank_variable_slim", "Frank Energie Gas Variabel Slim", ("Slim", "SL"), ("SL", "Slim")
+        "frank_variable_slim",
+        "Frank Energie Gas Variabel Slim",
+        ("Slim", "SL"),
+        ("SL", "Slim"),
+        unranked=_REGIONS,
     ),
     # From November 2026: the standard tier's formula and subscription, and
     # HV's six months' subscription for a contract ended in its first six.
@@ -279,7 +296,8 @@ async def fetch(session: aiohttp.ClientSession, contract_id: str, region: str) -
     )
     assets = _assets(rows, contract)
     if not assets:
-        raise ExtractorError(f"Frank Energie: no card found for {contract.label}")
+        others = any(_assets(rows, other) for other in _CONTRACTS)
+        raise no_card_listed(f"Frank Energie: no card found for {contract.label}", others)
     # Frank uploads a month's cards in the last days of the month before,
     # and until that month begins the running one's card is in force.
     months = {asset.month for asset in assets}
@@ -367,6 +385,7 @@ def parse_snapshot(
         source_url=source_url,
         publication_label=f"{card_month:%Y-%m}",
         valid_until=end_of_month(card_month.year, card_month.month),
+        minimum_fee=minimum_fee(text),
     )
 
 
@@ -611,8 +630,20 @@ def parse_index_page(page: str) -> IndexTable:
 
 
 async def fetch_index(session: aiohttp.ClientSession) -> IndexTable:
-    """Frank's published M ZTP RLP0N EOD EEX values."""
-    return parse_index_page(await fetch_text(session, _TERMS_URL))
+    """Frank's published M ZTP RLP0N EOD EEX values, and OCTA+'s ZTP RLP M
+    for the months after Frank's newest, as a stand-in (``add_stand_in``):
+    over November 2024 to October 2026 the two agreed within 0,02 EUR/MWh in
+    every month but April and May 2025. OCTA+ out of reach leaves Frank's
+    own values."""
+    table = parse_index_page(await fetch_text(session, _TERMS_URL))
+    if max(table[_INDEX]) < last_closed_month():
+        try:
+            lent = await guarded("OCTA+", octaplus.fetch_index(session))
+        except ExtractorError as err:
+            _LOGGER.debug("OCTA+'s index not read for Frank: %s", error_text(err))
+        else:
+            add_stand_in(table, _INDEX, lent[octaplus.ZTP_INDEX])
+    return table
 
 
 # The terms page links the card of every product Frank sells today, the gas
@@ -660,6 +691,7 @@ EXTRACTOR = SupplierExtractor(
             kind="indexed",
             regions=_REGIONS,
             withdrawn=c.withdrawn,
+            unranked=c.unranked,
         )
         for c in _CONTRACTS
     ),

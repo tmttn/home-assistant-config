@@ -80,6 +80,7 @@ from .const import DSO_AIEG, DSO_AIESH, DSO_ORES, DSO_RESA, DSO_REW
 from .providers._pdf import (
     USER_AGENT,
     checked_request,
+    did_not_answer,
     error_text,
     fetch_text,
     read_capped,
@@ -112,6 +113,10 @@ _OPERATORS: Final[Mapping[str, tuple[str, str]]] = {
 FIRST_YEAR: Final = 2026
 _TIMEOUT: Final = 30
 _FAILURE_RETRY_S: Final = 6 * 3600
+# How long a file that did not answer keeps the site's others from being asked.
+# Shorter than its own wait, or one that never comes would be the only one ever
+# asked.
+_SITE_RETRY_S: Final = 3600
 # How long a year whose grids are held goes without asking the listing for
 # one published again.
 _RELIST_S: Final = 24 * 3600
@@ -268,12 +273,17 @@ def cached_network(
 def valid_on[T: (GridTerms, TransportTerms)](held: Iterable[T], day: date) -> T | None:
     """The grid of ``held`` valid on ``day``, else the latest that began
     before it, never one that begins after, or ``None``. Of grids beginning
-    on the same day, the one published last: a grid approved again."""
+    on the same day, the one published last: a grid approved again. Of two
+    published on the same day, the one read last: the CWaPE puts a file
+    corrected in the place of the first, under the date of the first."""
     started = [terms for terms in held if terms.valid_from <= day]
     valid = [terms for terms in started if day <= terms.valid_to]
     if not (valid or started):
         return None
-    return max(valid or started, key=lambda terms: (terms.valid_from, terms.published))
+    return max(
+        reversed(valid or started),
+        key=lambda terms: (terms.valid_from, terms.published),
+    )
 
 
 def _covers[T: (GridTerms, TransportTerms)](held: Iterable[T], year: int) -> bool:
@@ -317,6 +327,10 @@ async def ensure_network(session: aiohttp.ClientSession, year: int, dso: str) ->
             if (grid and transport) or wanted < FIRST_YEAR:
                 return
             for doc in _wanted(documents, wanted, operator, grid, transport):
+                # Every file is on the one site: once it did not answer, none
+                # of them is asked for until its backoff ends.
+                if _backing_off(_SITE):
+                    return
                 if not _held_or_backing_off(doc.url):
                     await _read(session, doc, dso)
 
@@ -330,10 +344,15 @@ def _covered(dso: str, year: int) -> tuple[bool, bool]:
 def _held_or_backing_off(url: str) -> bool:
     if url in _transport or any(url in held for held in _grids.values()):
         return True
+    return _backing_off(url)
+
+
+def _backing_off(url: str) -> bool:
     failed = _failed_at.get(url)
     if failed is None:
         return False
-    if (dt_util.utcnow() - failed).total_seconds() < _FAILURE_RETRY_S:
+    wait = _SITE_RETRY_S if url == _SITE else _FAILURE_RETRY_S
+    if (dt_util.utcnow() - failed).total_seconds() < wait:
         return True
     del _failed_at[url]
     return False
@@ -485,6 +504,8 @@ async def _read(session: aiohttp.ClientSession, doc: _Document, dso: str) -> Non
     except Exception as err:  # the docstring promises no raise
         _LOGGER.warning("CWaPE %r could not be read: %s", shown, error_text(err))
         _failed_at[doc.url] = dt_util.utcnow()
+        if did_not_answer(err):
+            _failed_at[_SITE] = _failed_at[doc.url]
         return
     if terms is None:
         _LOGGER.warning("CWaPE %r gives no household network rates", shown)

@@ -45,8 +45,8 @@ Commune list discovery: scrape the dropdown on
 ``/nl-be/drinkwater/tarieven`` (700+ ``<option>`` entries with GUID
 values).
 
-Comforttarief is exactly ``2 ×`` the basistarief by VMM mandate; we
-materialise it.
+Comforttarief is exactly ``2 ×`` the basistarief by VMM mandate, and a
+page that prints another is refused.
 """
 
 from __future__ import annotations
@@ -56,20 +56,23 @@ import logging
 import re
 
 import aiohttp
-from bs4 import BeautifulSoup
 
 from ..const import REGION_FLANDERS
 from ._flanders import build_flanders_tariff
-from ._html import dropdown_options, fetch_html
+from ._html import dropdown_options, fetch_html, parse_page
 from ._pdf import USER_AGENT, _http_error, _read_text_capped, error_text, memoised_text, to_float
 from .base import (
+    CardNotPublished,
     CommuneOption,
     ExtractorError,
+    PageNotFound,
     TransientFetchError,
     WaterExtractor,
     WaterTariff,
     belgian_today,
     carry_prior_year_card,
+    newest_published,
+    refuse_a_dropped_commune,
     vat_from_pair,
 )
 
@@ -79,12 +82,16 @@ UTILITY_ID = "de_watergroep"
 LABEL = "De Watergroep"
 
 
-class UnshowableLeg(ExtractorError):
+class UnshowableLeg(CardNotPublished):
     """The page prints a sentence where a saneringsbijdrage should be.
 
-    Its own failure type because it is the one failure the per-commune
-    fetch can answer with the operator default: the page is there and
-    current, it just will not show one commune's number today.
+    A new year's card comes up like that before the communes have set
+    theirs, the 2027 one on 23 December 2026, and until 31 March last
+    year's stands in for it as for one that is not out at all.
+
+    Its own failure type because after that the per-commune fetch can
+    answer it with the operator default: the page is there and current, it
+    just will not show one commune's number today.
     """
 
 
@@ -114,6 +121,11 @@ _ZUIVERING_RE = re.compile(
     r"Zuivering\s+van\s+afvalwater\s*€\s*([\d]+,\d{3,5})",
     re.IGNORECASE,
 )
+# The first row of the comforttarief table, below the basistarief ones.
+_COMFORT_RE = re.compile(
+    r"Comforttarief\s+per\s+m³\s+Waterverbruik\s+drinkwater\s*€\s*([\d]+,\d{3,5})",
+    re.IGNORECASE,
+)
 
 # What De Watergroep prints in place of an amount it cannot render. It is
 # a statement that the number is unavailable, not that the leg is free,
@@ -137,9 +149,10 @@ _ZUIVERING_UNAVAILABLE_RE = re.compile(
 # The whitespace after an optional minus belongs to the minus. Read as two
 # free runs around it, a run of whitespace with no "€" after it was split
 # every way in turn, the square of its length, as inasep._CVD_RE says.
+# The 2025 card has a space before the closing bracket: "(incl. € 53 )".
 _FIXED_LEGS = ("Waterverbruik drinkwater", "Afvoer van afvalwater", "Zuivering van afvalwater")
 _FIXED_ROW_RE_FMT = (
-    r"{label}\s*(?:-\s*)?€\s*(\d+(?:,\d+)?)\s*\(incl\.\s*(?:-\s*)?€\s*(\d+(?:,\d+)?)\)"
+    r"{label}\s*(?:-\s*)?€\s*(\d+(?:,\d+)?)\s*\(incl\.\s*(?:-\s*)?€\s*(\d+(?:,\d+)?)\s*\)"
 )
 
 
@@ -172,6 +185,9 @@ def _fixed_terms(text: str, before: int) -> tuple[float, float, float]:
     return terms[0], terms[1], vat
 
 
+_NEXT_BLOCK_RE = re.compile("Basistarief per liter|Comforttarief")
+
+
 def _basis_per_m3_block(text: str) -> tuple[str, int] | None:
     """Return the slice of ``text`` belonging to the Basistarief per m³ table, and where it starts.
 
@@ -191,15 +207,13 @@ def _basis_per_m3_block(text: str) -> tuple[str, int] | None:
         start = text.find("Basistarief per m³", pos)
         if start < 0:
             return None
-        next_markers = (
-            text.find("Basistarief per liter", start + 1),
-            text.find("Comforttarief", start + 1),
-        )
-        end = min((m for m in next_markers if m > 0), default=len(text))
+        marker = _NEXT_BLOCK_RE.search(text, start)
+        end = len(text) if marker is None else marker.start()
         block = text[start:end]
         if "Waterverbruik drinkwater" in block:
             return block, start
-        pos = start + 1
+        # An anchor repeated inside the block ends where it does.
+        pos = end
 
 
 def parse_commune_tariff(
@@ -226,7 +240,7 @@ def parse_commune_tariff(
 
     Drinkwater stays required: without it there is no tariff at all.
     """
-    soup = BeautifulSoup(html, "html.parser")
+    soup = parse_page(html)
     text = soup.get_text(" ", strip=True)
     found = _basis_per_m3_block(text)
     if found is None:
@@ -266,6 +280,12 @@ def parse_commune_tariff(
         legs[leg] = to_float(match.group(1))
     san_gem = legs["gemeentelijke"]
     san_bov = legs["bovengemeentelijke"]
+    printed = _COMFORT_RE.search(text, block_start)
+    comfort = to_float(printed.group(1)) if printed else 2.0 * basis
+    if abs(comfort - 2.0 * basis) > 0.01:
+        raise ExtractorError(
+            f"De Watergroep comfort rate {comfort} is not 2x the basis {basis} (VMM rule)"
+        )
     vastrecht, korting, vat = _fixed_terms(text, block_start)
 
     return build_flanders_tariff(
@@ -274,7 +294,7 @@ def parse_commune_tariff(
         publication_label=f"De Watergroep tarieven {year} ({commune_label})",
         source_url=COMMUNE_DETAIL_URL_FMT.format(year=year),
         basis=basis,
-        comfort=2.0 * basis,  # VMM-mandated 2× rule
+        comfort=comfort,
         vastrecht=vastrecht,
         korting=korting,
         vat_rate=vat,
@@ -302,6 +322,9 @@ async def fetch(session: aiohttp.ClientSession) -> WaterTariff:
     return await _newest_commune_card(session, _DEFAULT_COMMUNE_GUID, _DEFAULT_COMMUNE_LABEL)
 
 
+# A tag, to tell an answer that is markup alone from one that says something.
+_TAG_RE = re.compile(r"<[^<>]*+>")
+
 # The year switcher in the answer marks the tab it served, whichever year
 # the URL asked for.
 _SERVED_YEAR_RE = re.compile(
@@ -324,17 +347,17 @@ def _served_year(text: str, asked: int) -> int:
 
 
 async def _fetch_commune_ajax(
-    session: aiohttp.ClientSession, commune: str, year: int | None = None
+    session: aiohttp.ClientSession, commune: str, year: int
 ) -> tuple[str, int]:
     """GET the UpdateDetailTariefJaar AJAX response for ``commune``.
 
     Returns the response body and the year it carries: the one its
-    active tab names, or failing that the one the URL asked for. Raised
-    errors are :class:`ExtractorError`; the caller decides what to
-    label the parsed tariff with.
+    active tab names, or failing that the one the URL asked for. Raises
+    :class:`CardNotPublished` for a year the endpoint has nothing for: a
+    404, or an answer with no text in it, which is what it gave for 2027
+    until 23 December 2026.
     """
-    target = year or belgian_today().year
-    url = COMMUNE_DETAIL_URL_FMT.format(year=target)
+    url = COMMUNE_DETAIL_URL_FMT.format(year=year)
 
     async def read() -> str:
         try:
@@ -367,68 +390,45 @@ async def _fetch_commune_ajax(
             session.cookie_jar.clear(lambda cookie: cookie.key == "dwg_l")
 
     # The commune is not in the URL, so the memo key carries it.
-    text = await memoised_text(f"{url}#dwg_l={commune}", read)
-    if not text.strip() or "Basistarief" not in text:
-        raise ExtractorError(
-            f"De Watergroep returned an empty body for commune {commune!r} "
-            "(probably an invalid GUID)"
-        )
-    return text, _served_year(text, target)
-
-
-async def _commune_card(
-    session: aiohttp.ClientSession, commune: str, label: str, target: int, year: int | None = None
-) -> WaterTariff:
-    text, served = await _fetch_commune_ajax(session, commune, year)
-    tariff = await asyncio.to_thread(parse_commune_tariff, text, year=served, commune_label=label)
-    return carry_prior_year_card(tariff, target)
+    try:
+        text = await memoised_text(f"{url}#dwg_l={commune}", read)
+    except PageNotFound as err:
+        raise CardNotPublished(f"De Watergroep has no {year} tariff page") from err
+    if "Basistarief" not in text:
+        if not _TAG_RE.sub("", text).strip():
+            raise CardNotPublished(
+                f"De Watergroep has nothing for {year} and commune {commune!r} "
+                "(not published, or an invalid GUID)"
+            )
+        raise ExtractorError(f"De Watergroep's {year} answer for {commune!r} holds no tariff")
+    return text, _served_year(text, year)
 
 
 async def _newest_commune_card(
     session: aiohttp.ClientSession, commune: str, label: str
 ) -> WaterTariff:
-    """This year's card for ``commune``, or last year's until 31 March.
+    """This year's card for ``commune``, or last year's until 31 March while
+    the endpoint has none for this year or not all of it."""
 
-    In January the endpoint for the new year can fail outright until the
-    card is published; last year's endpoint still answers, and its card
-    stands in like every other utility's prior-year fallback.
-    """
-    target = belgian_today().year
-    try:
-        return await _commune_card(session, commune, label, target)
-    except TransientFetchError:
-        raise
-    except ExtractorError as err:
-        # A commune's current card that will not show a leg goes to
-        # fetch_for_commune, which serves the current default card. Its own
-        # last year's card would stand only until 31 March and then sit
-        # there stale, a retry fetching the same thing. The default commune
-        # has nothing else to fall back to, so it keeps last year's card.
-        if isinstance(err, UnshowableLeg) and commune != _DEFAULT_COMMUNE_GUID:
-            raise
-        # The kind of failure only: the message can name the commune, and
-        # nothing scrubs this line the way the coordinator scrubs what it
-        # logs.
-        _LOGGER.info(
-            "De Watergroep %d card unavailable (%s); trying %d",
-            target,
-            type(err).__name__,
-            target - 1,
-        )
-        return await _commune_card(session, commune, label, target, year=target - 1)
+    async def card(year: int) -> WaterTariff:
+        text, served = await _fetch_commune_ajax(session, commune, year)
+        return await asyncio.to_thread(parse_commune_tariff, text, year=served, commune_label=label)
+
+    return carry_prior_year_card(await newest_published(LABEL, card), belgian_today().year)
 
 
 async def fetch_for_commune(session: aiohttp.ClientSession, commune: str) -> WaterTariff:
     """Per-commune fetch via the cookie-driven UpdateDetailTariefJaar endpoint.
 
-    A commune whose page cannot show one of its saneringsbijdragen is
-    served the operator-wide default card instead of nothing at all.
-    3660 Opglabbeek has printed "De kostprijs kan momenteel niet getoond
-    worden" for months, and refusing outright left that household unable
-    to finish setup with no way of knowing that leaving the commune blank
-    is what works. The default is a real, current De Watergroep card and
-    across all 699 communes it is 0.43 EUR a year out on average; for
-    Opglabbeek in particular it is the figure the bill was calculated at.
+    A commune whose page cannot show one of its saneringsbijdragen, once
+    last year's card no longer stands in for it, is served the
+    operator-wide default card instead of nothing at all. 3660 Opglabbeek
+    has printed "De kostprijs kan momenteel niet getoond worden" for
+    months, and refusing outright left that household unable to finish
+    setup with no way of knowing that leaving the commune blank is what
+    works. The default is a real, current De Watergroep card and across
+    all 699 communes it is 0.43 EUR a year out on average; for Opglabbeek
+    in particular it is the figure the bill was calculated at.
 
     The label says which commune the card is really for, so the swap is
     visible on the entity and in diagnostics rather than silent, and only
@@ -446,6 +446,11 @@ async def fetch_for_commune(session: aiohttp.ClientSession, commune: str) -> Wat
             err,
             _DEFAULT_COMMUNE_LABEL,
         )
+    except CardNotPublished:
+        # An id De Watergroep dropped from its list, eight of them in
+        # December 2026, gets the same empty answer as a year not out yet.
+        await refuse_a_dropped_commune(LABEL, list_communes(session), commune)
+        raise
     return await _newest_commune_card(session, _DEFAULT_COMMUNE_GUID, _DEFAULT_COMMUNE_LABEL)
 
 

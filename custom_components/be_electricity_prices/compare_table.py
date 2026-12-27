@@ -33,15 +33,16 @@ wording change cannot touch a bill.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
-from datetime import datetime
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 from typing import Any
 
 from homeassistant.util import dt as dt_util
 
 from .const import SOLAR_REGIME_COMPENSATION, SOLAR_REGIME_INJECTION
 from .markdown_text import escape_markdown
+from .year_gaps import YTD_NO_CARD, YTD_NO_INDEX
 
 
 def _populate_charts(
@@ -138,6 +139,87 @@ class IndexGaps:
         return self.load or self.solar
 
 
+# What a contract's year so far lacks where it is left out: a card of one of
+# its months, the index one settles on, or, for every contract but the
+# household's own, a meter history that covers the year. Or, for all of them
+# and until it is asked again, an answer of the recorder.
+YTD_METERS = "meters"
+YTD_UNREAD = "unread"
+
+_YTD_GAPS = {
+    YTD_NO_CARD: (
+        "the card of one of this year's months is in no archive your entry "
+        "reads, could not be read just now, or has no price for your home"
+    ),
+    YTD_NO_INDEX: (
+        "a month of it settles on day-ahead prices or a Synergrid profile that "
+        "are not held here, or on a formula its card does not print (an ENTSO-E "
+        "key or the keyless setting usually brings in the day-ahead of the last "
+        "months only)"
+    ),
+    YTD_METERS: (
+        "an earlier contract this year read other meter sensors or ran on "
+        "another kind of meter (analog or digital)"
+    ),
+}
+# The two that belong to a contract, tagged on its row. The meters are the
+# household's, so the table says that once under the rows.
+_YTD_TAGS = {YTD_NO_CARD: "`NO CARD`", YTD_NO_INDEX: "`NO INDEX`"}
+
+
+# Said once, for the household's own year and the others alike.
+_YTD_NOT_READ = (
+    "no year to date is shown, as Home Assistant's recorder did not answer for "
+    "your meters: try again later"
+)
+
+
+def _ytd_left_out(gap: str, label: str = "") -> str:
+    """Why the year to date of ``label``, a contract quoted on its own, or of
+    every other contract, is left out, for a page's note."""
+    whose = f"{label}'s" if label else "the alternatives'"
+    return f"{whose} year to date is left out, as {_YTD_GAPS[gap]}"
+
+
+# The household's own is its sensor's figure, shown where a month of it stands
+# on something else and left out where days of it are on no bill
+# (``compare_year._YearMixin.own_year``).
+_OWN_YTD_STANDS_IN = {
+    YTD_NO_CARD: (
+        "your own year to date bills at least one month on another month's "
+        "card, as its sensor does, since that month's own is in no archive your "
+        "entry reads, or could not be read just now"
+    ),
+    YTD_NO_INDEX: (
+        "your own year to date bills at least one month at another index than "
+        "its own, as its sensor does, since that month settles on day-ahead "
+        "prices or a Synergrid profile your entry does not hold, or on a "
+        "formula its card does not print, or since your net on compensation is "
+        "spread on that profile"
+    ),
+}
+_OWN_YTD_LEFT_OUT = {
+    YTD_NO_CARD: (
+        "your own year to date is left out, as at least one month of it could "
+        "not be billed: its card is missing, could not be read or has no price "
+        "for your home"
+    ),
+    YTD_NO_INDEX: (
+        "your own year to date is left out, as a day or more of it settles on "
+        "day-ahead prices that your entry does not hold, and its sensor's "
+        "figure lacks it too (a key typed on this page prices the alternatives "
+        "only), or as compensation picked on this page nets on a Synergrid "
+        "profile that is not held here"
+    ),
+}
+
+
+def _own_year_note(gap: str, *, shown: bool) -> str:
+    """What the household's own year to date stands on for want of ``gap``, or
+    why it is not ``shown``."""
+    return (_OWN_YTD_STANDS_IN if shown else _OWN_YTD_LEFT_OUT)[gap]
+
+
 @dataclass(frozen=True)
 class RankedRow:
     """One line of the ranking, already priced or explicitly not.
@@ -173,8 +255,9 @@ class RankedRow:
     # The card prices a direct-debit payer differently and the entry holds no
     # answer, because the household's own card never asks, so the row is
     # priced as not paying by direct debit. On Mega Smart Fixed in Wallonia,
-    # whose ristourne goes to a direct-debit payer alone, that is about 429 EUR
-    # a year too dear, and the row says so rather than ranking on a guess.
+    # whose ristourne went to a direct-debit payer alone up to September 2026,
+    # that was about 429 EUR a year too dear, and the row says so rather than
+    # ranking on a guess.
     direct_debit_assumed: bool = False
     # The card names an index weighted by a Synergrid profile that was not
     # held, so its energy was priced on the plain monthly mean, or its
@@ -188,6 +271,14 @@ class RankedRow:
     # a tag: the cause is the household's, so the table says it once under the
     # rows, and keeps the fact with a stored ranking to say it there too.
     day_ahead_missing: bool = False
+    # The card bills each slot at the day-ahead price, so the row holds the
+    # prices of the day it was ranked for a whole year.
+    dynamic: bool = False
+    # What the row's year to date lacks (``YTD_NO_CARD``, ``YTD_NO_INDEX``,
+    # ``YTD_METERS`` or ``YTD_UNREAD``) where the pass left it out, "" where it
+    # filled it or was not asked. Beside a figure, which is the household's own
+    # row alone, what a month of it stands on something else for want of.
+    ytd_gap: str = ""
 
 
 @dataclass(frozen=True)
@@ -210,6 +301,10 @@ class DailyCompare:
     edited since reloads the entry with the same supplier and contract, and
     re-prices both sides or moves the household to another group of
     candidates.
+
+    ``basis`` is the volume the rows were priced on and where it came from
+    (``_ranking_basis``): a home with no meter wired is ranked on the default
+    3.500 kWh, which nothing else in the ranking says.
     """
 
     rows: tuple[RankedRow, ...]
@@ -218,6 +313,15 @@ class DailyCompare:
     total: int
     ran_at: datetime
     inputs: str = ""
+    basis: str = ""
+
+    @property
+    def current_rows(self) -> tuple[RankedRow, ...]:
+        """The rows, without the year-to-date figures of a year now over: they
+        are shown as this year's so far, and on 1 January the night's are not."""
+        if dt_util.as_local(self.ran_at).year == dt_util.now().year:
+            return self.rows
+        return tuple(replace(row, ytd=None, ytd_gap="") for row in self.rows)
 
     @property
     def cheapest(self) -> RankedRow | None:
@@ -292,9 +396,48 @@ def _no_day_ahead(own: bool, others: bool) -> str:
     return f"{note}, your own contract's included" if own else note
 
 
+def _signing_note(month: date) -> str:
+    """What the own side of a quote or a ranking lacks while the card its
+    contract was signed on cannot be read. Not what stands in for it, which is
+    this month's card, the signing month's where only the day's was not read,
+    or the prices typed off the contract."""
+    return (
+        f"the card of {month:%m/%Y}, on which your contract was signed, could "
+        "not be read just now, so your own contract is priced without it: try "
+        "again later"
+    )
+
+
+def _ranking_basis(
+    household: Mapping[str, str], *, metered: bool, unread: date | None = None
+) -> str:
+    """The volume a ranking is priced on, as the one-off quote states it.
+
+    ``household`` is the household half of the quote's placeholders,
+    ``metered`` whether any consumption was read for this year and ``unread``
+    the signing month whose card could not be (``signing_card_not_read``).
+    """
+    basis = (
+        f"Priced on a year of {household['annual_kwh']} kWh consumed "
+        f"({household['consumption_source']})."
+    )
+    if household["solar_note"]:
+        note = household["solar_note"]
+        basis += f" {note[0].upper()}{note[1:]}."
+    if not metered:
+        basis += (
+            " No consumption is read for this year, so a YTD figure holds fees alone."
+        )
+    if unread is not None:
+        note = _signing_note(unread)
+        basis += f" {note[0].upper()}{note[1:]}."
+    return basis
+
+
 def _ranking_table(
     rows: Sequence[RankedRow],
     *,
+    basis: str = "",
     deferred: int = 0,
     ran_at: datetime | None = None,
 ) -> str:
@@ -333,7 +476,7 @@ def _ranking_table(
     # for the same reason: a ranking that does not show you where you
     # currently sit cannot answer either question.
     own = next((r.annual for r in priced if r.is_own), None)
-    out: list[str] = []
+    out: list[str] = [basis, ""] if basis else []
     for n, row in enumerate(priced, 1):
         annual = row.annual if row.annual is not None else 0.0
         line = f"{n}. {_eur(annual)} EUR - {row.label}"
@@ -352,6 +495,8 @@ def _ranking_table(
             line += f" · {'+' if delta > 0 else ''}{_eur(delta)}"
         if row.ytd is not None:
             line += f" · YTD {_eur(row.ytd)}"
+        elif row.ytd_gap in _YTD_TAGS:
+            line += f" · YTD {_YTD_TAGS[row.ytd_gap]}"
         if row.read_by_ocr:
             line += " `OCR`"
         if row.feed_in_uncredited:
@@ -366,6 +511,16 @@ def _ranking_table(
         out.append(
             f"{_PROVISIONAL} a provisional price: its card is indexed on the "
             "running month or quarter, which may still move it."
+        )
+    if any(row.dynamic for row in priced):
+        mine = any(row.is_own and row.dynamic for row in priced)
+        out.append("")
+        out.append(
+            "A contract billed at the day-ahead price of each hour"
+            f"{', yours included,' if mine else ''} holds the prices known "
+            "on the day of this ranking for the whole year, so its figure moves "
+            "from one day to the next. The one-off quote prices it on the past "
+            "year's day-ahead prices once those are held."
         )
     if any(row.feed_in_uncredited for row in priced):
         out.append("")
@@ -398,6 +553,23 @@ def _ranking_table(
         )
         out.append("")
         out.append(f"{note[0].upper()}{note[1:]}.")
+    left_out = {row.ytd_gap for row in priced if row.ytd is None}
+    for gap, tag in _YTD_TAGS.items():
+        if gap in left_out:
+            out.append("")
+            out.append(f"{tag} no year-to-date figure: {_YTD_GAPS[gap]}.")
+    for gap, note in (
+        (YTD_METERS, _ytd_left_out(YTD_METERS)),
+        (YTD_UNREAD, _YTD_NOT_READ),
+    ):
+        if gap in left_out:
+            out.append("")
+            out.append(f"{note[0].upper()}{note[1:]}.")
+    for row in priced:
+        if row.is_own and row.ytd_gap in _YTD_TAGS:
+            note = _own_year_note(row.ytd_gap, shown=row.ytd is not None)
+            out.append("")
+            out.append(f"{note[0].upper()}{note[1:]}.")
 
     if unpriced:
         out.append("")
@@ -408,8 +580,8 @@ def _ranking_table(
     if deferred:
         out.append("")
         out.append(
-            f"{deferred} more not priced yet - reopen to finish; "
-            "the slowest cards are left for last."
+            f"{deferred} more not priced yet. Tick the box to go on: the cards "
+            "read so far are kept, and the slowest are left for last."
         )
     if ran_at is not None:
         # A stored ranking has to date itself. Tariff cards move about once a
@@ -473,7 +645,9 @@ def _whatif_note(
         # Typed volumes blank the year-to-date rows on their own, without
         # any regime change, so the sentence that explains the blank rows
         # cannot hang off the regime having moved.
-        return f"{base_note}{_VOLUMES_CLAUSE}".lstrip() if volumes_typed else base_note
+        if not volumes_typed:
+            return base_note
+        return f"{base_note}.{_VOLUMES_CLAUSE}" if base_note else _VOLUMES_CLAUSE[1:]
     note = (
         f"what-if: both sides quoted on the {_regime_label(regime)} "
         f"(your entry is on the {_regime_label(stored_regime)})."
@@ -499,6 +673,20 @@ def _whatif_note(
             "prosumer fee is included and the figure is that much too low."
         )
     return note + " Your entry is unchanged."
+
+
+def _unpriced_reason(snapshot: Any, spot: float | None) -> str:
+    """Why the alternative of a quote has no price: the day-ahead it is billed
+    at was not held nor fetched, or its card did not add up to one."""
+    from .providers._rates import DynamicRates, SpotMonthlyRates
+
+    if spot is None and isinstance(snapshot.energy, (DynamicRates, SpotMonthlyRates)):
+        return (
+            "no day-ahead price was available for the alternative, which is "
+            "billed at it: enter an ENTSO-E token, tick the box to go without "
+            "one, or try again later"
+        )
+    return "the alternative could not be priced from its card"
 
 
 def _vintage_note(
@@ -552,7 +740,7 @@ def _day_ahead_note(snapshot: Any, label: str, *, year: bool = False) -> str:
     published, for twelve months: Engie Dynamic against a fixed card was 72
     EUR a year dearer on a day at November 2026's level and 521 cheaper on one
     at April's. A month-indexed side holds the month so far, the period its
-    card bills. Its "per kWh now" figure is the one the year is priced at.
+    card bills. Its "price per kWh" figure is the one the year is priced at.
     """
     from .providers._rates import DynamicRates, SpotMonthlyRates
 
@@ -620,10 +808,10 @@ def _card_caveats(
     # A card whose rate IS the delivery month's index prints one computed from
     # an EARLIER month's and says so, worth 8,1% under in May and 15,4% over
     # in February on the energy leg of the 2026 cards. Most print the previous
-    # month's; Ecofix's Flexy prints one to three months back. Only the entry's own
-    # side is ever re-resolved against the current month, and only when it has
-    # an ENTSO-E key: _cohort_energy_leg returns None for any other contract,
-    # by design, since an alternative has no signing history to price at. The
+    # month's; Ecofix's Flexy prints one to three months back. The entry's own
+    # side is resolved against the running month when it has a day-ahead
+    # source (``_month_indexed_leg``), and any other when the page holds every
+    # day of it so far (``compare_household._on_running_month``). The
     # refreshed leg comes back as SpotMonthlyRates and so carries no
     # month_indexed flag, which is what keeps this off a side that did get it.
     # Bolt's variable card is the same on the quarter, and its refreshed leg

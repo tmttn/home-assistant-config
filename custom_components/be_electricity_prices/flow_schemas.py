@@ -91,6 +91,7 @@ from .const import (
     CONF_CUSTOM_INJECTION_BASE,
     CONF_CUSTOM_INJECTION_CURRENT,
     CONF_CUSTOM_INJECTION_FACTOR,
+    CONF_CUSTOM_SUPPLIER,
     CONF_CUSTOM_TAX_ENERGY_CONTRIBUTION,
     CONF_CUSTOM_TAX_FEDERAL_EXCISE,
     CONF_CUSTOM_TAX_REGION_CONNECTION_FEE,
@@ -236,13 +237,14 @@ def _contract_schema(
 # blanked one exactly like the signing-rate step does, or the value can be set
 # but never cleared, and 0.11.40/0.11.41 briefly shipped these boxes with a
 # 0.0 default, so entries edited in that window hold a billed zero with no
-# route out of it.
+# route out of it. The typed card's supplier is dropped the same way.
 #
 # One tuple per step. Each step pops its own boxes, shown or not (a box a meter
 # or mode change hid is stale), and never the other step's: popping every
 # absent key made the network step throw away the energy split the step
 # before had just stored.
 _CUSTOM_ENERGY_FALLBACK_KEYS: tuple[str, ...] = (
+    CONF_CUSTOM_SUPPLIER,
     CONF_CUSTOM_ENERGY_PEAK,
     CONF_CUSTOM_ENERGY_OFFPEAK,
     CONF_CUSTOM_ENERGY_EXCLUSIVE_NIGHT,
@@ -631,7 +633,7 @@ async def _validate_entsoe_key(hass: HomeAssistant, api_key: str) -> str | None:
     TimeSeries counts as a rejection, not as unreachable, unless it reads
     "No matching data": parse_day_ahead_xml raises EntsoeAuthError for
     the others, so they land on ``"invalid_api_key"`` and keep the user
-    on the form. A no-data answer is EntsoeNoDataError, an EntsoeError,
+    on the form. A no-data answer is a plain EntsoeError,
     so it lands on ``"cannot_connect"``: ENTSO-E answered without saying
     anything about the key. A 24h window anchored on yesterday keeps that
     rare, since the BE bidding zone does not go a full local day with no

@@ -46,6 +46,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from .annual_volume import entry_annual_injection_kwh, entry_annual_kwh
 from .cohort import (
     _cohort_legs,
     _effective_snapshot_for_month,
@@ -55,7 +56,6 @@ from .cohort import (
 )
 from .const import (
     CONF_CONTRACT,
-    CONF_CONTRACT_START_DATE,
     CONF_DSO,
     CONF_DSO_TARIFF_MODE,
     CONF_METER,
@@ -69,18 +69,11 @@ from .const import (
     SOLAR_REGIME_INJECTION,
 )
 from .day_night import day_start_for
-from .fees import (
-    FirstYearVolume,
-    _welcome_credit_eur,
-    first_year_net_kwh,
-    grants_a_welcome_credit,
-    in_first_contract_year,
-    lump_held_to_first_year,
-    window_energy_rate,
-)
+from .fees import minimum_fee_share
 from .first_year import first_year_charges, first_year_volume
 from .injection import (
     _historical_injection_rate,
+    _injection_replays_hourly_spot,
 )
 from .meter_daily import _resolve_daily_kwh
 from .month_registers import walking_registers
@@ -95,12 +88,8 @@ from .providers.base import (
     SupplierExtractor,
     SupplierSnapshot,
 )
-from .signing_month import _parse_iso_date
-from .snapshot_resolve import (
-    entry_annual_injection_kwh,
-    entry_annual_kwh,
-    meter_segment,
-)
+from .signing_month import credited_from, loyal_since, lump_due_by
+from .snapshot_resolve import meter_segment
 from .spot_stats import (
     _bucket_by_local_month,
     _day_register_weights,
@@ -114,6 +103,15 @@ from .synergrid import (
     RlpWeights,
     SppWeights,
 )
+from .welcome_credit import (
+    CreditTally,
+    FirstYearVolume,
+    _welcome_credit_eur,
+    first_year_net_kwh,
+    grants_a_welcome_credit,
+    lump_held_to_first_year,
+    window_energy_rate,
+)
 from .ytd_energy import (
     _record_network,
     _warn_month_dropped,
@@ -126,6 +124,7 @@ from .ytd_legs import (
     _ytd_capacity,
     _ytd_prosumer,
     _ytd_static_fees,
+    metered_span,
 )
 
 # Which hour stands for each meter register when a card prints one feed-in rate
@@ -158,9 +157,19 @@ def window_welcome_credit(
     The one place the leaf's arguments are read off a walk, for the bill and
     for the month's share of the year's credit (``coordinator_costs``).
     """
+    consumed = stats.get("consumption_ytd_kwh", 0.0)
+    credited_kwh = stats.get("credit_consumption_kwh", 0.0)
+    net = partial(
+        first_year_net_kwh,
+        window_consumption_kwh=consumed,
+        window_injection_kwh=stats.get("injection_ytd_kwh", 0.0),
+        compensation=(
+            entry.data.get(CONF_SOLAR_REGIME, "none") == SOLAR_REGIME_COMPENSATION
+        ),
+    )
     return _welcome_credit_eur(
         signing,
-        _parse_iso_date(entry.data.get(CONF_CONTRACT_START_DATE)),
+        credited_from(entry),
         window_start,
         end,
         eligible,
@@ -169,34 +178,25 @@ def window_welcome_credit(
         # consommation nette d'electricite"), and the accrual inside places it
         # in the window; passing the year-to-date volume instead billed it on
         # whatever share of a year had gone by.
-        first_year_net_kwh(
-            entry_annual_kwh(entry),
-            stats.get("consumption_ytd_kwh", 0.0),
-            stats.get("injection_ytd_kwh", 0.0),
-            compensation=(
-                entry.data.get(CONF_SOLAR_REGIME, "none") == SOLAR_REGIME_COMPENSATION
-            ),
-        ),
+        net(entry_annual_kwh(entry)),
         # What a percentage credit is a percentage of, and what a volume of
         # free energy is worth: the rate this contract really billed in the
         # window's first-year days, blended across whatever registers and
         # hours it drew. The whole window's rate took in the months before the
         # start, so a September signing's months summed to less than its year.
-        window_energy_rate(
-            stats.get("credit_energy_component_eur", 0.0),
-            stats.get("credit_consumption_kwh", 0.0),
-        )
-        if stats.get("credit_consumption_kwh", 0.0) > 0.0
-        else window_energy_rate(
-            stats.get("energy_component_ytd_eur", 0.0),
-            stats.get("consumption_ytd_kwh", 0.0),
-        ),
+        window_energy_rate(stats.get("credit_energy_component_eur", 0.0), credited_kwh)
+        if credited_kwh > 0.0
+        else window_energy_rate(stats.get("energy_component_ytd_eur", 0.0), consumed),
         # A year of SOLD export for a first-year feed-in bonus, zero off the
         # injection regime or without a measured year of it.
         first_year_injection_kwh=entry_annual_injection_kwh(entry),
         # Both volumes above estimate a first year still running; once it has
         # closed, what it metered is the volume and stays it.
         metered=metered,
+        # A percentage comes off the kWh those days drew, which no estimate
+        # of a year stands in for.
+        drawn_kwh=net(credited_kwh),
+        due_by=lump_due_by(entry, end),
     )
 
 
@@ -379,12 +379,12 @@ async def _compute_current_year_cost(
     # Dispatch on the EFFECTIVE energy leg. A variable contract with a start
     # date re-prices its signing cohort to a SpotMonthlyRates leg, which bills
     # on the monthly-mean hourly path rather than the variable static daily
-    # path. _cohort_legs leaves the energy leg None for the compare flow, so
-    # the current card's kind stands, and for a contract without a start
-    # date unless its card is month indexed and the entry has a key: that
-    # card is re-priced on the monthly mean too (_month_indexed_leg). The
-    # per-month walk resolves the same cohort leg through
-    # _effective_snapshot_for_month, so dispatch and per-month pricing agree.
+    # path. So does a month-indexed card with no signing cohort, where the
+    # entry has a day-ahead source (_month_indexed_leg) or a comparison
+    # quotes the card (month_index_leg). _cohort_legs leaves the energy leg
+    # None for any other, and the current card's kind stands. The per-month
+    # walk resolves the same cohort leg through _effective_snapshot_for_month,
+    # so dispatch and per-month pricing agree.
     cohort = await _cohort_legs(
         hass, session, extractor, contract, region, entry, snapshot
     )
@@ -433,9 +433,9 @@ async def _compute_current_year_cost(
     # that year's charges, walked by this same bill wherever the lump lands.
     signing_snapshot = await lump_held_to_first_year(
         signing_snapshot,
-        _parse_iso_date(entry.data.get(CONF_CONTRACT_START_DATE)),
+        credited_from(entry),
         window_start,
-        end,
+        lump_due_by(entry, end),
         partial(
             first_year_charges,
             hass,
@@ -470,6 +470,7 @@ async def _compute_current_year_cost(
         meter=meter,
         cached_only=cached_only,
         snapshot_raw=snapshot_raw,
+        owed_share=minimum_fee_share(entry, end, signing_snapshot),
     )
     prosumer_ytd = await _ytd_prosumer(
         hass,
@@ -524,13 +525,11 @@ async def _compute_current_year_cost(
         """The window's bill: energy plus fees, less any welcome credit.
 
         Every branch below returns through here. This function prices a window
-        four different ways (per hour on a dynamic, spot-monthly or TOU /
-        night-circuit contract, per day otherwise) and falls back to a
-        fees-only floor in four more places, and a credit applied on one of
-        those is a credit missing from the other seven.
+        per hour or per day and falls back to a fees-only floor on each, and a
+        credit applied on one of those is a credit missing from the others.
 
-        Own contract and candidate alike, on the entry's own start date. The
-        compare page walks this function for a contract the household never
+        Own contract and candidate alike, from the same day
+        (``credited_from``). The compare page walks this function for a contract the household never
         signed, and the question that column answers is what THIS year would
         have cost on it, signed when the household signed its own; a welcome
         credit is part of that answer. Crediting the own row and not the
@@ -588,85 +587,28 @@ async def _compute_current_year_cost(
         # walk settled that comparison (ytd_energy._record_network): the
         # fees-only floor has no draws to bill gross.
         rebate = stats.get("network_cap_rebate_eur", 0.0)
-        return energy + fees - credit - rebate
+        # What the card takes off the energy cost of a customer it keeps, on
+        # the days walked. Absent from the fees-only floor, which charged none.
+        loyalty = stats.get("loyalty_discount_eur", 0.0)
+        return energy + fees - credit - rebate - loyalty
 
-    # Dynamic contracts replay historical hourly ENTSO-E spots so each
-    # past kWh hits its actual factor*spot+base rate. Caller passes the
-    # spot cache (the coordinator persists it between runs); an hour the
-    # cache cannot price still gets its network and tax legs.
-    if isinstance(eff_energy, DynamicRates):
-        # An empty spot cache is not a reason to bill nothing. Every hour still
-        # carries a network and a tax leg, so pass {} rather than bailing to the
-        # fees floor and let the replay price those and drop the energy term
-        # alone (same rule the per-hour gap follows).
-        dyn_energy = await _ytd_hourly_energy(
-            hass,
-            session,
-            extractor,
-            snapshot,
-            entry,
-            today,
-            window_start=window_start,
-            window_end=window_end,
-            contract=contract,
-            meter=meter,
-            breakdown=stats,
-            historical_spots=historical_spots or {},
-            spot_quarters=spot_quarters,
-            spp_weights=spp_weights,
-            rlp_weights=rlp_weights,
-            rlp_index_weights=rlp_index_weights,
-            cached_only=cached_only,
-            snapshot_raw=snapshot_raw,
+    # Per-hour billing is required on a dynamic leg, which replays each hour at
+    # its own spot, and on a spot-monthly one, which bills it at its delivery
+    # month's mean; when the supplier's energy rates vary by hour (TOU + Impact
+    # energy contracts); when the DSO bills per Impact band (PIC / MEDIUM / ECO
+    # change with hour-of-day); or for an exclusive_night meter (its energy +
+    # distribution use the dedicated exclusive-night rates, which the static
+    # per-day branch's single/peak/offpeak breakdowns don't carry, so without
+    # this it would bill the YTD at the day rate while the live sensor uses the
+    # cheaper exclusive-night rate). All go through the same hourly path, which
+    # routes the meter through compute_breakdown.
+    if (
+        isinstance(
+            eff_energy, (DynamicRates, SpotMonthlyRates, TimeOfUseRates, ImpactRates)
         )
-        if dyn_energy is None:
-            return _bill(0.0)
-        return _bill(dyn_energy)
-
-    # Spot-monthly contracts bill each past hour at its delivery month's mean
-    # spot (a flat rate within the month); the hourly replay threads that mean
-    # in place of the live spot and credits mean-indexed injection the same way.
-    if isinstance(eff_energy, SpotMonthlyRates):
-        monthly_energy = await _ytd_hourly_energy(
-            hass,
-            session,
-            extractor,
-            snapshot,
-            entry,
-            today,
-            window_start=window_start,
-            window_end=window_end,
-            contract=contract,
-            meter=meter,
-            breakdown=stats,
-            historical_spots=historical_spots or {},
-            spot_quarters=spot_quarters,
-            monthly_mean=True,
-            spp_weights=spp_weights,
-            rlp_weights=rlp_weights,
-            rlp_index_weights=rlp_index_weights,
-            cached_only=cached_only,
-            snapshot_raw=snapshot_raw,
-        )
-        if monthly_energy is None:
-            return _bill(0.0)
-        return _bill(monthly_energy)
-
-    # Per-hour billing is required when the supplier's energy rates
-    # vary by hour (TOU + Impact energy contracts), when the DSO bills
-    # per Impact band (PIC / MEDIUM / ECO change with hour-of-day), or
-    # for an exclusive_night meter (its energy + distribution use the
-    # dedicated exclusive-night rates, which the static per-day branch's
-    # single/peak/offpeak breakdowns don't carry, so without this it
-    # would bill the YTD at the day rate while the live sensor uses the
-    # cheaper exclusive-night rate). All go through the same hourly path,
-    # which routes the meter through compute_breakdown.
-    needs_hourly = (
-        isinstance(eff_energy, (TimeOfUseRates, ImpactRates))
         or dso_mode == DSO_MODE_IMPACT
         or meter == METER_EXCLUSIVE_NIGHT
-    )
-    if needs_hourly:
+    ):
         hourly_energy = await _ytd_hourly_energy(
             hass,
             session,
@@ -679,20 +621,23 @@ async def _compute_current_year_cost(
             contract=contract,
             meter=meter,
             breakdown=stats,
+            # An empty spot cache is not a reason to bill nothing. Every hour
+            # still carries a network and a tax leg, so pass {} rather than
+            # bailing to the fees floor and let the replay price those and drop
+            # the energy term alone (same rule the per-hour gap follows).
             historical_spots=historical_spots or {},
             spot_quarters=spot_quarters,
+            monthly_mean=isinstance(eff_energy, SpotMonthlyRates),
             spp_weights=spp_weights,
             rlp_weights=rlp_weights,
             rlp_index_weights=rlp_index_weights,
             cached_only=cached_only,
             snapshot_raw=snapshot_raw,
         )
-        if hourly_energy is None:
-            return _bill(0.0)
         # No separate feed-in term here, unlike the per-day walk below: this
         # branch holds the spot cache, so the walk itself credits a per-hour
         # formula hour by hour. Adding one would credit it twice.
-        return _bill(hourly_energy)
+        return _bill(0.0 if hourly_energy is None else hourly_energy)
 
     # The EFFECTIVE meter, not the entry's. The comparison page quotes a
     # target contract on a meter the household need not have, and the band
@@ -766,15 +711,15 @@ async def _compute_current_year_cost(
     green_component = 0.0
     # The feed-in credit taken off the bill, as the hourly walk keeps it.
     injection_credit = 0.0
-    # Over the contract's own first-year days alone, as the hourly walk keeps
-    # them: the rate a percentage welcome credit is a share of.
-    credit_start = _parse_iso_date(entry.data.get(CONF_CONTRACT_START_DATE))
-    credit_component = 0.0
-    credit_kwh = 0.0
+    uncredited = 0
+    # And the same component on the days the contract's credits are a share of,
+    # as the hourly walk keeps it.
+    tally = CreditTally(credited_from(entry), loyal_since(entry))
     netting = _NetAllocation()
-    # The DSO's half of the prosumer fee over the days the meter reported, for
+    # The DSO's half of the prosumer fee over the days the meter counted, for
     # the article 81 cap (ytd_legs._dso_prosumer_day).
     reported_prosumer = 0.0
+    counted_days = metered_span(daily_kwh)
     # A flat energy leg can still carry a monthly-indexed feed-in credit
     # (energie.be Vast). The daily walk has no spot of its own, so resolve the
     # delivery month's SPP-weighted mean here, memoised per month, and let the
@@ -806,9 +751,8 @@ async def _compute_current_year_cost(
             else total_cons * single_bd.energy
         )
         energy_component += day_component
-        if in_first_contract_year(credit_start, day):
-            credit_component += day_component
-            credit_kwh += total_cons
+        share = tally.loyalty_share(day, snap_d)
+        tally.add(day, day_component, total_cons, share)
         green_component += total_cons * renewables_eur_per_kwh(snap_d.taxes, region)
         if regime == SOLAR_REGIME_COMPENSATION:
             # Yearly net metering, per register, priced after the walk by
@@ -825,6 +769,7 @@ async def _compute_current_year_cost(
                     day_weights.get("peak"),
                     network=peak_bd.network,
                     gross_kwh=d_cons,
+                    loyalty=share * peak_bd.energy,
                 )
                 netting.add(
                     "offpeak",
@@ -833,6 +778,7 @@ async def _compute_current_year_cost(
                     day_weights.get("offpeak"),
                     network=offpeak_bd.network,
                     gross_kwh=n_cons,
+                    loyalty=share * offpeak_bd.energy,
                 )
             else:
                 netting.add(
@@ -842,8 +788,9 @@ async def _compute_current_year_cost(
                     day_weights.get("single"),
                     network=single_bd.network,
                     gross_kwh=total_cons,
+                    loyalty=share * single_bd.energy,
                 )
-            if day in daily_kwh:
+            if day in counted_days:
                 reported_prosumer += _dso_prosumer_day(snap_d, entry, day)
             d_cost = 0.0
         elif regime == SOLAR_REGIME_INJECTION:
@@ -888,6 +835,13 @@ async def _compute_current_year_cost(
                 )
                 for hour in (_DAY_REGISTER_HOUR, _NIGHT_REGISTER_HOUR)
             )
+            if (
+                day_rate is None
+                and total_inj > 0.0
+                and snap_d.injection is not None
+                and not _injection_replays_hourly_spot(snap_d.injection)
+            ):
+                uncredited += 1
             if day_rate is not None:
                 d_cost -= d_inj * day_rate
                 injection_credit += d_inj * day_rate
@@ -949,6 +903,8 @@ async def _compute_current_year_cost(
         energy_cost -= spot_credit
         injection_credit += spot_credit
         stats["injection_credit_ytd_eur"] = injection_credit
+        if uncredited:
+            stats["injection_days_uncredited"] = float(uncredited)
         # This regime has no compensation clamp, so the billed energy is
         # already the raw energy term.
         energy_ytd_raw = energy_cost
@@ -960,8 +916,12 @@ async def _compute_current_year_cost(
     stats["injection_ytd_kwh"] = sum(r[2] + r[3] for r in billed_kwh.values())
     stats["energy_component_ytd_eur"] = energy_component
     stats["green_component_ytd_eur"] = green_component
-    stats["credit_energy_component_eur"] = credit_component
-    stats["credit_consumption_kwh"] = credit_kwh
+    tally.record(
+        stats,
+        netting.loyalty(allocated=rlp_weights is not None)
+        if regime == SOLAR_REGIME_COMPENSATION
+        else tally.loyalty_eur,
+    )
     if breakdown is not None:
         # The per-day counterpart of hours_seen / hours_priced /
         # hours_elapsed above: the static branch reported no coverage at all,

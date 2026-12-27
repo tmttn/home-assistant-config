@@ -35,10 +35,11 @@ hour or with an index, is the mean of the register's hours weighted on the
 load profile: the same for every household, as a bill priced on it would be.
 
 A month after this one is priced on the card in hand. An hour still to come
-with no day-ahead price, or a month whose index is not out yet, takes the
+with no day-ahead price, or a later month whose index is not out yet, takes the
 last closed month's price of its register: such a month, and one on a card that
-may still change, is marked provisional. So is a closed month whose
-day-ahead is not all held, priced on the hours that are. Network, levies,
+may still change, is marked provisional. So is a closed month of a leg priced
+by the hour whose day-ahead is not all held, priced on the hours that are, and
+one of a quarter still running for a leg on its index. Network, levies,
 the green energy cost and fixed fees are left out: the bill being projected
 prices those itself.
 """
@@ -80,6 +81,7 @@ from .const import (
     METER_MONO,
 )
 from .contract_periods import recorded_contracts
+from .coordinator_profiles import month_rlp_blend
 from .day_night import day_start_for
 from .month_registers import (
     RegisterSource,
@@ -89,6 +91,7 @@ from .month_registers import (
     walk_registers,
 )
 from .pricing import DsoTariffMode, MeterType, compute_breakdown
+from .providers import bands_are_fixed
 from .providers import get as get_extractor
 from .providers._pdf import shown_text
 from .providers._rates import (
@@ -181,10 +184,18 @@ def _varies(energy: EnergyRates) -> bool:
 def _index_open(energy: EnergyRates, month: date, running: date) -> bool:
     """Whether ``month``'s index is not settled yet: its month, or for a
     quarter-indexed leg its quarter, has not ended, and the card carries no
-    value it settled at."""
-    if not isinstance(energy, SpotMonthlyRates) or energy.index_realised is not None:
+    value it settled at. So for a leg billed at its printed price too, on an
+    entry with no day-ahead source: that price is at an earlier index."""
+    by_quarter = getattr(energy, "quarter_indexed", False)
+    if not (
+        isinstance(energy, SpotMonthlyRates)
+        or by_quarter
+        or getattr(energy, "month_indexed", False)
+    ):
         return False
-    if energy.quarter_indexed:
+    if getattr(energy, "index_realised", None) is not None:
+        return False
+    if by_quarter:
         month = _months_after(quarter_start(month), 2)
     return month >= running
 
@@ -319,8 +330,11 @@ async def energy_rates(
     coordinator._spot_prune_holds += 1
     try:
         if rebuilt or any(_varies(card.energy) for card in cards):
+            # An earlier month's card may name a profile the leg priced today
+            # does not, as the year-to-date walk takes it.
+            blend = month_rlp_blend(hass, data, snapshot, priced.energy, first, last)
             curve_of = _year_curve(
-                coordinator, _rlp_blend_for(priced.energy), today.year
+                coordinator, blend or _rlp_blend_for(priced.energy), today.year
             )
             for year in range(walk_first.year, last.year + 1):
                 curves[year] = await _profile(
@@ -386,7 +400,11 @@ async def energy_rates(
                 "month": f"{month:%Y-%m}",
                 "registers": registers,
                 "provisional": held.provisional
-                or (month > running and not isinstance(card.energy, FixedRates)),
+                or (
+                    month > running
+                    and not isinstance(card.energy, FixedRates)
+                    and not bands_are_fixed(card.supplier, card.contract)
+                ),
                 "stand_in_card": month < running
                 and not await has_own_card(coordinator, month),
             }
@@ -440,9 +458,20 @@ async def _walk(
             continue
         card = await card_of(local.date())
         register = _register_for(local, meter, dso_mode, region, day_start=day_start)
-        if _index_open(card.energy, month, running):
+        is_open = _index_open(card.energy, month, running)
+        if is_open:
             held.provisional = True
         spot = _hour_spot(card.energy, local, hour, spots, bucket, means, today, curve)
+        # The index the card itself states, over the hour's own price: a Mega
+        # card bills its stated rates, and handed on the hours' prices of
+        # each register, day too dear and night too cheap.
+        settled = getattr(card.energy, "index_realised", None)
+        if settled is not None:
+            spot = settled
+        elif is_open and month > running:
+            # A later month of the running quarter: the quarter's first days
+            # are no index for it.
+            spot = None
         if spot is not None:
             held.spot[register] = held.spot.get(register, 0.0) + weight * spot
             held.spot_weight[register] = held.spot_weight.get(register, 0.0) + weight

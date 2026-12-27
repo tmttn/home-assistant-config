@@ -32,8 +32,9 @@ line only appears from the install moment forward.
 
 This module backfills hourly rows from the configured start
 (default Jan 1 of the current year) up to the last hour the recorder
-has compiled, flat-lining at the currently-known tariff value for every
-``MEASUREMENT``-class price sensor on the entry. The ``TOTAL`` YTD
+has compiled, flat-lining at the currently-known tariff value for the
+price sensors read straight off the card (``_BACKFILL_KEYS``), not for
+those that move with the entry's options. The ``TOTAL`` YTD
 sensors are written apart, from the meter's own history, by
 :func:`async_backfill_year`.
 """
@@ -55,6 +56,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 from homeassistant.util.unit_conversion import VolumeConverter
 
 from .const import BACKFILL_YIELD_EVERY, DOMAIN
@@ -73,10 +75,13 @@ ATTR_CLEAR = "clear"
 # the flat line into the new year automatically.
 DATA_BACKFILL_YEAR = "backfill_year"
 
+# The locks _import_year_rows holds while it joins a year, by statistic id.
+_JOIN_LOCKS: HassKey[dict[str, asyncio.Lock]] = HassKey("be_water_prices_year_joins")
+
 # Sensor keys eligible for the flat-line backfill: the card's rates and fee,
 # read straight off the latest tariff. The year-to-date sensors come from
 # the meter's history instead (_YEAR_KEYS), and the projected annual cost
-# is computed from the configured consumption rather than read off the card.
+# and the fee charged are computed from the entry's options as well.
 _BACKFILL_KEYS: tuple[str, ...] = (
     "yearly_fee",
     "basis_rate",
@@ -106,32 +111,17 @@ async def async_backfill_prices(
 
     ``start`` is clamped to ``max(start, tariff.valid_from)`` so the
     backfill never invents prices for a period where no tariff snapshot
-    existed. With ``clear=True`` the targeted ``statistic_id`` rows are
-    wiped first; otherwise the import upserts on (statistic_id, start)
-    and is safely idempotent. A sensor the recorder does not compile,
-    disabled or excluded from it, is left out, and a clear leaves its
-    statistics alone.
+    existed. The import upserts on (statistic_id, start) and is safely
+    idempotent. With ``clear=True`` a sensor's statistics are deleted
+    first, whole, what sits before ``start`` included. Unless the card
+    covers every hour the recorder has compiled since ``start``, nothing is
+    deleted and the sensors are only overwritten.
+    A sensor the recorder does not compile, disabled or excluded from it,
+    is left out, and a clear leaves its statistics alone.
 
     Returns the total number of rows handed to the recorder.
     """
-    try:
-        # mypy --strict flags these because the recorder module does not
-        # re-export them via __all__; the same pattern as in coordinator.py.
-        from homeassistant.components.recorder import (  # type: ignore[attr-defined]
-            get_instance,
-        )
-        from homeassistant.components.recorder.models import (  # type: ignore[attr-defined,unused-ignore]
-            StatisticData,
-            StatisticMeanType,
-            StatisticMetaData,
-        )
-        from homeassistant.components.recorder.statistics import (
-            async_import_statistics,
-        )
-        from homeassistant.helpers.recorder import DATA_INSTANCE
-    except ImportError:
-        _LOGGER.warning("recorder unavailable; skipping price backfill")
-        return 0
+    from homeassistant.helpers.recorder import DATA_INSTANCE
 
     # Skip cleanly when the recorder hasn't been initialised yet (e.g.
     # the pytest_homeassistant_custom_component harness without the
@@ -160,11 +150,10 @@ async def async_backfill_prices(
     )
     if start.tzinfo is None:
         start = start.replace(tzinfo=tz)
-    if start < valid_from_dt:
-        start = valid_from_dt
+    begin = max(start, valid_from_dt)
 
-    start_utc = start.astimezone(dt_util.UTC).replace(minute=0, second=0, microsecond=0)
-    end_utc = await _async_compiled_until(hass)
+    start_utc = begin.astimezone(dt_util.UTC).replace(minute=0, second=0, microsecond=0)
+    compiled = end_utc = await _async_compiled_until(hass)
     # Clamp the far end to the snapshot too. Only the near end was
     # clamped, so on a year rollover against a page that has not
     # published the new year yet, last year's rates were flat-lined
@@ -183,6 +172,16 @@ async def async_backfill_prices(
             + timedelta(days=1)
         ).astimezone(dt_util.UTC)
         end_utc = min(end_utc, valid_until_dt.replace(minute=0, second=0, microsecond=0))
+    if clear and (begin > start or end_utc < compiled):
+        _LOGGER.warning(
+            "be_water_prices backfill for %s: nothing cleared: the card runs from %s to %s, "
+            "and any hour recorded outside it since %s could not be written back",
+            entry.entry_id,
+            tariff.valid_from,
+            tariff.valid_until or "an unknown date",
+            start.date(),
+        )
+        clear = False
     if end_utc <= start_utc:
         # Nothing to write, and with clear=True nothing was cleared
         # either: say why, or the service call ends in silence.
@@ -196,9 +195,7 @@ async def async_backfill_prices(
         return 0
 
     ent_reg = er.async_get(hass)
-    rows_total = 0
-
-    cleared_done = False
+    lines: list[tuple[str, str | None, float]] = []
     for desc in SENSORS:
         if desc.key not in _BACKFILL_KEYS:
             continue
@@ -211,28 +208,64 @@ async def async_backfill_prices(
             _LOGGER.debug("%s is not recorded; its price line is not written", entity_id)
             continue
         value = desc.value_fn(data)
-        if value is None:
-            continue
+        if value is not None:
+            lines.append((entity_id, desc.native_unit_of_measurement, float(value)))
 
-        if clear:
-            # ``async_clear_statistics`` is an instance method on the
-            # Recorder (not exported from ``recorder.statistics``); call
-            # it through get_instance(hass). Schedules the delete on the
-            # recorder executor so we do not block the event loop.
-            get_instance(hass).async_clear_statistics([entity_id])
-            cleared_done = True
-
-        bucket = start_utc
-        rows: list[StatisticData] = []
-        while bucket < end_utc:
-            rows.append(
-                StatisticData(
-                    start=bucket,
-                    mean=float(value),
-                    min=float(value),
-                    max=float(value),
-                )
+    try:
+        rows_total = await _import_lines(hass, lines, start_utc, end_utc, clear=clear)
+    finally:
+        if clear and lines:
+            # For a call stopped on the way as well, and not in a task of the
+            # entry's, which a reload would stop.
+            hass.async_create_background_task(
+                _import_lines_since(hass, lines, end_utc),
+                f"{DOMAIN} price history {entry.entry_id}",
             )
+
+    _LOGGER.info(
+        "be_water_prices backfill for %s: %d rows%s",
+        entry.entry_id,
+        rows_total,
+        " (cleared first)" if clear and lines else "",
+    )
+    return rows_total
+
+
+async def _import_lines(
+    hass: HomeAssistant,
+    lines: list[tuple[str, str | None, float]],
+    start: datetime,
+    end: datetime,
+    *,
+    clear: bool = False,
+) -> int:
+    """Import an hourly row from ``start`` to ``end`` for each of ``lines``, a
+    sensor with its unit and the value it holds all along, and return how many.
+
+    ``clear`` deletes a sensor's statistics right before its rows go in, with
+    nothing awaited in between: a call stopped on the way leaves a sensor as
+    it was or written again.
+    """
+    # mypy --strict flags these because the recorder module does not
+    # re-export them via __all__; the same pattern as in coordinator.py.
+    from homeassistant.components.recorder import (  # type: ignore[attr-defined]
+        get_instance,
+    )
+    from homeassistant.components.recorder.models import (  # type: ignore[attr-defined,unused-ignore]
+        StatisticData,
+        StatisticMeanType,
+        StatisticMetaData,
+    )
+    from homeassistant.components.recorder.statistics import (
+        async_import_statistics,
+    )
+
+    rows_total = 0
+    for entity_id, unit, value in lines:
+        bucket = start
+        rows: list[StatisticData] = []
+        while bucket < end:
+            rows.append(StatisticData(start=bucket, mean=value, min=value, max=value))
             bucket += timedelta(hours=1)
             # A full year is ~8760 rows per sensor and five sensors run
             # through this loop, so building them in one go held the
@@ -245,22 +278,38 @@ async def async_backfill_prices(
             statistic_id=entity_id,
             source="recorder",
             name=None,
-            unit_of_measurement=desc.native_unit_of_measurement,
+            unit_of_measurement=unit,
             has_mean=True,
             mean_type=StatisticMeanType.ARITHMETIC,
             has_sum=False,
             unit_class=None,
         )
+        if clear:
+            # ``async_clear_statistics`` is an instance method on the
+            # Recorder (not exported from ``recorder.statistics``); call
+            # it through get_instance(hass). Schedules the delete on the
+            # recorder executor so we do not block the event loop.
+            get_instance(hass).async_clear_statistics([entity_id])
         async_import_statistics(hass, metadata, rows)
         rows_total += len(rows)
-
-    _LOGGER.info(
-        "be_water_prices backfill for %s: %d rows%s",
-        entry.entry_id,
-        rows_total,
-        " (cleared first)" if cleared_done else "",
-    )
     return rows_total
+
+
+async def _import_lines_since(
+    hass: HomeAssistant, lines: list[tuple[str, str | None, float]], end: datetime
+) -> None:
+    """Import ``lines`` again for what the recorder compiled after ``end`` was
+    read from it: an hour it wrote before a clear reached it is gone with the
+    rest. Without its marker nothing is written: a guess past what it compiled
+    costs every entity those hours."""
+    from homeassistant.components.recorder import (  # type: ignore[attr-defined]
+        get_instance,
+    )
+
+    await get_instance(hass).async_block_till_done()
+    compiled = await _async_run_end(hass)
+    if compiled is not None and compiled > end:
+        await _import_lines(hass, lines, end, compiled)
 
 
 def _compiled(hass: HomeAssistant, entity_id: str) -> bool:
@@ -291,8 +340,9 @@ def _newest_statistics_run(hass: HomeAssistant) -> datetime | None:
     return process_timestamp(start)
 
 
-async def _async_compiled_until(hass: HomeAssistant) -> datetime:
-    """End of the newest hour the recorder has compiled long-term rows for.
+async def _async_run_end(hass: HomeAssistant) -> datetime | None:
+    """End of the newest hour the recorder has compiled long-term rows for,
+    or None when it cannot tell.
 
     The recorder writes an hour's row when it compiles that hour's last
     five-minute period, ten seconds after the hour, and longer after a
@@ -315,19 +365,28 @@ async def _async_compiled_until(hass: HomeAssistant) -> datetime:
         newest = await get_instance(hass).async_add_executor_job(_newest_statistics_run, hass)
     except Exception as err:
         _LOGGER.debug("could not read the recorder's last statistics run: %s", err)
-        newest = None
+        return None
     if newest is None:
-        # Without the marker the best guess is that the recorder is on
-        # time, which leaves only the hour that just ended uncompiled.
-        return hour - timedelta(hours=1)
+        return None
     end: datetime = newest + StatisticsShortTerm.duration
     return min(hour, end.replace(minute=0, second=0, microsecond=0))
+
+
+async def _async_compiled_until(hass: HomeAssistant) -> datetime:
+    """``_async_run_end``, or a guess when the recorder cannot tell: that it
+    is on time, which leaves only the hour that just ended uncompiled."""
+    hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    return await _async_run_end(hass) or hour - timedelta(hours=1)
 
 
 async def _async_has_statistics_before(
     hass: HomeAssistant, entity_id: str, cutoff: datetime
 ) -> bool:
-    """Whether ``entity_id`` carries long-term rows older than ``cutoff``."""
+    """Whether ``entity_id`` carries long-term rows older than ``cutoff``.
+
+    A read by month runs on to the end of the month ``cutoff`` opens, so the
+    rows it gives from then on are not older.
+    """
     from homeassistant.components.recorder import (  # type: ignore[attr-defined]
         get_instance,
     )
@@ -352,15 +411,16 @@ async def _async_has_statistics_before(
         # keep the rows rather than risk deleting years of real data.
         _LOGGER.debug("could not read history for %s: %s", entity_id, err)
         return True
-    return bool(stats.get(entity_id))
+    return any(row["start"] < cutoff.timestamp() for row in stats.get(entity_id, []))
 
 
 async def _async_clear_orphan_backfill_keys(hass: HomeAssistant, entry: WaterConfigEntry) -> None:
     """Clear LTS rows for backfill keys the *current* operator's tariff
     does not produce (orphan rows left over by the previous operator).
 
-    The recorder only offers a whole-statistic delete, so this refuses to
-    run for any key that carries rows from an earlier year: those are a
+    A statistic is deleted whole, as Home Assistant before 2026.11 cannot
+    delete a period of one, so this refuses to run for any key that
+    carries rows from an earlier year: those are a
     genuine record of what the household paid under the old operator and
     losing them is worse than leaving a stale line behind. Only a key
     whose entire history sits inside the current year -- the flat line the
@@ -421,21 +481,21 @@ async def async_maybe_backfill_once(hass: HomeAssistant, entry: WaterConfigEntry
     gate trips again and the fresh flat line replaces the old one rather
     than mixing rates inside the same calendar year.
     """
-    from .const import CONF_COMMUNE, CONF_UTILITY
-
-    coordinator_now = entry_coordinator(entry)
+    coordinator = entry_coordinator(entry)
+    if coordinator is None or coordinator.data is None:
+        return
+    tariff = coordinator.data.tariff
     current_year = dt_util.now().year
-    current_utility = entry.data.get(CONF_UTILITY)
+    # What the gate names is what the coordinator holds rather than what the
+    # entry says: a change saved since is not in the rates this writes, and
+    # naming it kept the reload that follows from writing them again.
+    current_utility = tariff.utility
     # The card's own year is part of the gate. Publishers run late, and
     # carry_prior_year_card lets last year's card stand until 31 March, so
     # in January the flat line is written at last year's rate and the gate
     # was stamped for the calendar year: when the real card arrived in
     # March the gate already matched and nothing ever corrected the line.
-    card_year = (
-        coordinator_now.data.tariff.valid_from.year
-        if coordinator_now is not None and coordinator_now.data is not None
-        else None
-    )
+    card_year = tariff.valid_from.year
     # The commune belongs here too. Several of the sensors this writes are
     # made of it: the gemeentelijke saneringsbijdrage is a commune's own
     # number, so sanering_rate and all_in_basis move with it. A household
@@ -444,7 +504,7 @@ async def async_maybe_backfill_once(hass: HomeAssistant, entry: WaterConfigEntry
     # the year, 0.59 EUR/m3 out on De Watergroep at Overijse and 0.66 on
     # Water-link at Edegem. Appended rather than inserted: the orphan
     # cleanup below reads the utility out of field one.
-    current_commune = entry.options.get(CONF_COMMUNE)
+    current_commune = coordinator.commune
     current_gate = f"{current_year}:{current_utility}:{card_year}:{current_commune}"
     previous_gate = entry.data.get(DATA_BACKFILL_YEAR)
     if previous_gate == current_gate:
@@ -469,8 +529,7 @@ async def async_maybe_backfill_once(hass: HomeAssistant, entry: WaterConfigEntry
         if previous_utility != str(current_utility):
             await _async_clear_orphan_backfill_keys(hass, entry)
 
-    coordinator = entry_coordinator(entry)
-    if coordinator is not None and coordinator.data is not None and coordinator.data.snapshot_stale:
+    if coordinator.data.snapshot_stale:
         # The snapshot cannot cover the window we are about to fill, and
         # stamping the gate anyway would lock in whatever we wrote: the
         # gate is keyed on (year, utility), so a later run with a fresh
@@ -583,7 +642,9 @@ async def async_backfill_year(hass: HomeAssistant, entry: WaterConfigEntry) -> i
         hours.append(hour)
         hour += timedelta(hours=1)
     if not hours:
-        return 0
+        # The year's first hour, or a recorder still catching up on an
+        # outage over New Year.
+        return None
     ent_reg = er.async_get(hass)
     wanted: list[tuple[int, str, str, str | None, Callable[[float], float]]] = []
     for key, column, ours in _YEAR_KEYS:
@@ -715,27 +776,6 @@ async def _import_year_rows(
     )
 
     units = None if unit_class is None else {unit_class: unit}
-    base = await _total_before(hass, sid, reset, units)
-    if base is None:
-        return False
-    anchor = await _live_anchor(hass, sid, totals[-1][0] + timedelta(hours=1), units)
-    if anchor is None:
-        return False
-    state, total = anchor
-    last = totals[-1][1]
-    scale = state / last if last else 1.0
-    rows: list[StatisticData] = []
-    for hour, value in totals:
-        rows.append(
-            StatisticData(
-                start=hour,
-                state=round(value * scale, 4),
-                sum=round(base + value * scale, 4),
-                last_reset=reset,
-            )
-        )
-        if len(rows) % BACKFILL_YIELD_EVERY == 0:
-            await asyncio.sleep(0)
     metadata = StatisticMetaData(
         mean_type=StatisticMeanType.NONE,
         has_sum=True,
@@ -746,15 +786,44 @@ async def _import_year_rows(
         unit_of_measurement=unit,
     )
     instance = get_instance(hass)
-    # Within a cycle the live compile adds to the total exactly what the
-    # state moves by, so every live row stands the same distance above or
-    # below its state, and one shift puts them all on the imported total.
-    # None is needed once they are there, as after a run cut off between
-    # the two tasks.
-    shift = round(base - (total - state), 4)
-    if shift:
-        instance.async_adjust_statistics(sid, reset, shift, unit)
-    instance.async_import_statistics(metadata, rows, Statistics)
+    # One join at a time per statistic, its writes waited out: the shift is
+    # what the reads found between the two totals, and two joins that read
+    # before either wrote moved the live rows twice. A join cancelled by a
+    # reload lets go of the lock with its shift still queued, so the queue is
+    # waited out before the reads too.
+    async with hass.data.setdefault(_JOIN_LOCKS, {}).setdefault(sid, asyncio.Lock()):
+        await instance.async_block_till_done()
+        base = await _total_before(hass, sid, reset, units)
+        if base is None:
+            return False
+        anchor = await _live_anchor(hass, sid, totals[-1][0] + timedelta(hours=1), units)
+        if anchor is None:
+            return False
+        state, total = anchor
+        last = totals[-1][1]
+        scale = state / last if last else 1.0
+        rows: list[StatisticData] = []
+        for hour, value in totals:
+            rows.append(
+                StatisticData(
+                    start=hour,
+                    state=round(value * scale, 4),
+                    sum=round(base + value * scale, 4),
+                    last_reset=reset,
+                )
+            )
+            if len(rows) % BACKFILL_YIELD_EVERY == 0:
+                await asyncio.sleep(0)
+        # Within a cycle the live compile adds to the total exactly what the
+        # state moves by, so every live row stands the same distance above or
+        # below its state, and one shift puts them all on the imported total.
+        # None is needed once they are there, as after a run cut off between
+        # the two tasks.
+        shift = round(base - (total - state), 4)
+        if shift:
+            instance.async_adjust_statistics(sid, reset, shift, unit)
+        instance.async_import_statistics(metadata, rows, Statistics)
+        await instance.async_block_till_done()
     return True
 
 

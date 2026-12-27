@@ -30,8 +30,8 @@ record is read back.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import date, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -108,7 +108,15 @@ def _migrate_cycle_to_v2(old: dict[str, Any]) -> dict[str, Any]:
         kept: dict[str, Any] = {
             key: old.get(key) for key in ("meter", "year", "m3", "cost", "offset_m3")
         }
-        for key in ("basis", "recorder_hwm", "seen_at", "started_at", "card"):
+        for key in (
+            "basis",
+            "recorder_hwm",
+            "recorder_since",
+            "seen_at",
+            "started_at",
+            "arbitrate",
+            "card",
+        ):
             # Carried when it is there, and not invented when it is not.
             # Rebuilding the dict without a key dropped it on every
             # rollback-and-upgrade: the floor lost its own provenance, and
@@ -223,11 +231,19 @@ def _cycle_from_record(data: object) -> _YtdCycle | None:
         return None
     figures = {
         key: data.get(key)
-        for key in ("m3", "cost", "offset_m3", "recorder_hwm", "seen_at", "started_at")
+        for key in (
+            "m3",
+            "cost",
+            "offset_m3",
+            "recorder_hwm",
+            "recorder_since",
+            "seen_at",
+            "started_at",
+        )
     }
     if any(value is not None and finite_figure(value) is None for value in figures.values()):
         return None
-    return _YtdCycle(
+    cycle = _YtdCycle(
         meter=meter,
         year=year,
         m3=finite_figure(figures["m3"]),
@@ -235,6 +251,7 @@ def _cycle_from_record(data: object) -> _YtdCycle | None:
         offset_m3=finite_figure(figures["offset_m3"]),
         basis=basis,
         recorder_hwm=finite_figure(figures["recorder_hwm"]),
+        recorder_since=finite_figure(figures["recorder_since"]),
         # No stamp means nothing has been seen on this meter since the
         # record was written, and the honest answer to "how long ago" is
         # that we do not know. Read as no gap, so the meter earns its
@@ -243,6 +260,18 @@ def _cycle_from_record(data: object) -> _YtdCycle | None:
         seen_at=finite_figure(figures["seen_at"]),
         started_at=finite_figure(figures["started_at"]),
     )
+    try:
+        # A number no date can be made of, a stamp in milliseconds say.
+        _ = cycle.started
+        if cycle.recorder_since is None and year is not None:
+            # An older record. Its year is the one since 1 January, or since
+            # the meter was replaced, and an answer whose days begin later may
+            # not take it down to them.
+            jan_1 = datetime(year, 1, 1, tzinfo=UTC).timestamp()
+            cycle = replace(cycle, recorder_since=cycle.started_at or jan_1)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return cycle
 
 
 def _card_from_record(data: object) -> tuple[WaterTariff, str | None] | None:
@@ -263,7 +292,7 @@ def _card_from_record(data: object) -> tuple[WaterTariff, str | None] | None:
 def _held_from_record(data: object) -> tuple[WaterTariff, datetime, str | None] | None:
     """The persisted last good card, its fetch time and the commune it was
     fetched for, or None when the record holds none it can read."""
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or not isinstance(data.get("card"), dict):
         return None
     commune = data.get("commune")
     if commune is not None and not isinstance(commune, str):

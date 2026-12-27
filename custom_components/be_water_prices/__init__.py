@@ -111,9 +111,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: WaterConfigEntry) -> bool:
     from homeassistant.core import callback
     from homeassistant.exceptions import ConfigEntryNotReady
+    from homeassistant.helpers import issue_registry as ir
     from homeassistant.util import dt as dt_util
 
-    from .const import CONF_UTILITY
+    from .const import CONF_UTILITY, CONF_WATER_METER_SENSOR
     from .coordinator import WaterCoordinator
     from .providers import async_load as async_load_providers
     from .providers import get as get_extractor
@@ -140,6 +141,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: WaterConfigEntry) -> boo
     # commune can be given the right one back.
     _adopt_commune_for_postcode(hass, entry)
     options_changed = entry.options != original_options
+    # What this setup runs on. A change saved while it is under way finds no
+    # listener yet, so it is looked for once there is one.
+    data, options = entry.data, entry.options
     # Its first refresh leaves the reads of the meter's year out, since
     # Home Assistant waits on it; they are started below once it is in.
     coordinator = WaterCoordinator(hass, entry, defer_meter_history=True)
@@ -161,7 +165,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: WaterConfigEntry) -> boo
     try:
         await coordinator.async_config_entry_first_refresh()
     except ConfigEntryNotReady:
-        if options_changed:
+        # Nothing is held to be stale or to project, so what stands is the
+        # operator's before a reconfigure, and disabling the entry between
+        # two attempts would leave it standing. The card about several
+        # water meters turns on no operator, and one the user ignored would
+        # be back once the site is, so it goes only once a meter is picked.
+        gone = [
+            coordinator.stale_issue_id,
+            coordinator.projection_issue_id,
+            coordinator.operator_issue_id,
+        ]
+        if entry.options.get(CONF_WATER_METER_SENSOR):
+            gone.append(coordinator.several_meters_issue_id)
+        for issue_id in gone:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
+        # Not over what was saved meanwhile.
+        if options_changed and entry.options == options:
             hass.config_entries.async_update_entry(entry, options=original_options)
         raise
     if commune_dropped:
@@ -207,6 +226,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: WaterConfigEntry) -> boo
     # async_reload cycle when the backfill writes the gate -- a
     # one-shot annoyance on first install / operator switch.
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    if entry.data != data or entry.options != options:
+        # The reload waits for this setup to end.
+        hass.config_entries.async_schedule_reload(entry.entry_id)
 
     # Auto-once price-history backfill so the History/Energy graphs
     # are not empty before the first natural day of recording. Wrapped
@@ -263,6 +285,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: WaterConfigEntry) -> bo
         # dropped so a reload / restart keeps the climbing high-water
         # mark instead of reverting to the last daily-tick value.
         await coordinator.async_save_ytd_state()
+        await coordinator.async_save_last_good()
     return unloaded
 
 

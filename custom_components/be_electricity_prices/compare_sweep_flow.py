@@ -45,7 +45,7 @@ from homeassistant.util import dt as dt_util
 from .compare_engine import _SweepEngine, evict_sweep_rows
 from .compare_flow import _REFRESH_FIELD, _YTD_FIELD, _CompareStepsMixin
 from .compare_inputs import _candidate_label, _effective_regime
-from .compare_table import RankedRow, _ranking_table
+from .compare_table import YTD_UNREAD, RankedRow, _ranking_basis, _ranking_table
 from .const import (
     COMPARE_SWEEP_BUDGET_S,
     SOLAR_REGIME_INJECTION,
@@ -116,6 +116,7 @@ class _SweepStepsMixin(_CompareStepsMixin):
 
     _sweep: dict[str, Any]
     _sweep_task: asyncio.Task[Any] | None = None
+    _ytd_task: asyncio.Task[Any] | None = None
 
     async def async_step_compare_all(
         self, user_input: dict[str, Any] | None = None
@@ -133,11 +134,17 @@ class _SweepStepsMixin(_CompareStepsMixin):
             getattr(self.config_entry, "runtime_data", None), "daily_compare", None
         )
         if stored is not None and stored.rows:
-            self._sweep["rows"] = list(stored.rows)
+            self._sweep["rows"] = list(stored.current_rows)
             self._sweep["ran_at"] = stored.ran_at
+            self._sweep["basis"] = stored.basis
             # The scheduled run fills the year-to-date column itself, so a
-            # ranking that already carries one is not offered the pass again.
-            if any(row.ytd is not None for row in stored.rows):
+            # ranking that already carries one, or says why a row has none,
+            # is not offered the pass again. Unless the recorder did not
+            # answer that night, which asking again may put right.
+            if any(
+                row.ytd is not None or row.ytd_gap not in ("", YTD_UNREAD)
+                for row in stored.current_rows
+            ):
                 self._sweep["ytd_done"] = True
             return await self.async_step_compare_all_result()
         self._sweep_task = None
@@ -196,9 +203,19 @@ class _SweepStepsMixin(_CompareStepsMixin):
         coord = getattr(self.config_entry, "runtime_data", None)
         if not isinstance(coord, BePricesCoordinator):
             return "compare_all_entry_reloading"
-        sweep["household"] = await self._engine._resolve_household(
+        household = await self._engine._resolve_household(
             coord,
             candidates=sweep["candidates"],
+        )
+        sweep["household"] = household
+        # A stored ranking keeps the volume its own rows were priced on.
+        sweep.setdefault(
+            "basis",
+            _ranking_basis(
+                household.placeholders,
+                metered=household.ytd_kwh is not None,
+                unread=household.signing_unread,
+            ),
         )
         return None
 
@@ -328,7 +345,7 @@ class _SweepStepsMixin(_CompareStepsMixin):
                 # Deferred is not reported mid-sweep: rows behind the current
                 # one are still candidates, and printing a pending count that
                 # only grows reads as failure rather than as progress.
-                "ranking": _ranking_table(sweep["rows"]),
+                "ranking": _ranking_table(sweep["rows"], basis=sweep.get("basis", "")),
             },
             progress_task=self._sweep_task,
         )
@@ -362,7 +379,10 @@ class _SweepStepsMixin(_CompareStepsMixin):
                 self._sweep["rows"] = []
                 self._sweep["index"] = 0
                 self._sweep.pop("ran_at", None)
+                # A sweep that ran out of time goes on with a new budget.
+                self._sweep.pop("started_at", None)
                 self._sweep.pop("household", None)
+                self._sweep.pop("basis", None)
                 self._sweep.pop("ytd_done", None)
                 return await self._sweep_start()
             if user_input.get(_YTD_FIELD):
@@ -373,7 +393,12 @@ class _SweepStepsMixin(_CompareStepsMixin):
         attempted = sum(1 for r in sweep["rows"] if not r.is_own)
         deferred = len(sweep["candidates"]) - attempted
         schema: dict[Any, Any] = {}
-        if ran_at is not None:
+        # A stored ranking priced the whole cell, so nothing is pending;
+        # today's cell can differ from the night's if a supplier came or
+        # went, which is not a deferred row. Reopening the page would serve
+        # the stored one again, so what a sweep left is finished from here.
+        deferred = 0 if ran_at is not None else max(deferred, 0)
+        if ran_at is not None or deferred:
             schema[vol.Optional(_REFRESH_FIELD, default=False)] = bool
         if not sweep.get("ytd_done") and sweep["rows"]:
             schema[vol.Optional(_YTD_FIELD, default=False)] = bool
@@ -385,10 +410,8 @@ class _SweepStepsMixin(_CompareStepsMixin):
             description_placeholders={
                 "ranking": _ranking_table(
                     sweep["rows"],
-                    # A stored ranking priced the whole cell, so nothing is
-                    # pending; today's cell can differ from the night's if a
-                    # supplier came or went, which is not a deferred row.
-                    deferred=0 if ran_at is not None else max(deferred, 0),
+                    basis=sweep.get("basis", ""),
+                    deferred=deferred,
                     ran_at=ran_at,
                 ),
             },
@@ -398,21 +421,46 @@ class _SweepStepsMixin(_CompareStepsMixin):
     async def async_step_compare_all_ytd(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Fill the year-to-date column, then show the table.
+        """Fill the year-to-date column behind a progress step, then show the
+        table.
 
         The pass itself lives on the engine, because the scheduled sweep runs
-        the same one: see ``_SweepEngine.fill_ytd_column``.
+        the same one: see ``_SweepEngine.fill_ytd_column``. As a task, since
+        with the months' cards not cached it reads several hundred of them: in
+        one request, a proxy that gives up on a silent one cancelled the pass
+        and showed an error in the table's place.
         """
         from .coordinator import BePricesCoordinator
 
-        reason = await self._ensure_household()
-        if reason is not None:
-            return self.async_abort(reason=reason)
-        # The same coordinator _ensure_household just resolved, for its spot
-        # cache: the pass credits a spot-indexed feed-in off it.
-        coord = getattr(self.config_entry, "runtime_data", None)
-        if not isinstance(coord, BePricesCoordinator):
-            return self.async_abort(reason="compare_all_entry_reloading")
-        self._sweep["rows"] = await self._engine.fill_ytd_column(self._sweep, coord)
-        self._sweep["ytd_done"] = True
-        return await self.async_step_compare_all_result()
+        if self._ytd_task is None:
+            reason = await self._ensure_household()
+            if reason is not None:
+                return self.async_abort(reason=reason)
+            # The same coordinator _ensure_household just resolved, for its
+            # spot cache: the pass credits a spot-indexed feed-in off it.
+            coord = getattr(self.config_entry, "runtime_data", None)
+            if not isinstance(coord, BePricesCoordinator):
+                return self.async_abort(reason="compare_all_entry_reloading")
+            self._ytd_task = self.hass.async_create_task(
+                self._engine.fill_ytd_column(self._sweep, coord),
+                "be_electricity_prices ranking year to date",
+                # Not eagerly, for the reason the sweep gives.
+                eager_start=False,
+            )
+        if not self._ytd_task.done():
+            return self.async_show_progress(
+                step_id="compare_all_ytd",
+                progress_action="pricing_year",
+                progress_task=self._ytd_task,
+            )
+        task, self._ytd_task = self._ytd_task, None
+        try:
+            self._sweep["rows"] = task.result()
+        except Exception:  # the annual ranking still stands
+            _LOGGER.exception(
+                "Year-to-date column failed for %s", self.config_entry.title
+            )
+        self._sweep["ytd_done"] = not any(
+            row.ytd_gap == YTD_UNREAD for row in self._sweep["rows"]
+        )
+        return self.async_show_progress_done(next_step_id="compare_all_result")

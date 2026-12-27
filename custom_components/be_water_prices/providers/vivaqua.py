@@ -77,7 +77,7 @@ import aiohttp
 from bs4 import BeautifulSoup, Tag
 
 from ..const import REGION_BRUSSELS
-from ._html import extract_amounts, fetch_and_parse
+from ._html import extract_amounts, fetch_and_parse, own_text, parse_page, table_rows
 from ._pdf import error_text, first_line, fold_accents, to_float
 from .base import (
     ExtractorError,
@@ -110,6 +110,11 @@ def _label_for_year(year: int, vat: float) -> str:
 _VAT_PERCENT_RE = re.compile(r"\b(\d{1,2}(?:[.,]\d{1,2})?)\s{0,3}%")
 
 
+# The year a card is for is the first its header names: "Price from January
+# 1st 2026". One further on can be the card before, or the day it ends.
+_CARD_YEAR_RE = re.compile(r"\b20\d\d\b")
+
+
 def _residential_table(soup: BeautifulSoup, year: int) -> tuple[Tag, float] | None:
     """The ``<table>`` for ``year`` and the VAT rate its header states.
 
@@ -120,9 +125,12 @@ def _residential_table(soup: BeautifulSoup, year: int) -> tuple[Tag, float] | No
     """
     cards: list[tuple[float, Tag]] = []
     for table in soup.find_all("table"):
-        text = fold_accents(table.get_text(" ", strip=True))
+        text = fold_accents(own_text(table))
         stated = _VAT_PERCENT_RE.search(text)
-        if str(year) in text and "vat" in text and stated is not None:
+        named = _CARD_YEAR_RE.search(text)
+        if named is None or int(named.group(0)) != year:
+            continue
+        if "vat" in text and stated is not None:
             cards.append((vat_from_percent(LABEL, to_float(stated.group(1))), table))
     if not cards:
         return None
@@ -149,8 +157,8 @@ def _parse_year_table(soup: BeautifulSoup, year: int) -> WaterTariff | None:
     fixed_total = fixed_supply = fixed_sanitation = None
     var_total = var_supply = var_sanitation = None
 
-    for tr in table.find_all("tr"):
-        cells = [td.get_text(" ", strip=True).lower() for td in tr.find_all(["td", "th"])]
+    for row in table_rows(table):
+        cells = [cell.lower() for cell in row]
         if len(cells) < 2:
             continue
         label_only = cells[0]
@@ -254,7 +262,7 @@ def parse_tariff(html: str, year: int | None = None) -> WaterTariff:
     the previous year if the page has not yet been refreshed (Brugel
     typically publishes the new card in late December).
     """
-    soup = BeautifulSoup(html, "html.parser")
+    soup = parse_page(html)
     target = year or belgian_today().year
     snapshot = _parse_year_table(soup, target)
     if snapshot is not None:
@@ -288,7 +296,7 @@ def parse_intervention(html: str, year: int | None = None) -> tuple[float, float
     the page turns over some days after the tariff card does, and the
     amounts are indexed by a few percent a year. Anything else raises.
     """
-    text = fold_accents(BeautifulSoup(html, "html.parser").get_text(" ", strip=True))
+    text = fold_accents(parse_page(html).get_text(" ", strip=True))
     target = year or belgian_today().year
     anchor = _INTERVENTION_YEAR_RE.search(text)
     if anchor is None:

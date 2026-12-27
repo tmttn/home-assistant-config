@@ -127,15 +127,19 @@ def _extract_supplier_prosumer(text: str, region: str, kind: str) -> float | Non
 
     Brussels cards carry no compensation regime and omit the line, and so
     did the Flanders Dynamic card up to June 2026, so a miss there is
-    legitimate; it prints the line from July 2026. Everywhere else (all
-    Wallonia cards and the Flanders non-dynamic cards) the forfait is
+    legitimate; it prints the line from July 2026. The Walloon Dynamic cards
+    of May and June 2026 print neither it nor the "Tarif Prosumer" table.
+    Everywhere else (the other Wallonia and Flanders cards) the forfait is
     mandatory, so a miss is a layout drift; raise rather than silently
     drop it, the same way the injection and tax parsers do.
     """
     value = _PV_FORFAIT_RE.search(text)
     if value is not None:
         return to_float(value.group(1)) * 12.0
-    if region == REGION_BRUSSELS or (region == REGION_FLANDERS and kind == "dynamic"):
+    if region == REGION_BRUSSELS or (
+        kind == "dynamic"
+        and (region == REGION_FLANDERS or "Tarif Prosumer" not in text)
+    ):
         return None
     raise ExtractorError("could not parse Mega PV compensation-regime forfait")
 
@@ -341,16 +345,30 @@ _RISTOURNE_DIRECT_DEBIT_RE = re.compile(
     r"\s+par\s+domiciliation",
     re.IGNORECASE,
 )
+# The cards of April 2024 to May 2025 that do not hang the whole ristourne on
+# direct debit (below) state that supplement in a sentence of its own: "Si vos
+# paiements sont effectues par domiciliation bancaire, la ristourne sur la
+# redevance fixe sera majoree de 5,3 euros", or "de 10 (HTVA)" on some
+# professional ones. Online Flex's of April and May 2025 cut the kWh price
+# alone and state none. Pro Online Fixed's of January and February 2025 kept
+# the residential card's "10,6 euros (TVA de 6% incluse)" among amounts
+# before VAT: read as printed, 0,60 EUR too much, once.
+_RISTOURNE_INCREASED_RE = re.compile(
+    r"ristourne[^.]{0,80}?major[ée]e\s+de\s+([\d.,]+)", re.IGNORECASE
+)
 _RISTOURNE_CAP_RE = re.compile(
-    r"ristourne\s+est\s+plafonn[ée]e?\s+[àa]\s+([\d.,]+)\s*€", re.IGNORECASE
+    r"ristourne(?:\s+de\s+bienvenue)?\s+est\s+plafonn[ée]e?\s+[àa]\s+([\d.,]+)\s*€",
+    re.IGNORECASE,
 )
 # Shape D: the whole offer hangs on the direct debit instead of growing with
 # it, and prints no reduced alternative. "Si vous souscrivez a un nouveau
 # contrat Cosy Flex ET OPTEZ POUR LA DOMICILIATION, vous beneficiez d'une
 # ristourne (*) composee de ...". Cosy Flex, Smart Fixed and both their pro
-# twins say this; every other card grants a base either way.
+# twins say this, and Online Flex's of April to June 2024 did; every other
+# card grants its ristourne either way. The Cosy Flex cards of March to August
+# 2025, and pro Smart Fixed's up to May, print "soucrivez".
 _RISTOURNE_CONDITIONAL_RE = re.compile(
-    r"souscrivez[^.]{0,160}?optez\s+pour\s+la\s+domiciliation[^.]{0,160}?ristourne",
+    r"sous?crivez[^.]{0,160}?optez\s+pour\s+la\s+domiciliation[^.]{0,160}?ristourne",
     re.IGNORECASE,
 )
 
@@ -391,6 +409,23 @@ def ristourne_kind(text: str) -> str:
     return WELCOME_CREDIT_ANNIVERSARY
 
 
+# "le solde eventuel etant accorde lors de la premiere facture de
+# regularisation periodique ou, si celle-ci intervient plus tot, lors de la
+# facture de cloture", on Cosy Fixed since November 2026. Zen Fixed's "Le
+# montant restant vous est accorde au moment de votre premiere facture de
+# regularisation" promises nothing to a contract closed before one.
+_RISTOURNE_REST_RE = re.compile(
+    r"\bsolde [ée]ventuel [ée]tant accord[ée] [^.]{0,160}?\bfacture de cl[ôo]ture\b",
+    re.IGNORECASE,
+)
+
+
+def ristourne_rest_on_leaving(text: str) -> bool:
+    """True when the card grants what is left of its ristourne on the closing
+    bill of a contract left within the year."""
+    return _RISTOURNE_REST_RE.search(re.sub(r"\s+", " ", text)) is not None
+
+
 def extract_ristourne(text: str) -> dict[str, float | None]:
     """Mega's first-year ristourne, or all-``None`` when the card grants none.
 
@@ -408,7 +443,9 @@ def extract_ristourne(text: str) -> dict[str, float | None]:
     flat = re.sub(r"\s+", " ", text)
     per_kwh = _RISTOURNE_PER_KWH_RE.search(flat)
     base = _RISTOURNE_BASE_RE.search(flat)
-    supplement = _RISTOURNE_DIRECT_DEBIT_RE.search(flat)
+    supplement = _RISTOURNE_DIRECT_DEBIT_RE.search(
+        flat
+    ) or _RISTOURNE_INCREASED_RE.search(flat)
     cap = _RISTOURNE_CAP_RE.search(flat)
     fixed = _RISTOURNE_FIXED_RE.search(flat)
     total = _RISTOURNE_TOTAL_RE.search(flat)
@@ -426,13 +463,13 @@ def extract_ristourne(text: str) -> dict[str, float | None]:
     direct_debit_eur = to_float(supplement.group(1)) if supplement else None
     if base:
         flat_eur = to_float(base.group(1))
-    elif fixed:
-        flat_eur = to_float(fixed.group(1) or fixed.group(2))
-    elif total:
-        flat_eur = to_float(total.group(1))
+    elif whole := fixed or total:
+        flat_eur = to_float(next(filter(None, whole.groups())))
         # Shape E states what a direct-debit payer gets and what anyone else
         # loses, so the base is the difference and the loss the supplement:
-        # the split shape A prints outright.
+        # the split shape A prints outright. The pro Cosy Fixed cards of
+        # October 2025 to January 2026 grant their whole flat half so, "et, si
+        # vous optez pour la domiciliation, d'une reduction de 40 EUR".
         diminished = _RISTOURNE_DIMINISHED_RE.search(flat)
         if diminished and direct_debit_eur is None:
             loss = to_float(diminished.group(1))
@@ -449,8 +486,8 @@ def extract_ristourne(text: str) -> dict[str, float | None]:
     }
 
 
-# The first-year feed-in bonus printed beside the ristourne on every card with
-# a feed-in formula:
+# The first-year feed-in bonus printed beside the ristourne since March 2025,
+# on the Smart cards since September 2024 and on Dynamic's never:
 #
 #   "Si vous injectez de l'energie, en regime de commercialisation contrainte,
 #    vous pouvez egalement beneficier d'un bonus (**) de 1,06 c EUR/kWh (TVA de
@@ -460,15 +497,17 @@ def extract_ristourne(text: str) -> dict[str, float | None]:
 # The marker is "(**)" beside a ristourne and "(*)" on the Off-peak cards,
 # the decimal a comma or a dot, the basis TVAC on a residential card and
 # HTVA on a professional one, which the caller's VAT resolution handles as
-# it does every other figure on the card. The Smart cards word it "pendant 12
-# mois a compter du debut de fourniture ... visant votre injection" and add
-# "et disposez d'une puissance de raccordement inferieure ou egale a 10 kVA",
-# a condition the entry cannot answer: the flow asks for no connection power
-# on the injection regime, so the bonus is credited as printed.
+# it does every other figure on the card. The Smart cards of July 2026 word
+# it "pendant 12 mois a compter du debut de fourniture", Smart Fixed's as
+# "visant votre injection", and add "et disposez d'une puissance de
+# raccordement inferieure ou egale a 10 kVA", a condition the entry cannot
+# answer: the flow asks for no connection power on the injection regime, so
+# the bonus is credited as printed.
 #
 # Paid on the ristourne's wait. The bonus footnote states its own ("Le bonus
 # vous est uniquement accorde apres douze mois ininterrompus d'injection")
-# and it equals the ristourne's on every archived card, fourteen included.
+# and it equals the ristourne's, fourteen included, on all but a few cards of
+# March to May 2025, where one says a year and the other thirteen months.
 #
 # The October 2026 residential cards say "bonus (**) de 0.53 c EUR/kWh (TVA de
 # 6 % incluse) sur le prix unitaire de l'energie injectee", and Smart Flex
@@ -523,12 +562,13 @@ def injection_bonus_years(text: str) -> int | None:
 # vous est uniquement accordee apres DOUZE mois ininterrompus de consommation
 # ... et octroyee sur la premiere facture de regularisation apres cette
 # periode", and four products say "quatorze" instead: Zen Fixed and pro Zen
-# Fixed on every archived card, Smart Flex and pro Smart Flex on 30 of their
-# 54. Spelled out in words on every card seen, with digits allowed in case a
-# later one prints them.
+# Fixed up to September 2026, Smart Flex and pro Smart Flex from June 2025 to
+# June 2026. Cards of March to May 2025 say "treize". Spelled out in words
+# on every card seen, with digits allowed in case a later one prints them.
 _RISTOURNE_MONTHS_WORDS: Final = {
     "six": 6,
     "douze": 12,
+    "treize": 13,
     "quatorze": 14,
     "dix-huit": 18,
     "vingt-quatre": 24,
@@ -541,9 +581,8 @@ _RISTOURNE_MONTHS_RE = re.compile(
 def ristourne_wait_months(text: str) -> int:
     """How many uninterrupted months the card grants its ristourne after.
 
-    Twelve unless the card says otherwise, which is what every card said
-    until Zen Fixed and Smart Flex started saying fourteen. The wait is when
-    it is PAID; the amount stays measured over the first year, which is a
+    Twelve unless the card says otherwise (above). The wait is when it is
+    PAID; the amount stays measured over the first year, which is a
     different sentence on the same card ("pour votre premiere annee de
     consommation nette").
 
@@ -911,12 +950,12 @@ def _yearly_osp(tiers: dict[str, float] | None) -> dict[str, float] | None:
     """The Brugel OSP tiers as the yearly fees they are.
 
     Mega headed the table "(€/mois)" on its cards up to June 2024 and
-    "(€/an)" from July 2024, but only its January and February 2024 Smart
-    cards print monthly figures under it (1,05 for the 1,44 to 6 kVA tier);
-    from March to June 2024 the monthly heading tops the yearly ones (12,59,
-    as Engie printed in March). The heading cannot tell them apart, the size
-    can: that tier has been 11,88 to 13,36 a year on every Brussels
-    card since 2023, and about 1 a month, so a figure under the floor is
+    "(€/an)" from July 2024, but only those up to February 2024 print monthly
+    figures under it (0,95 to 1,05 for the 1,44 to 6 kVA tier); from March to
+    June 2024 the monthly heading tops the yearly ones (12,59, as Engie
+    printed in March). The heading cannot tell them apart, the size can: that
+    tier has come to 11,40 to 13,36 a year on every Brussels card since
+    October 2023, and about 1 a month, so a figure under the floor is
     monthly and every tier is taken twelve times. A zero is no monthly fee:
     no card has printed one there, and read as one it would take every
     other tier twelve times.

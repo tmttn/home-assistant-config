@@ -33,6 +33,7 @@ some cards, asks the registry about the card in hand. Split out of
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -45,6 +46,8 @@ from .const import (
     CONF_DOMICILED,
     CONF_GREEN_OPTION,
     CONF_INCLUDE_VAT,
+    CONF_LEFT_FOR,
+    CONF_METER,
     CONF_QUARTER_HOURLY,
     CONF_REGION,
     CONF_SUPPLIER,
@@ -52,6 +55,7 @@ from .const import (
     DEFAULT_DOMICILED,
     DEFAULT_GREEN_OPTION,
     DEFAULT_INCLUDE_VAT,
+    METER_EXCLUSIVE_NIGHT,
     REGION_FLANDERS,
     SUPPLIER_CUSTOM,
     SUPPLIER_SOCIAL,
@@ -62,6 +66,7 @@ from .providers import (
     offers_green_option,
     offers_quarter_hourly,
     sold_without_domicile,
+    withdrawn_on,
 )
 from .providers.base import SupplierSnapshot
 
@@ -128,6 +133,44 @@ def _direct_debit(entry: ConfigEntry, snap: SupplierSnapshot) -> bool:
     return offers_direct_debit(snap.supplier, snap.contract)
 
 
+def resolve_loyalty(
+    entry: ConfigEntry, snapshot: SupplierSnapshot, *, direct_debit: bool | None = None
+) -> SupplierSnapshot:
+    """``snapshot`` with the loyalty discounts this entry can be owed, alone.
+
+    They are for a customer who pays by direct debit, as the entry answered or
+    ``direct_debit`` says, and a card may deny them to an exclusive-night
+    meter. And for a customer of the contract itself: another one, quoted or
+    ranked through a proxy carrying this entry's settings, is one the household
+    would be new to.
+    """
+    if not snapshot.loyalty_discounts:
+        return snapshot
+    data = entry.data
+    if direct_debit is None:
+        direct_debit = bool(data.get(CONF_DIRECT_DEBIT, DEFAULT_DIRECT_DEBIT))
+    own = (data.get(CONF_SUPPLIER), data.get(CONF_CONTRACT)) == (
+        snapshot.supplier,
+        snapshot.contract,
+    )
+    night = data.get(CONF_METER) == METER_EXCLUSIVE_NIGHT
+    owed = tuple(
+        discount
+        for discount in snapshot.loyalty_discounts
+        if own and direct_debit and not (night and discount.excludes_night_meter)
+    )
+    return replace(snapshot, loyalty_discounts=owed)
+
+
+def resolve_leaving(entry: ConfigEntry, snapshot: SupplierSnapshot) -> SupplierSnapshot:
+    """``snapshot`` without what its card has a contract that ends owe or be
+    owed, on one the social tariff took the place of: the household keeps its
+    supplier, which bills it on and closes nothing."""
+    if entry.data.get(CONF_LEFT_FOR) != SUPPLIER_SOCIAL:
+        return snapshot
+    return replace(snapshot, minimum_fee=None, welcome_credit_rest_on_leaving=False)
+
+
 def _green_option(entry: ConfigEntry, snap: SupplierSnapshot) -> bool:
     """Whether this entry takes the card's green electricity option.
 
@@ -168,10 +211,18 @@ def _domicile_answer(data: Mapping[str, Any]) -> bool:
     return bool(data.get(CONF_DOMICILED, DEFAULT_DOMICILED))
 
 
-def bills_without_domicile(data: Mapping[str, Any]) -> bool:
-    """Whether these settings say nobody is domiciled at a Flemish connection,
-    so the Flemish table is read for them (energy_fund.py)."""
-    return data.get(CONF_REGION) == REGION_FLANDERS and not _domicile_answer(data)
+def bills_fund_table(data: Mapping[str, Any]) -> bool:
+    """Whether the Flemish table is read for these settings (energy_fund.py):
+    they say nobody is domiciled at a Flemish connection, or are those of a
+    professional product no longer sold, whose last card prints the rate of
+    its own year (``snapshot_resolve``)."""
+    if data.get(CONF_REGION) != REGION_FLANDERS:
+        return False
+    supplier, contract = data.get(CONF_SUPPLIER), data.get(CONF_CONTRACT)
+    return not _domicile_answer(data) or (
+        is_professional(supplier, contract)
+        and withdrawn_on(supplier, contract) is not None
+    )
 
 
 def _domiciled(entry: ConfigEntry, snap: SupplierSnapshot) -> bool:

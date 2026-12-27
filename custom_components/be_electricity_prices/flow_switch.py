@@ -35,10 +35,12 @@ recording or removing it does to the entry's data. Split out of
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date
-from typing import Any
+from datetime import date, timedelta
+from typing import Any, cast
 
 import voluptuous as vol
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.selector import (
     BooleanSelector,
     DateSelector,
@@ -50,18 +52,26 @@ from .const import (
     CONF_CONTRACT,
     CONF_CONTRACT_END_DATE,
     CONF_CONTRACT_START_DATE,
+    CONF_CUSTOM_SUPPLIER,
+    CONF_DIRECT_DEBIT,
+    CONF_LEFT_ON,
     CONF_MANUAL_YEARLY_FEE,
     CONF_PREVIOUS_CONTRACTS,
     CONF_QUARTER_HOURLY,
     CONF_REGION,
+    CONF_RENEWED,
     CONF_SIGNED_ON_CARD_DATE,
     CONF_SUPPLIER,
     CONF_SWITCH_DATE,
     CONF_TARIFF_CARD_DATE,
     CONF_YTD_FROM_CONTRACT_START,
+    DEFAULT_DIRECT_DEBIT,
     MANUAL_PER_KWH_KEYS,
+    SUPPLIER_CUSTOM,
 )
-from .providers import signing_cards, takes_signing_rate
+from .providers import asks_direct_debit, signing_cards, takes_signing_rate
+from .providers import get as get_extractor
+from .providers.base import MinimumFee
 from .snapshot_resolve import analog_meter
 
 # The three optional dates the contract step asks.
@@ -322,11 +332,87 @@ def _carried_card_month(
     return month is not None and month == data.get(CONF_TARIFF_CARD_DATE)
 
 
-def _switch_schema(today: date) -> vol.Schema:
-    """The one question a supplier switch asks: the new contract's first day."""
-    return vol.Schema(
-        {vol.Required(CONF_SWITCH_DATE, default=today.isoformat()): DateSelector()}
+def _asks_renewed(hass: HomeAssistant, entry: ConfigEntry, today: date) -> bool:
+    """Whether what ``entry``'s contract owes when left early depends on its
+    start date being a renewal's (``CONF_RENEWED``): on the card it was signed
+    on, else today's, and on a new customer's first year while the entry holds
+    neither. Not where a switch recorded on that date says what came before,
+    which a typed card does not unless the household named another supplier.
+    What is left of a term shrinks by the day, so the first day a switch can
+    still be recorded for tells."""
+    from .compare_inputs import _QuoteEntry
+    from .contract_periods import recorded_contracts
+    from .coordinator import BePricesCoordinator
+    from .fees import owed_share
+    from .signing_card import billed_signing_card
+    from .signing_month import _parse_iso_date, real_supplier, signing_month_of
+
+    data = entry.data
+    start = _parse_iso_date(data.get(CONF_CONTRACT_START_DATE))
+    signed = signing_month_of(data)
+    if start is None or signed is None:
+        return False
+    if any(
+        until == start
+        and (
+            before.get(CONF_SUPPLIER) != SUPPLIER_CUSTOM
+            or real_supplier(before) not in (SUPPLIER_CUSTOM, real_supplier(data))
+        )
+        for until, before in recorded_contracts(data)
+    ):
+        return False
+    owed: MinimumFee | None = MinimumFee(months=12, new_customer=True)
+    coord = getattr(entry, "runtime_data", None)
+    if isinstance(coord, BePricesCoordinator):
+        card = coord._snapshot_raw
+        card = (
+            billed_signing_card(
+                hass,
+                get_extractor(data[CONF_SUPPLIER]),
+                data[CONF_CONTRACT],
+                data.get(CONF_REGION, ""),
+                signed,
+                entry,
+                card,
+            )
+            or card
+        )
+        if card is not None:
+            owed = card.minimum_fee
+    last = max(start, date(today.year, 1, 1))
+    left = {**data, CONF_LEFT_ON: (last + timedelta(days=1)).isoformat()}
+    new, renewed = (
+        owed_share(
+            cast(ConfigEntry, _QuoteEntry(data={**left, CONF_RENEWED: answer})),
+            last,
+            owed,
+        )
+        for answer in (False, True)
     )
+    return new != renewed
+
+
+def _switch_schema(
+    today: date, data: Mapping[str, Any], *, ask_renewed: bool = False
+) -> vol.Schema:
+    """What a supplier switch asks: the new contract's first day, how the
+    household paid the contract it leaves where that decides what it cost and
+    ``data``, the entry's settings, holds no answer, and with ``ask_renewed``
+    (:func:`_asks_renewed`) whether that contract was a renewal. Only an entry
+    set up before its product asked how it is paid holds no answer, and nothing
+    asks once it has left."""
+    fields: dict[Any, Any] = {
+        vol.Required(CONF_SWITCH_DATE, default=today.isoformat()): DateSelector()
+    }
+    if CONF_DIRECT_DEBIT not in data and asks_direct_debit(
+        data.get(CONF_SUPPLIER), data.get(CONF_CONTRACT)
+    ):
+        fields[vol.Optional(CONF_DIRECT_DEBIT, default=DEFAULT_DIRECT_DEBIT)] = (
+            BooleanSelector()
+        )
+    if ask_renewed:
+        fields[vol.Optional(CONF_RENEWED, default=False)] = BooleanSelector()
+    return vol.Schema(fields)
 
 
 def _validate_switch_date(
@@ -362,30 +448,37 @@ def _record_switch(data: Mapping[str, Any], until: date) -> dict[str, Any]:
     the day before ``until``, ready for the new contract to be picked.
 
     The settings are kept whole, so the old contract is priced on exactly what
-    was configured for it. A switch from an earlier year prices nothing this
-    year and is dropped. The start date moves to the switch day, since the
-    contract now being set up is the new one, and the answers that belonged to
-    the old contract go: its card month, a typed signing rate and its end date,
-    none of which describe the new one. So does the box that bills the year
-    from the contract start, which would leave the old contract out of the year.
-    The meter's day hours are not kept with the old contract: every contract
-    reads the entry's (``_ENTRY_FACTS``), so a later correction reaches it.
+    was configured for it. The switches of earlier years price nothing this
+    year and are dropped, but for those that decide what the contract held into
+    this year is owed (``records_behind``). The start date moves to the switch
+    day, since the contract now being set up is the new one, and the answers
+    that belonged to the old contract go: its card month, a typed signing rate,
+    its end date, whether it was a renewal and the supplier a typed card named,
+    none of which describe the new one. So does the box that bills the year from
+    the contract start, which would leave the old contract out of the year.
+    The meter's day hours and the card archive box are not kept with the old
+    contract: every contract reads the entry's (``_ENTRY_FACTS``), so a later
+    change reaches it.
     """
-    from .contract_periods import _ENTRY_FACTS, recorded_contracts
+    from .contract_periods import _ENTRY_FACTS, recorded_contracts, records_behind
 
     held = {
         key: value
         for key, value in data.items()
         if key != CONF_PREVIOUS_CONTRACTS and key not in _ENTRY_FACTS
     }
-    kept = [
-        {"until": when.isoformat(), "data": dict(settings)}
-        for when, settings in recorded_contracts(data)
-        if when > date(until.year, 1, 1)
-    ]
+    records = recorded_contracts(data)
+    earlier = [r for r in records if r[0] <= date(until.year, 1, 1)]
+    this_year = [*records[len(earlier) :], (until, held)]
     out = {
         **data,
-        CONF_PREVIOUS_CONTRACTS: [*kept, {"until": until.isoformat(), "data": held}],
+        CONF_PREVIOUS_CONTRACTS: [
+            *records_behind(this_year[0][1], earlier),
+            *(
+                {"until": when.isoformat(), "data": dict(settings)}
+                for when, settings in this_year
+            ),
+        ],
         CONF_CONTRACT_START_DATE: until.isoformat(),
     }
     for key in (
@@ -393,6 +486,8 @@ def _record_switch(data: Mapping[str, Any], until: date) -> dict[str, Any]:
         CONF_SIGNED_ON_CARD_DATE,
         CONF_CONTRACT_END_DATE,
         CONF_YTD_FROM_CONTRACT_START,
+        CONF_RENEWED,
+        CONF_CUSTOM_SUPPLIER,
         *_MANUAL_RATE_KEYS,
     ):
         out.pop(key, None)
@@ -404,10 +499,10 @@ def _removable_switch(
 ) -> tuple[date, Mapping[str, Any]] | None:
     """The last recorded switch, when it falls in ``today``'s year.
 
-    Only such a switch prices anything, so only it can be a mistake worth
-    undoing. One recorded in an earlier year is a real change of supplier
-    long settled, kept until the next switch drops it, and removing it would
-    put back a contract the household left before the year began.
+    Only such a switch prices days of this year on another contract, so only
+    it can be a mistake worth undoing. One recorded in an earlier year is a
+    real change of supplier long settled, and removing it would put back a
+    contract the household left before the year began.
     """
     from .contract_periods import recorded_contracts
 
@@ -432,8 +527,10 @@ def _remove_last_switch(data: Mapping[str, Any]) -> dict[str, Any]:
     day the analog meter was replaced, or the blank given for it, where the
     copy holds none and the contract put back is not analog, even on a copy
     that answered the box unticked, whose period does not read it while the
-    switch stands: the day is the connection's. The meter's day hours are the
-    entry's whatever the copy holds, as they are while the switch stands.
+    switch stands: the day is the connection's. The meter's day hours and the
+    card archive box are the entry's whatever the copy holds, as they are while
+    the switch stands. Whether the contract was a renewal goes, to be asked
+    again when it is left.
     """
     from .contract_periods import (
         _unasked_facts,
@@ -447,6 +544,7 @@ def _remove_last_switch(data: Mapping[str, Any]) -> dict[str, Any]:
     held = _with_entry_facts(records[-1][1], data)
     held.update(_unasked_facts(held, data))
     held.pop(CONF_PREVIOUS_CONTRACTS, None)
+    held.pop(CONF_RENEWED, None)
     kept = [
         {"until": when.isoformat(), "data": dict(settings)}
         for when, settings in records[:-1]

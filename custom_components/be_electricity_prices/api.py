@@ -51,6 +51,7 @@ from defusedxml.common import DefusedXmlException  # type: ignore[import-untyped
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    BELGIAN_TIME,
     ENERGY_CHARTS_BE_ZONE,
     ENERGY_CHARTS_UNIT,
     ENERGY_CHARTS_URL,
@@ -77,15 +78,6 @@ class EntsoeAuthError(Exception):
 
 class EntsoeError(Exception):
     """Raised on transport or parsing failure."""
-
-
-class EntsoeNoDataError(EntsoeError):
-    """Raised when ENTSO-E acknowledges a request with no matching data.
-
-    An ``EntsoeError`` because it is not the key's fault: the live price
-    falls back like on any outage. The historical walk catches it on its
-    own, since a past window with no data stays that way.
-    """
 
 
 def _answered(what: str, body: str) -> None:
@@ -219,7 +211,7 @@ def parse_day_ahead_xml(
     if _local_name(root.tag) == "Acknowledgement_MarketDocument":
         reason = _ack_reason(root)
         if "no matching data" in reason.lower():
-            raise EntsoeNoDataError(f"no data ({reason})")
+            raise EntsoeError(f"no data ({reason})")
         raise EntsoeAuthError(
             f"ENTSO-E returned no data ({reason}); the API key "
             "may be invalid or its daily quota exhausted"
@@ -513,13 +505,15 @@ class EnergyChartsClient:
                     f"energy-charts: rate limited, not retrying for {wait:.0f}s"
                 )
             _energy_charts_retry_at = None
-        # The endpoint windows on the LOCAL (Brussels) day and takes plain
-        # dates, inclusive at both ends. Callers hand us local-midnight
-        # anchored UTC instants, so resolve the local days they span and
-        # trim the response back to the exact window afterwards. `end` is
-        # exclusive for us, so step back inside it before taking its date.
-        start_day = dt_util.as_local(period_start).date()
-        end_day = dt_util.as_local(period_end - timedelta(seconds=1)).date()
+        # The endpoint windows on the Brussels day and takes plain dates,
+        # inclusive at both ends. Callers hand us UTC instants anchored on
+        # Home Assistant's midnight, so resolve the Brussels days they span
+        # and trim the response back to the exact window afterwards. Asked in
+        # Home Assistant's own days, one set to UTC or London never got the
+        # last hour of the last day. `end` is exclusive for us, so step back
+        # inside it before taking its date.
+        start_day = period_start.astimezone(BELGIAN_TIME).date()
+        end_day = (period_end - timedelta(seconds=1)).astimezone(BELGIAN_TIME).date()
         if end_day < start_day:
             return {}
         params = {
@@ -967,8 +961,11 @@ async def fill_missing_days(
         except EntsoeError as err:
             _LOGGER.debug("%s left %s unpriced: %s", name, sorted(missing), err)
             errors.append(str(err))
+            # Tomorrow alone: today is out, so a request that failed is a
+            # source or a network down, and a setup retried seconds after a
+            # start with no network was refused from here for 20 minutes.
             for d in missing:
-                if d >= recent:
+                if d > dt_util.now().date():
                     _missed_days[(name, d)] = (now, str(err))
             continue
         by_day: dict[date, dict[datetime, float]] = {}

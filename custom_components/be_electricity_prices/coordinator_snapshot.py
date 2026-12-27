@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -41,12 +41,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from .annual_volume import entry_annual_kwh, entry_annual_netted_kwh
 from .brugel import cached_power_term
 from .const import (
     CONF_CONTRACT,
     CONF_DSO,
     CONF_REGION,
     CONF_SUPPLIER,
+    MONTH_START_HOLD_DAYS,
 )
 from .energy_fund import non_residential_fund
 from .excise_law import protected_excise, standard_excise
@@ -64,15 +66,12 @@ from .snapshot_codec import (
     _snapshot_from_dict,
 )
 from .snapshot_months import ArchivedCard
-from .snapshot_resolve import (
-    _resolve_snapshot,
-    entry_analog_surcharge,
-    entry_annual_kwh,
-    sheet_network,
-)
+from .snapshot_resolve import _resolve_snapshot, entry_analog_surcharge, sheet_network
 from .snapshot_stand_ins import (
     card_for_unreadable_month,
     card_of_last_month_sold,
+    month_after,
+    month_before,
     newest_archived_card,
 )
 from .snapshot_store import (
@@ -81,6 +80,7 @@ from .snapshot_store import (
     _SharedSnapshot,
     failure_since,
     fetch_shared,
+    iso_month,
 )
 from .vat_rates import residential_vat, standard_vat
 
@@ -94,13 +94,11 @@ from .vat_rates import residential_vat, standard_vat
 # for a breakage that outlives every threshold.
 _EXTRACTOR_ISSUE_THRESHOLD = 2
 
-# From the 1st to the 5th of a month a card that is missing or does not
-# parse raises no Repairs card while the entry still prices on a card.
-# Suppliers are often late then and change their cards then, and the daily
-# live check files such a failure on its next run, so a fix can be out
-# before the 6th. An entry with no card at all says why at once, since its
-# sensors are unavailable.
-_MONTH_START_HOLD_DAYS = 5
+# How long the supplier must have left the card held unconfirmed before the
+# archive is asked for a better copy of it, in hours. A supplier may put a
+# month's card up again, and the archive, which reads each once a day, has
+# that one by then.
+_ARCHIVE_CAUGHT_UP_HOURS = 48
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -130,13 +128,37 @@ def _month_now() -> tuple[int, int]:
     return today.year, today.month
 
 
-def _newer_card(card: SupplierSnapshot, held: SupplierSnapshot) -> bool:
-    """Whether ``card`` ends later than ``held``, each by the date it states
-    or else the month its title names (``card_valid_until``). Not when either
-    says neither: a card that cannot be dated is not taken over one held."""
-    mine = card_valid_until(card.valid_until, card.publication_label)
-    theirs = card_valid_until(held.valid_until, held.publication_label)
-    return mine is not None and theirs is not None and mine > theirs
+def _ends(
+    card: SupplierSnapshot, other: SupplierSnapshot
+) -> tuple[date | None, date | None]:
+    """The day each of two cards ends, by the date it states or else the
+    month its title names (``card_valid_until``). Ecopower's say neither and
+    go by their titles, "2026-11" (``iso_month``), and ``None`` is a card that
+    cannot be dated beside the other."""
+    one, two = (
+        card_valid_until(c.valid_until, c.publication_label) for c in (card, other)
+    )
+    if one is None and two is None:
+        one, two = (iso_month(c.publication_label) for c in (card, other))
+    return one, two
+
+
+def _newer_card(
+    archived: ArchivedCard, held: SupplierSnapshot, schema: int, read_on: str
+) -> bool:
+    """Whether the archive's card takes the place of ``held``, which the
+    parser of ``schema`` read and the supplier last confirmed on the day
+    ``read_on`` (``_SnapshotMixin._card_read_on``). It does when it ends
+    later. One that ends the same day does when a newer parser read it, or
+    when it is another edition the archive filed on a later day: Bolt's Plenty
+    of November 2026 came out on the 2nd with a yearly fee of 11,88 EUR and
+    again on the 3rd with 47,88. A card that cannot be dated is not taken over
+    one held, nor another over it."""
+    mine, theirs = _ends(archived.snapshot, held)
+    if mine is None or theirs is None:
+        return False
+    again = archived.seen_on > read_on and archived.snapshot != held
+    return (mine, archived.schema_version, again) > (theirs, schema, False)
 
 
 class _SnapshotMixin:
@@ -160,6 +182,7 @@ class _SnapshotMixin:
     _register_pair_fault: str
     _register_pair_covered: bool
     _snapshot_annual_kwh: float | None
+    _snapshot_netted_kwh: float | None
     _snapshot_power_term: tuple[float, float] | None
     _snapshot_ceiling: float | None
     _snapshot_analog: float | None
@@ -170,6 +193,7 @@ class _SnapshotMixin:
     _snapshot_month: tuple[int, int] | None
     _snapshot_registers: RegisterSource | None
     _snapshot_fetched_at: datetime | None
+    _snapshot_read_on: str | None
     _snapshot_probe_key: str | None
     _snapshot_schema_version: int
     _stale_snapshot: dict[str, Any] | None
@@ -189,9 +213,11 @@ class _SnapshotMixin:
         hass: HomeAssistant
 
         def _supply_ended(self) -> bool: ...
-        def _snapshot_overdue(self) -> bool: ...
+        def _snapshot_overdue(
+            self, unread_hours: int = ..., ended_days: int = ...
+        ) -> bool: ...
         def _entry_contract(self) -> Contract | None: ...
-
+        def _sync_issue(self, key: str, active: bool, **more: Any) -> None: ...
         def _sync_extractor_issue(
             self,
             message: str | None,
@@ -277,6 +303,7 @@ class _SnapshotMixin:
         if self._snapshot_raw is None:
             return
         annual_kwh = entry_annual_kwh(self.entry, self)
+        netted_kwh = entry_annual_netted_kwh(self.entry, self)
         power_term = cached_power_term(dt_util.now().year)
         ceiling = cached_network_ceiling(dt_util.now().year)
         analog = entry_analog_surcharge(self.entry, dt_util.now().year)
@@ -290,6 +317,7 @@ class _SnapshotMixin:
         registers = register_stamp(self)
         if (
             self._snapshot_annual_kwh == annual_kwh
+            and self._snapshot_netted_kwh == netted_kwh
             and self._snapshot_power_term == power_term
             and self._snapshot_ceiling == ceiling
             and self._snapshot_analog == analog
@@ -302,9 +330,13 @@ class _SnapshotMixin:
         ):
             return
         self._snapshot = _resolve_snapshot(
-            self.entry, self._snapshot_raw, annual_kwh=annual_kwh
+            self.entry,
+            self._snapshot_raw,
+            annual_kwh=annual_kwh,
+            netted_kwh=netted_kwh,
         )
         self._snapshot_annual_kwh = annual_kwh
+        self._snapshot_netted_kwh = netted_kwh
         self._snapshot_power_term = power_term
         self._snapshot_ceiling = ceiling
         self._snapshot_analog = analog
@@ -338,12 +370,16 @@ class _SnapshotMixin:
         # does with runtime_data, because it is the only way the stamp can
         # record what the resolver actually used.
         annual_kwh = entry_annual_kwh(self.entry, self)
+        netted_kwh = entry_annual_netted_kwh(self.entry, self)
         self._snapshot = (
             None
             if snap is None
-            else _resolve_snapshot(self.entry, snap, annual_kwh=annual_kwh)
+            else _resolve_snapshot(
+                self.entry, snap, annual_kwh=annual_kwh, netted_kwh=netted_kwh
+            )
         )
         self._snapshot_annual_kwh = annual_kwh
+        self._snapshot_netted_kwh = netted_kwh
         self._snapshot_power_term = cached_power_term(dt_util.now().year)
         self._snapshot_ceiling = cached_network_ceiling(dt_util.now().year)
         self._snapshot_analog = entry_analog_surcharge(self.entry, dt_util.now().year)
@@ -362,6 +398,9 @@ class _SnapshotMixin:
         # supplier went back to publishing text, and its cache would be
         # rejected on every boot from then on.
         self._snapshot_schema_version = _SNAPSHOT_SCHEMA_VERSION
+        # Confirmed by its supplier when it was fetched, unless a caller says
+        # otherwise (_card_read_on).
+        self._snapshot_read_on = None
         # A snapshot in hand supersedes the blob the schema gate rejected, so a
         # healthy entry that upgraded across a bump does not carry it for the
         # life of the coordinator. async_load_persistent assigns
@@ -369,8 +408,10 @@ class _SnapshotMixin:
         # still keeps what it rejected.
         self._stale_snapshot = None
 
-    def _restore_read_by_ocr(self, blob: dict[str, Any]) -> None:
-        """Take the OCR marker back from a stored blob, with its notice.
+    def _restore_origin(self, blob: dict[str, Any]) -> None:
+        """Take back from a stored blob what says where its card came from:
+        the OCR marker, with its notice, and the day its supplier last
+        confirmed it, where that is not the day it is dated.
 
         Shared by the load path and the degraded replay, so a blob served
         either way says where its figures came from, is written back with
@@ -380,6 +421,8 @@ class _SnapshotMixin:
         bumped schema served the picture's figures as a text card for a tick
         and saved the blob without the marker.
         """
+        read_on = blob.get("_read_on")
+        self._snapshot_read_on = read_on if isinstance(read_on, str) else None
         self._card_read_by_ocr = blob.get("_read_by_ocr") is True
         if self._card_read_by_ocr:
             self._sync_card_read_by_ocr_issue(True)
@@ -436,7 +479,7 @@ class _SnapshotMixin:
             cached_probe if isinstance(cached_probe, str) and not refetch else None
         )
         self._snapshot_schema_version = int(blob.get("_schema_version", 1))
-        self._restore_read_by_ocr(blob)
+        self._restore_origin(blob)
         _LOGGER.warning(
             "%s %s; serving the cached card of %s (schema v%d) rather than "
             "no prices at all",
@@ -448,12 +491,13 @@ class _SnapshotMixin:
 
     async def _maybe_refresh_snapshot(self) -> None:
         """Refresh the card from the supplier, then from the card archive if
-        what is held has gone stale.
+        what is held has ended or the supplier has left it unconfirmed.
 
         A supplier that keeps serving last month's card, or cannot be read
-        for a week, leaves a stale card in hand, and the archive walks every
-        supplier daily: its newest row stands in when it is a later card than
-        the one held, whether or not the fetch failed.
+        for two days, leaves a card in hand that may be out of date, and the
+        archive walks every supplier daily: its newest row stands in when it
+        is a better one than the card held (``_newer_card``), whether or not
+        the fetch failed.
         """
         self._archive_asked = False
         self._card_fetched = False
@@ -461,10 +505,10 @@ class _SnapshotMixin:
         if (
             not self._archive_asked
             and self._snapshot is not None
-            and self._snapshot_overdue()
+            and self._snapshot_overdue(_ARCHIVE_CAUGHT_UP_HOURS, 0)
         ):
             await self._serve_archived_card(
-                self._last_error or "the card held is past its validity"
+                self._last_error or "it still serves a card that has ended"
             )
 
     async def _refresh_from_supplier(self) -> None:
@@ -542,21 +586,14 @@ class _SnapshotMixin:
                 # whole TTL and its siblings took it with the notice cleared.
                 and not self._card_read_by_ocr
                 and not (replayed and self._snapshot_probe_key is None)
+                # Settings saved since this coordinator started name another
+                # contract, until the reload they cause: its card is not one.
+                and self._shared_key() == self._supplier_tuple
                 else None
             ),
             local_is_stale=replayed,
             force=self._force_refresh,
         )
-
-        if result.source == "backoff":
-            # A sibling failed on this tuple moments ago. Take its reason, so a
-            # cold-start coordinator reports the real failure rather than "cold
-            # start", and leave the snapshot alone, or with none fall back as
-            # the failure itself would.
-            self._last_error = result.error_message
-            if self._snapshot is None:
-                await self._serve_stand_in_card(result.error_message)
-            return
 
         if result.source == "local" and result.row is not None:
             # Our own row stood. Nothing to re-resolve: the snapshot already IS
@@ -574,14 +611,22 @@ class _SnapshotMixin:
             # changed; with it relaxed, one would clear while the supplier was
             # still down.
             if result.probe_confirmed:
+                self._snapshot_read_on = None
                 self._last_error = ""
                 _shared_failed_fetches(self.hass).pop(self._shared_key(), None)
             return
 
         if result.row is not None:
-            self._set_snapshot(result.row.snapshot)
-            self._snapshot_fetched_at = result.row.fetched_at
-            self._snapshot_probe_key = result.row.probe_key
+            behind = self._supplier_is_behind(result.row.snapshot)
+            if behind:
+                self._snapshot_read_on = self._card_read_on()
+                self._snapshot_fetched_at = dt_util.utcnow() - timedelta(
+                    hours=SNAPSHOT_REFRESH_HOURS
+                )
+            else:
+                self._set_snapshot(result.row.snapshot)
+                self._snapshot_fetched_at = result.row.fetched_at
+                self._snapshot_probe_key = result.row.probe_key
             # A TTL match on a row older than the last failed fetch is no
             # recovery, as on the local arm: in steady state the row is the
             # entry's own and a failed probe takes the TTL, so clearing the
@@ -594,8 +639,9 @@ class _SnapshotMixin:
             # notice that the prices were read off a picture of the card no
             # longer holds. This is the one arm a readable card lands on,
             # which is why the reset lives here and nowhere else.
-            self._card_read_by_ocr = False
-            self._sync_card_read_by_ocr_issue(False)
+            if not behind:
+                self._card_read_by_ocr = False
+                self._sync_card_read_by_ocr_issue(False)
             # No pop here. A successful fetch already clears the negative row
             # inside fetch_shared, and the ADOPT arm must not: adopting a
             # sibling's card says nothing about whether the supplier answered
@@ -609,11 +655,19 @@ class _SnapshotMixin:
                 self._force_refresh = False
                 self._card_fetched = True
                 self._sync_extractor_issue(None)
+            if behind:
+                await self._serve_archived_card("it still serves a card that has ended")
             return
 
+        # Failed here, or at a sibling moments ago (``backoff``). Its failure
+        # is this entry's too: the one that asks second otherwise never got
+        # the notice, and on Ecofix never took the archive's reading.
         err = result.error
-        assert err is not None
         self._last_error = result.error_message
+        if err is None:
+            # The refused card is known, the failure row behind it gone.
+            await self._serve_stand_in_card(result.error_message)
+            return
         # A transient network failure (timeout / reset / 5xx / anti-bot 403)
         # usually recovers on the next tick, so defer its softer "could not
         # reach the supplier" card until it has crossed the threshold. A parse
@@ -642,17 +696,25 @@ class _SnapshotMixin:
             await self._keep_withdrawn_card(contract.withdrawn, result.error_message)
             return
         if unreadable and self._snapshot is None:
-            # Nothing left to keep serving. The blob the schema gate rejected
-            # on load is the only card this entry will ever have, so replay it
-            # here, before the repair below picks which of the two unreadable
-            # cards to raise.
+            # Nothing left to keep serving but the blob the schema gate
+            # rejected on load, or else last month's card until the archive
+            # has read this one's, a day or two into the month. Before the
+            # repair below picks which of the two unreadable cards to raise.
             self._replay_stale_snapshot("publishes its tariff card as page images")
-        elif self._snapshot is None:
+            if self._snapshot is None:
+                await self._serve_archived_card(result.error_message)
+        elif not unreadable:
             await self._serve_stand_in_card(result.error_message)
+        if self._snapshot is not None:
+            # Whichever notice stays below, the entry has prices.
+            self._sync_issue("extractor_unreadable_no_prices", False)
+        # A card that stopped being readable is told at once, but not to an
+        # entry priced on the archive's reading of one: the archive files the
+        # new month's a day or two into it.
         held = (
-            not unreadable
+            (not unreadable or self._card_read_by_ocr)
             and self._snapshot is not None
-            and dt_util.now().day <= _MONTH_START_HOLD_DAYS
+            and dt_util.now().day <= MONTH_START_HOLD_DAYS
         )
         if not transient:
             # A 404 or 410, or a web page where the card should be, says the
@@ -672,6 +734,8 @@ class _SnapshotMixin:
         # it is not raised: that escaped the tick and made every entity
         # unavailable although the cached card could still price them. With
         # no card in hand the tick fails anyway, on "no supplier snapshot".
+        if result.source == "backoff":
+            return
         expected = isinstance(err, (ExtractorError, asyncio.TimeoutError))
         _LOGGER.warning(
             "snapshot refresh failed for %s/%s: %s; %s (consecutive failure %d)",
@@ -682,6 +746,23 @@ class _SnapshotMixin:
             result.fail_count,
             exc_info=None if expected else err,
         )
+
+    def _supplier_is_behind(self, card: SupplierSnapshot) -> bool:
+        """Whether ``card``, the supplier's answer, has ended and the card held
+        ends later: the archive's of the new month, which stays until the
+        archive has a better one, dated a TTL back so that the supplier is
+        asked again. Put back at each answer, a supplier still on last month's
+        card moved the price between two months whenever a refresh failed.
+        Settings saved since this coordinator started name another contract
+        until the reload they cause, and the card held says nothing of that
+        one's."""
+        held = self._snapshot_raw
+        if held is None or self._shared_key() != self._supplier_tuple:
+            return False
+        ours, theirs = _ends(held, card)
+        if ours is None or theirs is None:
+            return False
+        return theirs < min(ours, dt_util.now().date())
 
     async def _serve_card_read_by_ocr(self) -> bool:
         """Price this month off the archive's reading of an unreadable card.
@@ -730,9 +811,10 @@ class _SnapshotMixin:
         archive box unticked or the archive out of reach, and nothing stored)
         the sensors are unavailable whatever the withdrawn-product card says,
         so the missing-card card is raised to say why, and clears by itself
-        once a card is found. A card an older parser read is asked for again
-        once a day, and a row parsed no earlier replaces it: the archive's row
-        otherwise outlived the archive's re-read of it until a restart.
+        once a card is found. A card an older parser read is asked for again,
+        once a day while the archive answers, and a row parsed no earlier
+        replaces it: the archive's row otherwise outlived the archive's re-read
+        of it until a restart.
         """
         held = self._snapshot is not None
         older = self._snapshot_schema_version < _SNAPSHOT_SCHEMA_VERSION
@@ -762,36 +844,48 @@ class _SnapshotMixin:
         )
 
     async def _serve_stand_in_card(self, error: str) -> None:
-        """Give an entry left with no card the closest one there is.
+        """Give an entry its supplier leaves with no card the closest one.
 
         Any failure but page images can heal on a later fetch, but until then
         the card the schema gate rejected beats no prices at all, and last
         month's card beats it being missing too.
         """
-        self._replay_stale_snapshot(f"could not be refreshed ({error})", refetch=True)
+        if self._snapshot is None:
+            self._replay_stale_snapshot(
+                f"could not be refreshed ({error})", refetch=True
+            )
         if self._snapshot is None:
             await self._serve_archived_card(error)
 
     async def _serve_archived_card(self, error: str) -> None:
         """Price an entry off the card archive's newest row for its card.
 
-        Reached when a fetch fails and nothing is held, not even a card an
-        upgrade set aside, and when the card held has gone stale. The row is
-        taken only if nothing is held or it is a later card than the one held
-        (``_newer_card``). Unlike a withdrawn product's last card it is no
-        answer, so a failure's Repairs card stays up, and it is dated to the
-        first day of its month with no probe key: the snapshot reads as old,
-        no sibling takes it for a fresh card, and the next refresh asks the
-        supplier.
+        Reached when nothing is held and a fetch fails
+        (``_serve_stand_in_card``) or finds page images the archive has not
+        read yet, when the supplier answers with an older card than the one
+        held (``_supplier_is_behind``), and when that one has ended or the
+        supplier has left it unconfirmed (``_maybe_refresh_snapshot``). The row
+        is taken only if nothing is held or it is a better card than the one
+        held (``_newer_card``). Unlike a withdrawn product's last card it is no
+        answer, so a failure's Repairs card stays up, and it is dated a TTL
+        back, so that the next refresh asks the supplier. An earlier month's is
+        dated to that month's end at the latest. Dated to the start of its
+        month, this month's own card was called out of date from the 8th on.
+        One that names no month it is good for is dated a month later still: of
+        those on sale only Ecopower's, still in use the month after the one it
+        is filed under.
         """
         self._archive_asked = True
+        today = dt_util.now().date()
         try:
             found = await newest_archived_card(
                 self._session,
                 self.entry.data[CONF_SUPPLIER],
                 self.entry.data[CONF_CONTRACT],
                 self.entry.data[CONF_REGION],
-                dt_util.now().date(),
+                # Of a card published as page images this month's row has just
+                # been asked for (_serve_card_read_by_ocr).
+                month_before(today) if self._card_unreadable else today,
                 self.entry,
             )
         except Exception as err:  # a blip on the archive is not this tick's problem
@@ -800,16 +894,22 @@ class _SnapshotMixin:
         if found is None:
             return
         month, archived = found
-        if self._snapshot is not None and not _newer_card(
-            archived.snapshot, self._snapshot
+        held = self._snapshot_raw
+        if held is not None and not _newer_card(
+            archived, held, self._snapshot_schema_version, self._card_read_on()
         ):
             return
-        self._set_snapshot(archived.snapshot)
-        self._snapshot_schema_version = archived.schema_version
-        self._snapshot_fetched_at = datetime(month.year, month.month, 1, tzinfo=UTC)
-        self._snapshot_probe_key = None
-        self._card_read_by_ocr = archived.read_by_ocr
-        self._sync_card_read_by_ocr_issue(archived.read_by_ocr)
+        card = archived.snapshot
+        ended = month_after(month)
+        if card_valid_until(card.valid_until, card.publication_label) is None:
+            ended = month_after(ended)
+        self._hold_archived_card(
+            archived,
+            min(
+                dt_util.utcnow() - timedelta(hours=SNAPSHOT_REFRESH_HOURS),
+                datetime(ended.year, ended.month, 1, tzinfo=UTC),
+            ),
+        )
         _LOGGER.warning(
             "%s could not be refreshed (%s); serving the card archive's card "
             "of %s instead",
@@ -819,16 +919,34 @@ class _SnapshotMixin:
         )
 
     def _adopt_archived_card(self, archived: ArchivedCard) -> None:
-        """Price the entry off a row of the repository's card archive, as a
-        fallback rather than a card this entry fetched, under its row's schema."""
+        """Price the entry off a row of the repository's card archive that is
+        the answer for its card, as good as one it fetched."""
+        self._hold_archived_card(archived, dt_util.utcnow())
+        self._last_error = ""
+        self._sync_extractor_issue(None)
+
+    def _hold_archived_card(self, archived: ArchivedCard, dated: datetime) -> None:
+        """Hold a row of the repository's card archive, under its row's schema
+        and ``dated``. It has no probe key, so no sibling takes it for a card
+        this entry fetched, and no day its supplier confirmed it to the entry,
+        so the next edition the archive files takes its place."""
         self._set_snapshot(archived.snapshot)
         self._snapshot_schema_version = archived.schema_version
-        self._snapshot_fetched_at = dt_util.utcnow()
+        self._snapshot_fetched_at = dated
+        self._snapshot_read_on = ""
         self._snapshot_probe_key = None
-        self._last_error = ""
         self._card_read_by_ocr = archived.read_by_ocr
-        self._sync_extractor_issue(None)
         self._sync_card_read_by_ocr_issue(archived.read_by_ocr)
+
+    def _card_read_on(self) -> str:
+        """The day the supplier last confirmed the card held to this entry,
+        ISO, and empty where it never did. Kept apart from the stamp the card
+        is dated by, which a supplier back on an older card sets back a day
+        at each answer."""
+        if self._snapshot_read_on is not None:
+            return self._snapshot_read_on
+        read_at = self._snapshot_fetched_at
+        return "" if read_at is None else dt_util.as_local(read_at).date().isoformat()
 
     def _snapshot_age_hours(self) -> float:
         if self._snapshot_fetched_at is None:

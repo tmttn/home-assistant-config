@@ -71,6 +71,7 @@ from ..const import (
 from ._energiebe_overlays import _extract_dsos, _extract_taxes
 from ._energiebe_row import PriceRow, price_row, price_row_by_position
 from ._links import on_hosts
+from ._minimum_fee import minimum_fee
 from ._parse import (
     SIGN_CHARS,
     parse_sign,
@@ -107,6 +108,7 @@ from .base import (
     ExtractorError,
     SupplierExtractor,
     SupplierSnapshot,
+    no_card_listed,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -440,10 +442,9 @@ async def _resolve_card_url(session: aiohttp.ClientSession, tariff_type: str) ->
         raise ExtractorError(
             "energie.be contracts API parse error: no 'contracts' list in the response"
         )
+    listed: dict[str, str] = {}
     for contract in contracts:
         if not isinstance(contract, dict):
-            continue
-        if contract.get("tariffType") != tariff_type:
             continue
         residential = contract.get("contractTypeElRes")
         url = (
@@ -455,10 +456,14 @@ async def _resolve_card_url(session: aiohttp.ClientSession, tariff_type: str) ->
         # and a document off _CARD_HOSTS is no card of energie.be's; treat
         # either as a missing card instead.
         if isinstance(url, str) and on_hosts(url, _CARD_HOSTS) is not None:
-            return url
-    raise ExtractorError(
-        f"energie.be: no residential {tariff_type} card in contracts API"
-    )
+            listed.setdefault(str(contract.get("tariffType")), url)
+    if tariff_type not in listed:
+        raise no_card_listed(
+            _CONTRACTS_URL,
+            f"energie.be: no residential {tariff_type} card in contracts API",
+            listed,
+        )
+    return listed[tariff_type]
 
 
 async def _resolve_archive_url(
@@ -520,9 +525,10 @@ async def fetch_for_month(
     The card prints no validity date, so the cross-check is the month name
     the card prints in its title ("particulier online - juni 2026", from
     October 2026 "dynamisch online - oktober 2026").
-    Every failure is swallowed: this runs inside the year-to-date walk, and
-    one month that is missing, unreadable (the mid-2025 cards are page
-    images) or misfiled must not take the whole year down.
+    Every failure but a transient one, which the month cache asks again, is
+    swallowed: this runs inside the year-to-date walk, and one month that is
+    missing, unreadable (the mid-2025 cards are page images) or misfiled must
+    not take the whole year down.
     """
     if contract_id not in _VALID_IDS or region != REGION_FLANDERS:
         return None
@@ -652,6 +658,7 @@ def parse_snapshot(
         publication_label=publication_label or _publication_label(section),
         valid_until=parse_valid_until(section),
         injection=injection,
+        minimum_fee=minimum_fee(formulas),
     )
 
 

@@ -39,7 +39,9 @@ every indexed leg now carries what its period settled at (``is_settled``, the
 rule the month cache asks again by), and whose settlement (``settlement``,
 those figures alone) is not the one its history was last written on, has its
 price sensors written again by the backfill, where the recorder holds rows
-for it; the running cost already bills the settled price and is left alone.
+for it; the running cost already bills the settled price and is left alone,
+except a year's last month or quarter on an entry with no day-ahead source,
+which settles after the sensor restarted: bill_cost alone gives that one.
 Some cards never name what their month settled at: a feed-in on the month's
 solar-weighted mean (OCTA+, Frank, Energy Knights), which the integration
 works out from the day-ahead itself. So a month still to settle two weeks
@@ -49,9 +51,10 @@ list that did not read after a restart). A mean the integration works out is
 taken as written only once the day-ahead the write fetched covers the month,
 so a month written while the transparency platform lacked some of it is
 written again the next day. A feed-in leg counts only on an entry on the
-injection regime, the only one with a feed-in price. The figures are kept
-once each price series holding the month is written for every hour of it,
-with no day left out.
+injection regime, the only one with a feed-in price, and not where it is
+credited per slot, as a Bolt variable card's is when settled per
+quarter-hour. The figures are kept once each price series holding the month
+is written for every hour of it, with no day left out.
 
 Only the months on the entry's present terms are written: none before the
 watch began (the running month when it first ran, or the month after any
@@ -99,7 +102,7 @@ from .providers import get as get_extractor
 from .providers._rates import SpotMonthlyRates
 from .providers._settle import has_unsettled_index, is_settled
 from .providers.base import SupplierSnapshot
-from .snapshot_stand_ins import month_before
+from .snapshot_stand_ins import month_after, month_before
 from .spot_stats import spots_available
 
 if TYPE_CHECKING:
@@ -119,11 +122,6 @@ UNSETTLED_AFTER = timedelta(days=14)
 DAY_AHEAD_SHORT = 6
 # The marks a month's figures are kept under.
 _SETTLED, _OPEN = "settled ", "open "
-
-
-def month_after(month: date) -> date:
-    """The first day of the month after ``month``'s."""
-    return (month.replace(day=1) + timedelta(days=31)).replace(day=1)
 
 
 def first_whole_month(day: date) -> date:
@@ -169,8 +167,13 @@ def terms_start(data: Mapping[str, Any]) -> date:
 
 def priced_legs(card: SupplierSnapshot, feed_in: bool) -> SupplierSnapshot:
     """``card`` as the entry's price sensors read it: without its feed-in
-    where the entry has no feed-in price."""
-    return card if feed_in or card.injection is None else replace(card, injection=None)
+    where the entry has no feed-in price, or where the quarter-hour settlement
+    of a Bolt variable contract credits it per slot, which settles on nothing
+    later: rewritten, its hours lost their own minimum and maximum."""
+    leg = card.injection
+    if leg is None or (feed_in and not (leg.spp_redistributed and leg.slot_indexed)):
+        return card
+    return replace(card, injection=None)
 
 
 def indexed(card: SupplierSnapshot) -> bool:

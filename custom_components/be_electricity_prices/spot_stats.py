@@ -69,15 +69,12 @@ from .providers._rates import (
     EnergyRates,
     ImpactRates,
     SpotMonthlyRates,
+    TimeOfUseRates,
     VariableRates,
 )
 from .providers._settle import credits_registers
 from .providers.base import SupplierSnapshot
-from .synergrid import (
-    RlpWeights,
-    SppWeights,
-    spp_hour_weight,
-)
+from .synergrid import RlpWeights, SppWeights, spp_hour_weight
 
 
 def spots_available(data: Mapping[str, Any]) -> bool:
@@ -614,12 +611,12 @@ def _hour_spot(
 
 def _energy_is_rlp_indexed(energy: EnergyRates | None) -> bool:
     """True when this energy leg resolves against the RLP-weighted month mean:
-    a month-indexed variable or Impact card that names one, or the
+    a month-indexed variable or banded card that names one, or the
     SpotMonthlyRates leg it is re-priced through. What decides whether the
     Synergrid RLP profile is worth fetching for an entry."""
     if isinstance(energy, VariableRates):
         return (energy.month_indexed or energy.quarter_indexed) and energy.rlp_indexed
-    if isinstance(energy, ImpactRates):
+    if isinstance(energy, (ImpactRates, TimeOfUseRates)):
         return energy.month_indexed and energy.rlp_indexed
     if isinstance(energy, SpotMonthlyRates):
         return energy.rlp_indexed
@@ -929,16 +926,16 @@ class _NetAllocation:
     meter (:func:`fees.gross_network_rebate`): ``net_network`` is the network
     share of what ``billed`` charges, allocated and clamped the same way, and
     ``gross_network`` the network charges on the gross draws as metered,
-    which is how the DSO bills them.
+    which is how the DSO bills them. And the ``loyalty`` rate the card's
+    discount takes off its energy, which ``loyalty`` sums over the same net.
     """
 
     def __init__(self) -> None:
         self._net: dict[str, float] = {}
-        self._direct: dict[str, float] = {}
         self._weight: dict[str, float] = {}
-        self._weighted_rate: dict[str, float] = {}
-        self._direct_network: dict[str, float] = {}
-        self._weighted_network: dict[str, float] = {}
+        # By register and rate: ``all_in``, ``network``, ``loyalty``.
+        self._direct: dict[tuple[str, str], float] = {}
+        self._weighted: dict[tuple[str, str], float] = {}
         self._gross_network = 0.0
 
     def add(
@@ -950,33 +947,27 @@ class _NetAllocation:
         *,
         network: float = 0.0,
         gross_kwh: float = 0.0,
+        loyalty: float = 0.0,
     ) -> None:
         self._net[register] = self._net.get(register, 0.0) + net_kwh
-        self._direct[register] = self._direct.get(register, 0.0) + net_kwh * all_in
-        self._direct_network[register] = (
-            self._direct_network.get(register, 0.0) + net_kwh * network
-        )
         self._gross_network += gross_kwh * network
         if weight:
             self._weight[register] = self._weight.get(register, 0.0) + weight
-            self._weighted_rate[register] = (
-                self._weighted_rate.get(register, 0.0) + weight * all_in
-            )
-            self._weighted_network[register] = (
-                self._weighted_network.get(register, 0.0) + weight * network
-            )
+        for name, rate in (
+            ("all_in", all_in),
+            ("network", network),
+            ("loyalty", loyalty),
+        ):
+            key = (register, name)
+            self._direct[key] = self._direct.get(key, 0.0) + net_kwh * rate
+            if weight:
+                self._weighted[key] = self._weighted.get(key, 0.0) + weight * rate
 
-    def _priced(self, register: str, allocated: bool) -> float:
+    def _priced(self, register: str, allocated: bool, rate: str = "all_in") -> float:
         weight = self._weight.get(register, 0.0)
         if allocated and weight > 0.0:
-            return self._net[register] * self._weighted_rate[register] / weight
-        return self._direct[register]
-
-    def _priced_network(self, register: str, allocated: bool) -> float:
-        weight = self._weight.get(register, 0.0)
-        if allocated and weight > 0.0:
-            return self._net[register] * self._weighted_network[register] / weight
-        return self._direct_network[register]
+            return self._net[register] * self._weighted[register, rate] / weight
+        return self._direct[register, rate]
 
     def raw(self, *, allocated: bool) -> float:
         return sum(self._priced(register, allocated) for register in self._net)
@@ -990,7 +981,16 @@ class _NetAllocation:
         # A register billed nothing carries no network charge either: it was
         # forfeited whole, network included.
         return sum(
-            self._priced_network(register, allocated)
+            self._priced(register, allocated, "network")
+            for register in self._net
+            if self._priced(register, allocated) > 0.0
+        )
+
+    def loyalty(self, *, allocated: bool) -> float:
+        # Priced as metered, the days since the discount began can have fed
+        # back more than they drew, and a discount adds to no bill.
+        return sum(
+            max(0.0, self._priced(register, allocated, "loyalty"))
             for register in self._net
             if self._priced(register, allocated) > 0.0
         )

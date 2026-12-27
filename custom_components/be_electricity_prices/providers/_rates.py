@@ -145,8 +145,8 @@ class Contract:
     # True when this product's card prices a direct-debit payer differently,
     # so the config flow asks how the household pays. Brusol's Groene stroom
     # charged 250 EUR/yr, 230 on domiciliering, on its cards up to September
-    # 2026, and nineteen Mega cards pay a direct-debit payer a larger
-    # ristourne, or the only one.
+    # 2026, and nineteen Mega products pay a direct-debit payer a larger
+    # ristourne, or the only one, the residential ones up to that month.
     #
     # Same registry-versus-parser agreement as the two flags above, and the
     # same failure if they disagree: with this False no step ever asks, the
@@ -155,6 +155,13 @@ class Contract:
     # only where the card states the reduction, never to offer a box a
     # supplier's own invoice would not honour.
     direct_debit_discount: bool = False
+    # True when this product's cards take a share of the energy cost off for a
+    # customer they keep who pays by direct debit
+    # (``SupplierSnapshot.loyalty_discounts``): Luminus's four Comfy products.
+    # The config flow asks how such a household pays. Apart from the flag above
+    # because a new customer is owed none of it, so the comparison page does
+    # not ask for a quote. The live check holds the card to it, both ways.
+    loyalty_discount: bool = False
     # True when this product's card prices an optional green electricity
     # supplement per kWh, so the config flow asks whether the household took
     # it: Engie Dynamic's and pro Direct Online's "Option énergie verte" and
@@ -164,6 +171,11 @@ class Contract:
     green_option: bool = False
     # Sold where nobody is domiciled and billed so (Engie Empty House): not asked.
     non_domiciled: bool = False
+    # The regions where the supplier sells this product only to customers it
+    # already has, such as homes carrying its own solar panels. It can be set
+    # up and quoted on its own there, but the ranking leaves it out: the
+    # saving it publishes is one the household has to be able to sign for.
+    existing_customers: frozenset[str] = frozenset()
     # Set when the supplier has stopped selling this product: the first day
     # it was no longer offered. The contract-level twin of a supplier's
     # ``deprecated_until``, though not with its effects: the setup and edit
@@ -187,6 +199,19 @@ class Contract:
     # than the one its households signed: one that signed before it is
     # credited no floor (``signing_month.resolve_signed_feed_in_floor``).
     feed_in_floor_from: date | None = None
+    # The month of its first card by region, where that is known. A contract
+    # signed before it has no card of its own here, so it is granted no
+    # welcome credit of a later one (``cohort._signed_as``), and one supplied
+    # since before it is granted that of a card typed in the product's first
+    # year, or from ``renewal_credit_from`` on (``signing_month.credited_from``).
+    first_cards: tuple[tuple[str, date], ...] = ()
+    # The month of the first card read, where the supplier has earlier ones.
+    # One signed before it is granted no welcome credit either.
+    first_read: date = date.min
+    # The month of the first card that does not keep the welcome credit from a
+    # customer the supplier already had, each time one is chosen: it then counts
+    # from the month of the card (``signing_month.credited_from``).
+    renewal_credit_from: date = date.max
     # True when some of this product's cards print an earlier year's network
     # table (``SupplierSnapshot.network_year``), so an entry on it reads its
     # area's sheet to bill those months on.
@@ -240,6 +265,12 @@ class FixedRates:
     # variable cards say "plages medium et pic: tarif bi-horaire heures
     # pleines ; plage eco : tarif bi-horaire heures creuses".
     day_night_under_impact: bool = False
+    # The energy prices of the CWaPE bands, on a card pricing the product on
+    # them beside its meters: see ``VariableRates.impact_pic``. Set all three
+    # or none.
+    impact_pic: float | None = None
+    impact_medium: float | None = None
+    impact_eco: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -565,7 +596,9 @@ class SpotMonthlyRates:
     day_night_under_impact: bool = False
 
 
-WeekendRule = Literal["weekend_offpeak", "weekend_no_peak", "smartflex_seasonal"]
+WeekendRule = Literal[
+    "weekend_offpeak", "weekend_no_peak", "smartflex_seasonal", "daily_bands"
+]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -595,6 +628,12 @@ class TimeOfUseRates:
         Sunday rate (``sunday``) bills it instead on Sundays 11:00-17:00
         of the spring/summer season (``pricing.is_happy_sunday``).
 
+      daily_bands (TotalEnergies myComfort Smart):
+        The CWaPE bands every day, weekends included, in any region:
+        peak       : 17:00-22:00
+        transition : 07:00-11:00 + 22:00-01:00
+        offpeak    : 01:00-07:00 + 11:00-17:00
+
     Requires a smart meter (SMR3). Like ``VariableRates``, the rates
     can be re-published monthly; the formula field carries the
     indexation expression if the supplier publishes one.
@@ -616,6 +655,9 @@ class TimeOfUseRates:
     formula_base_transition: float | None = None
     formula_factor_offpeak: float | None = None
     formula_base_offpeak: float | None = None
+    # Same meaning as ``VariableRates.rlp_indexed`` and ``rlp_blend``.
+    rlp_indexed: bool = False
+    rlp_blend: RlpBlend = "distinct"
     # A fourth band, printed by Luminus SmartFlex from October 2026: "Happy
     # Sunday", Sundays 11:00-17:00 from 21 March to 20 September, priced
     # "Prelevement Happy Sunday = 0 x Belpex + 0". The rate and its monthly
@@ -713,11 +755,9 @@ class InjectionRates:
 
     Belgian residential injection is exempt from VAT, so values here are
     NEVER VAT-incl on a residential card regardless of the consumption
-    snapshot's vat_rate. Professional injection is not exempt - the cards
-    print *"Le prix d'injection est soumis a la TVA (21%)"* - so a
-    professional extractor sets ``vat_applies`` and ``apply_vat`` grosses
-    these rates with the rest of the card. At least one of (current,
-    factor+base) must be populated:
+    snapshot's vat_rate. Professional cards tax theirs for a business liable
+    to VAT, and are credited as printed all the same (``apply_vat``). At least
+    one of (current, factor+base) must be populated:
 
       - ``current`` is the supplier's monthly indicative price (e.g. Eneco's
         "Maandprijs" of 4.76 c/kWh on Power Fix). Used when no live spot is
@@ -830,8 +870,9 @@ class InjectionRates:
     #
     # Without it the engine prefers a printed ``current`` on any card whose
     # ENERGY is static, which is right for the cards that publish a realized
-    # monthly rate and wrong for these. ``current`` is still kept, as the
-    # fallback for an entry with no ENTSO-E key. Mutually exclusive with
+    # monthly rate and wrong for these. ``current`` is still kept, as
+    # what the card prints; an entry with no day-ahead source is credited
+    # nothing and told so (``feed_in_uncredited``). Mutually exclusive with
     # ``month_indexed`` / ``spp_indexed``: a credit settles per slot or per
     # month, never both.
     slot_indexed: bool = False
@@ -898,10 +939,9 @@ class InjectionRates:
     # A signing cohort then keeps the figure its own card printed, where a
     # printed figure with no such statement tracks each month's card.
     fixed_for_term: bool = False
-    # True when the card taxes injection (professional cards do, at 21%).
-    # None of these rates passes through the pricing engine's per-component
-    # VAT gross-up, so ``apply_vat`` bakes them, like the fixed fees. Left
-    # False by every residential extractor, where injection is exempt.
+    # True when the card says a business liable to VAT is paid it on its
+    # feed-in, as most professional cards do. What the card states, which the
+    # live check holds the parsers to: no credit is grossed (``apply_vat``).
     vat_applies: bool = False
 
 

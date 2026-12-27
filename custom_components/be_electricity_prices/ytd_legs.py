@@ -34,7 +34,7 @@ the same month list rather than each deciding what a year is.
 from __future__ import annotations
 
 import calendar
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from datetime import date, timedelta
 from typing import NamedTuple
 
@@ -180,6 +180,7 @@ async def _ytd_static_fees(
     meter: MeterType | None = None,
     cached_only: bool = False,
     snapshot_raw: SupplierSnapshot | None = None,
+    owed_share: float = 0.0,
 ) -> _StaticFees:
     """Pro-rated YTD total of yearly_fixed_fee + 12*energy_fund using each
     month's archived snapshot.
@@ -200,9 +201,13 @@ async def _ytd_static_fees(
     Brussels OSP fee. A welcome credit may come off the standing charge and
     off none of the other three, so it needs them told apart; the same walk
     answers both rather than a second one drifting from this.
+
+    ``owed_share`` is the part of a year of that charge a contract left early
+    owes beside its days (``fees.minimum_fee_share``), at its last month's.
     """
     total = 0.0
     supplier_fee = 0.0
+    yearly = 0.0
     for_meter = meter or entry.data.get(CONF_METER, METER_MONO)
     async for snap_m, month_first, _, days_in_ytd in _walk_ytd_months(
         hass,
@@ -218,10 +223,10 @@ async def _ytd_static_fees(
     ):
         share = days_in_ytd / days_in_year(month_first.year)
         total += _annual_static_fees(snap_m, for_meter, entry, day=month_first) * share
-        supplier_fee += (
-            float(yearly_fixed_fee_for_meter(snap_m.energy, for_meter) or 0.0) * share
-        )
-    return _StaticFees(total, supplier_fee)
+        yearly = float(yearly_fixed_fee_for_meter(snap_m.energy, for_meter) or 0.0)
+        supplier_fee += yearly * share
+    owed = yearly * owed_share
+    return _StaticFees(total + owed, supplier_fee + owed)
 
 
 async def _ytd_prosumer(
@@ -265,6 +270,16 @@ async def _ytd_prosumer(
     return total
 
 
+def metered_span(days: Collection[date]) -> set[date]:
+    """The days the meter counted: every one from the first with a reading to
+    the last. What was drawn on a day without one inside them, Home Assistant
+    or the reader being down, stands on the next reading's row."""
+    if not days:
+        return set()
+    first, last = min(days), max(days)
+    return {first + timedelta(days=n) for n in range((last - first).days + 1)}
+
+
 def _dso_prosumer_day(
     snapshot: SupplierSnapshot, entry: ConfigEntry, day: date
 ) -> float:
@@ -272,10 +287,11 @@ def _dso_prosumer_day(
     the half article 81 caps (fees.gross_network_rebate), prorated by the
     month's own days as :func:`_ytd_prosumer` prorates the whole fee.
 
-    Every walk compares it against the network of the days its meter
-    reported and those alone: summed over the whole window it took the fee of
-    the days no meter read off the bill without billing any network on them,
-    the fees-only floor of a household that set Home Assistant up in June."""
+    Every walk compares it against the network of the days its meter counted
+    (:func:`metered_span`) and those alone: summed over the whole window it
+    took the fee of the days no meter read off the bill without billing any
+    network on them, the fees-only floor of a household that set Home
+    Assistant up in June."""
     overlay = snapshot.dsos.get(entry.data.get(CONF_DSO, ""))
     monthly = _dso_prosumer_monthly_fee(overlay, _compensation_kva(entry))
     return monthly / calendar.monthrange(day.year, day.month)[1]

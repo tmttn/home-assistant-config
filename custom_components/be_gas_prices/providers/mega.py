@@ -40,13 +40,15 @@ what discover reads for the live check.
 
 The CDN keeps past months under the same grammar, which is the archive
 (Smart Flex reaches back to January 2024 at least). The listing points at
-the latest issue of a month, and Mega reissues some cards mid-month: in
-September 2026 Cosy Flex and Smart Fixed went from "...0109" (published on
-31 and 27 August) to "...0809" (7 September), with the same tariff and a
-larger first-year ristourne. A reissue's day does not carry over to other
-months ("Cosy0808" for August is the CDN's HTML stub, "Cosy0108" the card),
-while every month checked has an issue dated the 1st, so a past month is
-asked for as issued on the 1st.
+the latest issue of a month, and Mega reissues some cards mid-month, most
+with the same tariff and another first-year ristourne, some with another
+price: Smart Fixed was 5,02 c EUR/kWh up to 5 March 2026 and 5,73 from the
+6th, 7,60 up to 21 April and 6,59 from the 22nd. A reissue's day does not
+carry over to other months, so a past month's days are asked for one by one,
+the last one first. Mega put the date in the name product by product (Smart
+Fixed's in May 2024, Online Flex's in September 2025), and a month without a
+dated card is asked for by the name without one. The CDN answers a name it
+has no card for with a web page, under HTTP 200.
 
 Every figure is 6% VAT inclusive. The Flex products index monthly on the
 arithmetic mean of the EGSI day-ahead and weekend assessments of ZTP or TTF
@@ -75,13 +77,14 @@ listing and the product pages on 30 October 2026, in every region. A
 household on one is priced on its last card, October's, and its past months
 are built off that card's name, since the listing no longer links one.
 
-Zen Fixed left the listing with the November 2026 cards, in every region,
-while the fixed-price page still sells it and the CDN serves its November
-card. Its card is built off the last listed card's name, moved to this month.
+Zen Fixed was off the listing in the first days of November 2026, in every
+region, while the fixed-price page still sold it and the CDN served its card.
+A card so dropped is built off the last listed one's name, moved to this month.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from datetime import date
@@ -92,10 +95,12 @@ from homeassistant.util import dt as dt_util
 from ..const import (
     DSO_RESA,
     DSO_SIBELGA,
+    OSP_Q10_LOW,
     REGION_BRUSSELS,
     REGION_FLANDERS,
     REGION_WALLONIA,
 )
+from ._minimum_fee import minimum_fee
 from ._network import (
     FLUVIUS_LABELS,
     FLUVIUS_MERGED,
@@ -123,9 +128,15 @@ from ._parse import (
     require_contract,
     to_float,
 )
-from ._pdf import fetch_pdf_text, fetch_text, printed_vat_rate
+from ._pdf import (
+    fetch_pdf_text,
+    fetch_text,
+    head_headers,
+    is_missing_card_error,
+    printed_vat_rate,
+)
 from ._rates import ALL_REGIONS, Contract, FixedRates, IndexedRates, TariffKind
-from ._validity import end_of_month, future_month, month_card
+from ._validity import day_card, end_of_month, future_month, month_card
 from .base import (
     DsoOverlay,
     ExtractorError,
@@ -133,6 +144,8 @@ from .base import (
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
+    no_card_listed,
+    stand_in_name,
 )
 
 _LISTING_URL = "https://www.mega.be/fr/energie/cartes-tarifaires"
@@ -266,7 +279,7 @@ def card_url(listing: str, contract_id: str, region: str) -> str:
     and a card of another region fails ``require_region``.
 
     A product no region links any more takes its ``last_card``, moved to
-    this month, as Zen Fixed does since the November 2026 listing dropped
+    this month, as Zen Fixed did when the first November 2026 listing dropped
     it. A card Mega did not publish under that name fails on the CDN's stub.
     """
     contract = require_contract(_CONTRACTS_BY_ID, contract_id, "Mega")
@@ -279,8 +292,11 @@ def card_url(listing: str, contract_id: str, region: str) -> str:
         if sibling is not None:
             return sibling.replace(f"-NG-B2C-{other}-", f"-NG-B2C-{code}-", 1)
     if contract.last_card:
-        return archive_url(_last_card_url(contract, code), dt_util.now().date())
-    raise ExtractorError(f"Mega {contract_id}: no {code} card on the listing")
+        first = dt_util.now().date().replace(day=1)
+        return issued_urls(_last_card_url(contract, code), first)[0]
+    raise no_card_listed(
+        f"Mega {contract_id}: no {code} card on the listing", _CARD_BASE in listing
+    )
 
 
 # Every product whose listing element links a residential gas card; the SME
@@ -325,30 +341,62 @@ def _last_card_url(contract: _ContractDef, code: str) -> str:
 _URL_MONTH_RE = re.compile(r"-(\d{2})(\d{4})-")
 
 
-def archive_url(current: str, year_month: date) -> str:
-    """The URL of the same card as first issued for ``year_month``.
+def issued_urls(current: str, until: date) -> list[str]:
+    """The URLs the product of ``current`` can have a card at for ``until``'s
+    month, issued on that day first and on the 1st after it, then the one
+    without an issue date.
 
     Both months in the filename move: the ``-MMYYYY-`` segment and the month
-    of the suffix's issue date, whose day becomes the 1st. A suffix with no
-    date is left alone. The current month keeps the listing's own URL, which
-    is its latest issue.
+    of the suffix's issue date. A suffix with no date is the month's only
+    name.
     """
     match = None
     if current.endswith(".pdf"):
         match = _URL_MONTH_RE.search(current, current.rfind("/") + 1, len(current) - 4)
     if match is None:
         raise ExtractorError(f"Mega: no month in card URL {current}")
-    if (int(match.group(2)), int(match.group(1))) == (year_month.year, year_month.month):
-        return current
-    target = f"{year_month.month:02d}"
-    head = current[: match.start()] + f"-{target}{year_month.year}-"
-    tail = re.sub(
-        rf"(?<=[A-Za-z])\d{{2}}{match.group(1)}(?=[-.])",
-        f"01{target}",
-        current[match.end() :],
-        count=1,
+    product, *variant = re.split(
+        rf"(?<=[A-Za-z])\d{{2}}{match.group(1)}(?=[-.])", current[match.end() :], maxsplit=1
     )
-    return head + tail
+    name = f"{current[: match.start()]}-{until:%m%Y}-{product}"
+    if not variant:
+        return [name]
+    issues = [f"{day:02d}{until:%m}" for day in range(until.day, 0, -1)]
+    return [f"{name}{issue}{variant[0]}" for issue in (*issues, "")]
+
+
+# How many names are asked at once.
+_BATCH = 8
+
+
+async def _is_filed(session: aiohttp.ClientSession, url: str) -> bool:
+    """Whether the CDN has a card at ``url``: it answers any other name with
+    a web page. A failure that does not say raises, since taken for a missing
+    card it would hide the last one."""
+    try:
+        headers = await head_headers(session, url)
+    except ExtractorError as err:
+        if not is_missing_card_error(str(err)):
+            raise
+        return False
+    return "text/html" not in headers.get("Content-Type", "").lower()
+
+
+async def _last_issue(session: aiohttp.ClientSession, current: str, until: date) -> str | None:
+    """The URL of the last card Mega issued in ``until``'s month up to that
+    day for the product of ``current``, or None where it has none."""
+    urls = issued_urls(current, until)
+    for at in range(0, len(urls), _BATCH):
+        batch = urls[at : at + _BATCH]
+        answers = await asyncio.gather(
+            *(_is_filed(session, url) for url in batch), return_exceptions=True
+        )
+        for url, answer in zip(batch, answers, strict=True):
+            if isinstance(answer, BaseException):
+                raise answer
+            if answer:
+                return url
+    return None
 
 
 async def fetch(session: aiohttp.ClientSession, contract_id: str, region: str) -> SupplierSnapshot:
@@ -369,15 +417,19 @@ async def _read(
     return parse_snapshot(contract_id, region, await fetch_pdf_text(session, url), source_url=url)
 
 
-async def _read_month(
-    session: aiohttp.ClientSession, contract_id: str, region: str, year_month: date
-) -> SupplierSnapshot:
+async def _read_issued(
+    session: aiohttp.ClientSession, contract_id: str, region: str, until: date
+) -> SupplierSnapshot | None:
+    """The last card issued in ``until``'s month up to that day, its URL
+    built off the listing's current one, or off a withdrawn product's last
+    card."""
     contract = require_contract(_CONTRACTS_BY_ID, contract_id, "Mega")
     if contract.withdrawn is None:
         current = card_url(await fetch_text(session, _LISTING_URL), contract_id, region)
     else:
         current = _last_card_url(contract, _region_code(contract, region))
-    return await _read(session, contract_id, region, archive_url(current, year_month))
+    url = await _last_issue(session, current, until)
+    return None if url is None else await _read(session, contract_id, region, url)
 
 
 async def fetch_for_month(
@@ -386,21 +438,34 @@ async def fetch_for_month(
     region: str,
     year_month: date,
 ) -> SupplierSnapshot | None:
-    """The card Mega published for a past month, or None.
+    """The card Mega published for a past month, the last one where it
+    reissued it, or None. For the running month, asked for once the listing
+    links the next one's card, the last one issued by today.
 
-    The URL is built off the listing's current one, or off a withdrawn
-    product's last card. A month ahead of Home Assistant's clock is refused
-    rather than asked for. A transient failure raises so the month cache
-    retries it; any other failure, the HTML stub the CDN serves for a card
-    it never published included, is a month with no card, and a card naming
-    another month than the one asked for is refused too.
+    A month ahead of Home Assistant's clock is refused rather than asked
+    for. A transient failure raises so the month cache retries it; any other
+    failure is a month with no card, and a card naming another month than
+    the one asked for is refused too.
     """
     contract = _CONTRACTS_BY_ID.get(contract_id)
     if contract is None or region not in contract.regions:
         return None
     if future_month(year_month):
         return None
-    return await month_card(_read_month(session, contract_id, region, year_month), year_month)
+    last = min(end_of_month(year_month.year, year_month.month), dt_util.now().date())
+    return await month_card(_read_issued(session, contract_id, region, last), year_month)
+
+
+async def fetch_on_day(
+    session: aiohttp.ClientSession, contract_id: str, region: str, day: date
+) -> SupplierSnapshot | None:
+    """The card in force on ``day``, for a contract signed that day in a
+    month whose card was reissued, or None where Mega has none: a failure
+    that may pass raises (``day_card``)."""
+    contract = _CONTRACTS_BY_ID.get(contract_id)
+    if contract is None or region not in contract.regions:
+        return None
+    return await day_card(_read_issued(session, contract_id, region, day), day.replace(day=1))
 
 
 _FIG = r"\d+(?:[.,]\d+)?"
@@ -439,6 +504,7 @@ def parse_snapshot(
         source_url=source_url,
         publication_label=f"{card_month:%Y-%m}",
         valid_until=end_of_month(card_month.year, card_month.month),
+        minimum_fee=minimum_fee(text),
     )
 
 
@@ -483,16 +549,19 @@ _PRICE_RE = re.compile(rf"Coût énergie \(c€/kWh\){_GAP}({_FIG})\s*\n")
 _FEE_RE = re.compile(rf"Redevance fixe \(€/an\){_GAP}({_FIG})\s*\n")
 _FORMULA_RE = re.compile(
     rf"formule tarifaire pour le gaz est la suivante \(HTVA\) ?: "
-    rf"((ZTP|TTF) x ({_FIG}) ([{SIGN_CHARS}]) ({_FIG}) c€/kWh)"
+    rf"((ZTP|TTF)1? x ({_FIG}) ([{SIGN_CHARS}]) ({_FIG}) c€/kWh)"
 )
-# The index the formula names, as the card defines it. It has to be the
+# The index the formula names, as the card defines it. The January 2024 card
+# calls it TTF1 in the formula, as the indexation page does, and TTF there. It has to be the
 # definition of the series Mega's indexation page publishes under the name
 # mapped below, or the price would be resolved against another index.
 _INDEX_DEFINITION_RE = re.compile(
     r"moyenne arithmétique des cotations journalières Day Ahead et Weekend "
     r"(ZTP|TTF) \(EGSI\) durant le mois de fourniture"
 )
-_INDEX_NAMES: dict[str, str] = {"ZTP": "ZTP mensuel", "TTF": "TTF1"}
+ZTP_EGSI = "ZTP mensuel"
+TTF_EGSI = "TTF1"
+_INDEX_NAMES: dict[str, str] = {"ZTP": ZTP_EGSI, "TTF": TTF_EGSI}
 # "Les derniers prix constates ... pour le mois de aout 2026 (...) sont les
 # suivants (c EUR/kWh) : Compteur mono-horaire : 8.28." The label wraps at
 # its hyphen.
@@ -508,8 +577,13 @@ def _energy(text: str, flat: str, contract: _ContractDef, vat: float) -> FixedRa
     if price is None or fee is None:
         raise ExtractorError("Mega: energy price block not found")
     yearly_fee = to_float(fee.group(1))
+    headline = to_float(price.group(1))
+    # Zen Fixed's card for January 2026, the month before Mega first sold it,
+    # is a draft: 0 for the price and for the fee.
+    if headline == 0:
+        raise ExtractorError("Mega: the card's energy price is 0")
     if contract.kind == "fixed":
-        return FixedRates(price=to_float(price.group(1)) / 100.0, yearly_fixed_fee=yearly_fee)
+        return FixedRates(price=headline / 100.0, yearly_fixed_fee=yearly_fee)
 
     formula = _FORMULA_RE.search(flat)
     definition = _INDEX_DEFINITION_RE.search(flat)
@@ -521,14 +595,14 @@ def _energy(text: str, flat: str, contract: _ContractDef, vat: float) -> FixedRa
     # headline is a twelve-month forecast, kept for a card that stops
     # printing the other.
     last_known = _LAST_KNOWN_RE.search(flat)
-    printed = last_known.group(1) if last_known else price.group(1)
+    printed = to_float(last_known.group(1)) if last_known else headline
     base = parse_sign(formula.group(4)) * to_float(formula.group(5))
     return IndexedRates(
         # c EUR/kWh on an index in c EUR/kWh is EUR/kWh per 1000 EUR/MWh.
         factor=to_float(formula.group(3)) / 1000.0 * vat,
         base=base / 100.0 * vat,
         index=_INDEX_NAMES[formula.group(2)],
-        price=to_float(printed) / 100.0,
+        price=printed / 100.0,
         yearly_fixed_fee=yearly_fee,
         formula=formula.group(1),
     )
@@ -649,15 +723,29 @@ def _connection_fee(text: str) -> float:
 # "6 ou 10 m / 3 / /heure* / 3.56" up to pypdf 7.1, "6 ou 10 m3/heure* 3.56"
 # from 7.2: the caliber, its unit, the footnote marks, then the amount.
 _OSP_AMOUNT_RE = re.compile(rf"/heure\**{_GAP}({_FIG})\s*$", re.MULTILINE)
+# Between the smallest caliber's levy for a month, 0,29 EUR in January 2024,
+# and for a year, 3,43 that March.
+_OSP_YEARLY_FROM = 1.0
 
 
 def _osp(text: str) -> dict[str, float]:
+    """The Brussels levy in EUR/year.
+
+    The cards up to June 2024 head the table "(€/mois)", but only those up to
+    February print a month's amounts under it: from March they are a year's,
+    which the heading says from July. So the heading counts only over amounts
+    too small to be a year's.
+    """
     start = text.find("Obligations de Service Public")
     end = text.find("Lorsque la dernière consommation", start)
     if start < 0 or end < 0:
         raise ExtractorError("Mega: Brussels levy table not found")
-    amounts = [to_float(value) for value in _OSP_AMOUNT_RE.findall(text[start:end])]
-    return osp_table(amounts, supplier="Mega")
+    table = text[start:end]
+    amounts = [to_float(value) for value in _OSP_AMOUNT_RE.findall(table)]
+    levy = osp_table(amounts, supplier="Mega")
+    if "(€/mois)" in table and levy[OSP_Q10_LOW] < _OSP_YEARLY_FROM:
+        return {caliber: amount * 12.0 for caliber, amount in levy.items()}
+    return levy
 
 
 # One row of the index page and the series it is of, found from its opening
@@ -718,6 +806,13 @@ async def fetch_index(session: aiohttp.ClientSession) -> IndexTable:
     return parse_index_page(await fetch_text(session, _INDEX_URL))
 
 
+async def lent_index(session: aiohttp.ClientSession, series: str, index: str) -> IndexTable:
+    """Mega's values of ``series``, the monthly mean of EEX's day-ahead and
+    weekend EGSI prices, as the stand-in of ``index``, which a supplier whose
+    formula names that mean publishes no value of (``stand_in_name``)."""
+    return {stand_in_name(index): (await fetch_index(session))[series]}
+
+
 EXTRACTOR = SupplierExtractor(
     id="mega",
     label="Mega",
@@ -728,11 +823,16 @@ EXTRACTOR = SupplierExtractor(
             kind=c.kind,
             regions=c.regions,
             withdrawn=c.withdrawn,
+            # The listing: "Mega commercialise ses produits à Bruxelles
+            # uniquement aux clients professionnels ou par l'intermédiaire
+            # d'achats groupés".
+            unranked=frozenset({REGION_BRUSSELS}),
         )
         for c in _CONTRACTS
     ),
     fetch=fetch,
     fetch_for_month=fetch_for_month,
+    fetch_on_day=fetch_on_day,
     fetch_index=fetch_index,
     discover=discover,
     sweep_cost_s=2.1,

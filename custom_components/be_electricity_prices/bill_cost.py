@@ -33,8 +33,8 @@ card of its own is found for bills on the current card, as the walk has it,
 and is named in the answer, which is then not covered, as is a card or a
 network sheet the walk could not read just now and billed on another
 meanwhile, which the statistics backfill leaves out for a later run. So is a
-meter that went silent while the other side carried on: the walk bills a
-feed-in meter's missing days without their feed-in and counts them as seen.
+meter with no reading for one of the days: the walk bills a feed-in meter's
+missing days without their feed-in and counts them as seen.
 A cut at 1 January, as the first contract year's walk makes, would net each
 side on its own.
 
@@ -62,6 +62,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 from homeassistant.util.json import JsonValueType
 
+from . import energy_meters
 from .backfill import _ensure_dynamic_spots
 from .backfill_window import (
     _BACKFILL_FIRST_MONTH,
@@ -72,18 +73,23 @@ from .bill_check import _months, has_own_card
 from .cohort import _cohort_legs
 from .const import CONF_SOLAR_REGIME, CONF_SUPPLIER, DOMAIN, SOLAR_REGIME_COMPENSATION
 from .contract_periods import recorded_contracts
+from .coordinator_profiles import month_rlp_blend
 from .energy_meters import memoise_meter_reads, noting_failed_reads
-from .fees import bills_capacity
+from .fees import (
+    bills_capacity,
+)
 from .meter_daily import _resolve_daily_kwh
 from .meter_hourly import _metered_sides
 from .providers import get as get_extractor
-from .signing_card import signing_card_not_read
+from .signing_card import signed_terms, signing_card_not_read
 from .snapshot_months import month_card
 from .spot_stats import (
     _energy_is_rlp_indexed,
     _rlp_blend_for,
     _spp_weighting_enabled,
     own_day_ahead,
+    quarter_start,
+    spots_available,
 )
 from .ytd_cost import _compute_current_year_cost
 
@@ -139,6 +145,10 @@ def _month_end(day: date) -> date:
     return (day.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
 
 
+def _quarter_end(day: date) -> date:
+    return _month_end(quarter_start(day) + timedelta(days=62))
+
+
 async def window_curve(
     curve_for: Callable[[int], Awaitable[Curve | None]],
     start: date,
@@ -147,18 +157,18 @@ async def window_curve(
 ) -> Curve | None:
     """A profile for the days ``start`` to ``end``, each hour weighted on
     the curve of its own local year (``curve_for``), or None where a year
-    has none. The rest of the months the days fall in are filled first,
-    from their own year's curve, for a month mean weighted on it; the
-    window's hours then take their keys over."""
+    has none. The rest of the quarters the days fall in are filled first,
+    from their own year's curve, for a month's or a quarter's mean weighted
+    on it; the window's hours then take their keys over."""
     window = _hours(start, end)
-    months = _hours(start.replace(day=1), _month_end(end))
+    quarters = _hours(quarter_start(start), _quarter_end(end))
     curves: dict[int, Curve | None] = {}
-    for year in sorted({dt_util.as_local(hour).year for hour in months}):
+    for year in sorted({dt_util.as_local(hour).year for hour in quarters}):
         curves[year] = await curve_for(year)
     if any(curve is None for curve in curves.values()):
         return None
     out: Curve = {}
-    for hour in (*months, *window):
+    for hour in (*quarters, *window):
         curve = curves[dt_util.as_local(hour).year]
         key = key_of(hour)
         if curve is not None and key in curve:
@@ -218,6 +228,7 @@ def _covered(breakdown: dict[str, float]) -> bool:
         and seen == elapsed
         and priced == seen
         and not breakdown.get("injection_hours_uncredited")
+        and not breakdown.get("injection_days_uncredited")
     )
 
 
@@ -228,27 +239,33 @@ async def _silent_meters(
     end: date,
     breakdown: Mapping[str, float],
 ) -> dict[str, JsonValueType]:
-    """The meters of a side the walk found silent under the other from
-    ``start`` to ``end`` (``meter_faults._silent_periods``), each with how
-    many of those days it did not report: a feed-in meter's are billed
-    without their feed-in and still count as seen, a consumption meter's are
-    left out of both sides. Read as the walk read them: hour by hour where it
-    counted hours, a day then counted whole or in part, and per day
-    otherwise. That includes a walk that counted nothing, as the per-day one
-    does when the comparison left it no day to bill, a consumption meter
-    silent the whole window, and takes the fees-only floor."""
-    if "hours_seen" not in breakdown:
+    """The meters the walk billed ``start`` to ``end`` off that have no usable
+    reading for some of those days, each with how many.
+
+    A feed-in meter's are billed without their feed-in and still count as
+    seen. What a meter measured in a gap is on its next reading, at the price
+    of that hour or month, or lost where its sum started over meanwhile
+    (``energy_meters._read_deltas``). By the day where the walk counted hours
+    too: a feed-in sensor that sleeps with the inverter has no reading for
+    the hours of the night.
+    """
+    # By the hour a register pair can bill a side that its totals sensor bills
+    # by the day.
+    if "hours_seen" in breakdown and (
+        sides := await _metered_sides(hass, entry, start, end)
+    ):
+        sensors = sides.consumption.sensors + sides.injection.sensors
+    else:
         billed: dict[str, tuple[str, ...]] = {}
-        days: set[date] = set()
-        await _resolve_daily_kwh(
-            hass, entry, end, start=start, billed=billed, silent_days=days
-        )
-        return {sensor: len(days) for sensor in billed.get("silent", ())}
-    sides = await _metered_sides(hass, entry, start, end)
-    if sides is None:
-        return {}
-    count = len({dt_util.as_local(hour).date() for hour in sides.silent_hours})
-    return {sensor: count for sensor in sides.silent}
+        await _resolve_daily_kwh(hass, entry, end, start=start, billed=billed)
+        sensors = billed.get("consumption", ()) + billed.get("injection", ())
+    days = (end - start).days + 1
+    silent: dict[str, JsonValueType] = {}
+    for sensor in sensors:
+        read = await energy_meters._recorder_daily_kwh(hass, sensor, start, end)
+        if len(read) < days:
+            silent[sensor] = days - len(read)
+    return silent
 
 
 async def _figures_not_read(coordinator: BePricesCoordinator, month: date) -> bool:
@@ -302,10 +319,22 @@ async def window_cost(
     priced = coordinator._priced or snapshot
     allocating = entry.data.get(CONF_SOLAR_REGIME) == SOLAR_REGIME_COMPENSATION
     extractor = get_extractor(entry.data[CONF_SUPPLIER])
-    # The day-ahead of whole months, for a month mean the days are priced on.
-    fetched_to = min(_month_end(end), today)
+    # The day-ahead of whole months, for a month mean the days are priced on,
+    # and of whole quarters for a quarter's.
+    quarterly = getattr(priced.energy, "quarter_indexed", False)
+    fetched_to = min(_quarter_end(end) if quarterly else _month_end(end), today)
     # The years another year's profile curve stood in for (``_profile``).
     profiles: list[JsonValueType] = []
+    # The months no card of their own was found for, which the walk bills on
+    # the current card: what they cost is not known, as the bill check holds
+    # it. Asked first, since it reads each month's card, which names the load
+    # profile its index is weighted on: with that card not held yet, a month
+    # was billed on the plain mean, and on the profile once asked again.
+    stand_in: list[JsonValueType] = [
+        f"{month:%Y-%m}"
+        for month in _months(start, end)
+        if not await has_own_card(coordinator, month)
+    ]
     coordinator._spot_prune_holds += 1
     try:
         spots, quarters = await _ensure_dynamic_spots(
@@ -314,15 +343,26 @@ async def window_cost(
             dt_util.as_utc(dt_util.start_of_local_day(start)),
             dt_util.as_utc(dt_util.start_of_local_day(fetched_to)),
         )
-        rlp = None
-        if _energy_is_rlp_indexed(priced.energy) or allocating:
-            blend = _rlp_blend_for(priced.energy)
-            await coordinator._ensure_rlp_weights(blend)
+        rlp = rlp_index = None
 
+        async def load_profile(blend: str) -> Curve | None:
             async def rlp_of(year: int) -> tuple[Curve | None, bool]:
                 return await coordinator.rlp_year_curve(year, blend)
 
-            rlp = await _profile(rlp_of, start, end, _local_key, "load", profiles)
+            return await _profile(rlp_of, start, end, _local_key, "load", profiles)
+
+        month_blend = month_rlp_blend(
+            coordinator.hass, entry.data, snapshot, priced.energy, start, end
+        )
+        indexed = _energy_is_rlp_indexed(priced.energy)
+        if indexed or allocating:
+            blend = _rlp_blend_for(priced.energy)
+            await coordinator._ensure_rlp_weights(blend)
+            rlp = await load_profile(blend)
+        elif month_blend is not None:
+            await coordinator._ensure_rlp_weights(month_blend)
+        if month_blend is not None and not indexed and spots_available(entry.data):
+            rlp_index = await load_profile(month_blend)
         spp = None
         if _spp_weighting_enabled(entry, priced):
             await coordinator._ensure_spp_weights()
@@ -336,8 +376,8 @@ async def window_cost(
         breakdown: dict[str, float] = {}
         # A read the recorder failed reads as a meter that measured nothing,
         # which no bill is held against: the answer names it, not covered.
-        # Each meter is read once, by the walk, and the side it found silent
-        # is told again from those rows.
+        # A meter that misses a day is told from its day rows, which are the
+        # walk's own but where that went by the hour.
         with memoise_meter_reads({}), noting_failed_reads() as failed:
             cost = await _compute_current_year_cost(
                 coordinator.hass,
@@ -349,6 +389,7 @@ async def window_cost(
                 spot_quarters=own_day_ahead(entry.data, quarters),
                 spp_weights=spp,
                 rlp_weights=rlp,
+                rlp_index_weights=rlp_index,
                 billed_peak_kw=(
                     coordinator._billed_peak_kw() if bills_capacity(entry.data) else 0.0
                 ),
@@ -368,15 +409,7 @@ async def window_cost(
             )
     finally:
         coordinator._spot_prune_holds -= 1
-    # The months no card of their own was found for, which the walk billed
-    # on the current card: what they cost is not known, as the bill check
-    # holds it. Asked after the walk, which has filled the month cache.
-    stand_in: list[JsonValueType] = [
-        f"{month:%Y-%m}"
-        for month in _months(start, end)
-        if not await has_own_card(coordinator, month)
-    ]
-    # And those billed on their own card whose green energy cost look-back
+    # The months billed on their own card whose green energy cost look-back
     # passed a card that could not be read just now.
     not_read: list[JsonValueType] = [
         f"{month:%Y-%m}"
@@ -393,10 +426,20 @@ async def window_cost(
     ]
     # And the month the contract was signed in, whose card every month bills
     # off, where its read failed just now: the walk billed each month on its
-    # own card meanwhile, which the backfill leaves out for a later run.
+    # own card meanwhile, or on the signing month's where only the day's read
+    # failed, which the backfill leaves out for a later run.
     signing = await signing_card_not_read(
         coordinator.hass, coordinator._session, extractor, entry, end
     )
+    # And those priced on their own card for good, since the terms they were
+    # billed at are not known: before the card the contract was signed on, or
+    # signed on one nothing holds or that prints no formula.
+    terms = await signed_terms(coordinator.hass, coordinator._session, extractor, entry)
+    own_card: list[JsonValueType] = [
+        f"{month:%Y-%m}"
+        for month in _months(start, end)
+        if terms is not None and not terms.bills(month)
+    ]
     unread: list[JsonValueType] = [*sorted(failed)]
     # A meter whose read failed looks silent too, and is named as not read.
     silent = {sensor: days for sensor, days in silent.items() if sensor not in failed}
@@ -410,6 +453,7 @@ async def window_cost(
             and not not_read
             and not network
             and signing is None
+            and not own_card
             and not profiles
             and not failed
             and not silent
@@ -419,11 +463,12 @@ async def window_cost(
         "months_not_read": not_read,
         "network_months_not_read": network,
         "signing_month_not_read": None if signing is None else f"{signing:%Y-%m}",
+        "months_on_own_card": own_card,
         "meters_not_read": unread,
         "meters_silent": silent,
         # Whether a compensation net was spread on the load profile, or an
         # RLP-indexed month weighted on it; else priced as metered.
-        "load_profile": rlp is not None,
-        "profiles_not_read": profiles,
+        "load_profile": (rlp or rlp_index) is not None,
+        "profiles_not_read": list(dict.fromkeys(profiles)),
         "breakdown": {key: round(value, 4) for key, value in sorted(breakdown.items())},
     }

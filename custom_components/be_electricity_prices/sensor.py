@@ -76,7 +76,9 @@ from .coordinator import (
     supplier_device_info,
 )
 from .coordinator_data import CoordinatorData
-from .fees import bills_capacity
+from .fees import (
+    bills_capacity,
+)
 from .flow_contracts import _contract_kind, _ranking_candidates
 from .sensor_values import (
     _current_field,
@@ -528,6 +530,7 @@ class BePriceSensor(CoordinatorEntity[BePricesCoordinator], SensorEntity):
             "hours_priced",
             "hours_elapsed",
             "injection_hours_uncredited",
+            "injection_days_uncredited",
             "days_seen",
             "days_priced",
             "days_elapsed",
@@ -544,6 +547,7 @@ class BePriceSensor(CoordinatorEntity[BePricesCoordinator], SensorEntity):
             "standing_charges_ytd_eur",
             "welcome_credit_eur",
             "welcome_credit_eligible_eur",
+            "loyalty_discount_eur",
             "previous_contracts_eur",
             "previous_contracts",
             "energy_basis",
@@ -726,7 +730,8 @@ class BePriceSensor(CoordinatorEntity[BePricesCoordinator], SensorEntity):
             # entry's DSO row, or has no flat rate for the per-day walk, is
             # left out whole with a warning in the log. And
             # injection_hours_uncredited counts the exported hours whose
-            # feed-in credit follows the spot and had none to follow.
+            # feed-in credit follows the spot and had none to follow, and
+            # injection_days_uncredited the days whose follows the month's mean.
             diag = data.ytd_diagnostics
             attrs: dict[str, Any] = (
                 {k: round(v, 4) for k, v in diag.items()} if diag else {}
@@ -855,13 +860,18 @@ class PotentialSavingSensor(CoordinatorEntity[BePricesCoordinator], SensorEntity
         Rows are flattened to plain values rather than rendered, so the
         dialog and an automation read the same figures.
 
-        ``ytd_eur`` is what each contract would have cost this household since
-        1 January, on the same real archived months its own side replayed, and
-        it is absent from a row that could not answer that honestly rather
-        than carrying a figure computed against a different set of months. It
-        used to exist only on the options page while that page was open; the
-        nightly sweep fills it now, and ``ranking`` is unrecorded so carrying
-        it costs no database.
+        ``ytd_eur`` is what each contract would have cost this household this
+        year so far, each month on its own card and at its own index, and it
+        is absent from a row that lacks one of them, whose ``ytd_gap`` says
+        which: ``card``, ``index``, ``meters`` where the household's own
+        meter history does not cover the year on one set of sensors, or
+        ``unread`` where the recorder did not answer for it. Beside a
+        figure, which is the own row alone, it says a month is billed on
+        another month's card, or at another index, as the sensor of the own
+        contract bills it. The figure used to
+        exist only on the options page while that page was open; the nightly
+        sweep fills it now, and ``ranking`` is unrecorded so carrying it costs
+        no database.
         """
         result = self.coordinator.daily_compare
         if result is None:
@@ -871,6 +881,7 @@ class PotentialSavingSensor(CoordinatorEntity[BePricesCoordinator], SensorEntity
             "own_annual_eur": result.own,
             "cheapest": best.label if best is not None else None,
             "cheapest_annual_eur": best.annual if best is not None else None,
+            "volume_basis": result.basis or None,
             "priced": result.priced,
             "total": result.total,
             "last_run": result.ran_at.isoformat(),
@@ -880,6 +891,7 @@ class PotentialSavingSensor(CoordinatorEntity[BePricesCoordinator], SensorEntity
                     "annual_eur": row.annual,
                     "is_own": row.is_own,
                     **({"ytd_eur": row.ytd} if row.ytd is not None else {}),
+                    **({"ytd_gap": row.ytd_gap} if row.ytd_gap else {}),
                     **({"status": row.status} if row.status else {}),
                     **({"feed_in_uncredited": True} if row.feed_in_uncredited else {}),
                     **(
@@ -889,9 +901,10 @@ class PotentialSavingSensor(CoordinatorEntity[BePricesCoordinator], SensorEntity
                     ),
                     **({"profile_missing": True} if row.profile_missing else {}),
                     **({"provisional": True} if row.provisional else {}),
+                    **({"dynamic": True} if row.dynamic else {}),
                 }
                 for row in sorted(
-                    result.rows,
+                    result.current_rows,
                     key=lambda r: (r.annual is None, r.annual or 0.0),
                 )
             ],

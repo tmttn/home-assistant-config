@@ -112,6 +112,7 @@ from ._bolt_overlays import (
     _extract_taxes,
     _extract_wallonia_dsos,
 )
+from ._minimum_fee import minimum_fee
 from ._parse import (
     require_contract,
     require_every_area,
@@ -138,6 +139,7 @@ from .base import (
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
+    no_card_listed,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -339,12 +341,18 @@ def _in_force(html: str, contract: _ContractDef, region: str) -> str:
         dt_util.now().date(),
     )
     if card is None:
-        raise ExtractorError(
-            f"Bolt: the listing advertises no {contract.slug}/{contract.segment} "
-            "card in force"
-        )
+        raise _none_in_force(contract, listed)
     year, slug, segment, code, day = card
     return f"{_CDN_URL}/{year}/{slug}_{segment}_el_fr_{code}_{day}.pdf"
+
+
+def _none_in_force(contract: _ContractDef, others: object) -> ExtractorError:
+    return no_card_listed(
+        _LISTING_URL,
+        f"Bolt: the listing advertises no {contract.slug}/{contract.segment} "
+        "card in force",
+        others,
+    )
 
 
 def _filed_suffix(
@@ -367,10 +375,7 @@ def _filed_suffix(
         and version.isdigit()
     ]
     if not versions:
-        raise ExtractorError(
-            f"Bolt: the listing advertises no {contract.slug}/{contract.segment} "
-            "card in force"
-        )
+        raise _none_in_force(contract, filed)
     return max(versions, key=int)
 
 
@@ -897,6 +902,7 @@ def parse_snapshot(
             WELCOME_CREDIT_ANNIVERSARY if promotion else WELCOME_CREDIT_PRO_RATA
         ),
         welcome_credit_signing_month=promotion.month if promotion else None,
+        minimum_fee=minimum_fee(text),
     )
 
 
@@ -946,6 +952,9 @@ EXTRACTOR = SupplierExtractor(
             # (``month_registers``).
             month_indexed_energy=c.settlement,
             quarter_hourly_option=c.settlement,
+            # "un nouveau contrat [...] (tant pour les clients Bolt existants
+            # que pour les nouveaux clients)"
+            renewal_credit_from=date.min,
         )
         for c in _CONTRACTS
     ),

@@ -35,12 +35,11 @@ The ``/latest/`` segment auto-rolls each month so no listing scrape is
 needed, and each month's card is kept beside it, the running month's
 included, as ``<YYYY>_<M>_<PRODUCT>_ELECTRICITY_<REGION>_FR.pdf`` with the
 month not zero-padded: ``fetch_for_month`` reads those, which go back to
-October 2025. Nine residential electricity products are registered, and
+October 2025. Eleven residential electricity products are registered, and
 every one but Impact (Wallonia only) is published in all three regions.
 myDrive and Impact were withdrawn from December 2026 and are read off their
 November copies. myComfort Smart and Smart Fixe, sold since December 2026,
-are not registered: their cards price three bands of hours that neither the
-cards nor TotalEnergies' pages define.
+price three bands of hours and are read by ``_totalenergies_smart``.
 The five professional ones (proComfort, proComfort Fixe, proEssential,
 proEssential Fixe and proDrive) sit under ``b2b/`` instead of ``b2c/``, in
 all three regions, and are read by ``_totalenergies_pro``.
@@ -74,10 +73,17 @@ from homeassistant.util import dt as dt_util
 
 from ..const import (
     REGION_BRUSSELS,
+    REGION_DSO_KEYS,
     REGION_FLANDERS,
     REGION_WALLONIA,
 )
-from ._parse import LINE_BREAK, require_contract
+from ._minimum_fee import minimum_fee
+from ._parse import (
+    LINE_BREAK,
+    require_contract,
+    require_every_area,
+    running_month_short_of_an_area,
+)
 from ._pdf import (
     fetch_pdf_text_layout,
     fetch_text,
@@ -88,6 +94,7 @@ from ._pdf import (
 )
 from ._rates import (
     Contract,
+    EnergyRates,
     FixedRates,
     InjectionRates,
     VariableRates,
@@ -129,6 +136,7 @@ from ._totalenergies_overlays import (
 )
 from ._totalenergies_pro import parse_pro_snapshot
 from ._totalenergies_range import _heard, _heard_lately
+from ._totalenergies_smart import extract_smart_energy
 from ._validity import card_valid_until, end_of_month, parse_valid_until
 from .base import (
     ExtractorError,
@@ -296,12 +304,15 @@ async def fetch(
     contract = _contract_in(contract_id, region)
     dated = None if contract.withdrawn is None else last_card_month(contract.withdrawn)
     snapshot, _text = await _fetch_card(session, contract, region, dated=dated)
-    if snapshot.injection is not None:
-        return snapshot
-    injection, _text = await _fetch_injection(
-        session, contract, region, snapshot.publication_label, dated=dated
-    )
-    return snapshot if injection is None else replace(snapshot, injection=injection)
+    if snapshot.injection is None:
+        injection, _text = await _fetch_injection(
+            session, contract, region, snapshot.publication_label, dated=dated
+        )
+        snapshot = replace(snapshot, injection=injection)
+    # Here and not in the reader: a past month's card keeps a short table.
+    # Last, since the card archive keeps the card the error carries.
+    require_every_area("TotalEnergies", snapshot, REGION_DSO_KEYS[region])
+    return snapshot
 
 
 def _card_kept(contract_id: str, region: str, month: date) -> bool:
@@ -340,7 +351,7 @@ async def fetch_for_month(
         card, _text = await _fetch_card(session, contract, region, dated=first)
         if card_valid_until(None, card.publication_label) != end_of_month(
             first.year, first.month
-        ):
+        ) or running_month_short_of_an_area(card.dsos, REGION_DSO_KEYS[region], first):
             return None
         if card.injection is None:
             injection, _text = await _fetch_injection(
@@ -466,7 +477,8 @@ def parse_injection_card(
     figure, so :func:`_extract_injection` reads it unchanged. The card must
     be the offer the contract takes, for its region: the variable one for
     every product but myDynamic, the fixed products included, as their
-    cards printed it until September. The professional products all read
+    cards printed it until September, and their own on the two Smart ones,
+    one formula whatever the hour. The professional products all read
     "Injection Variable Pro", which is exempt from VAT like the residential
     offer by its own words (``_PRO_FEED_IN_EXEMPT_RE``).
     """
@@ -476,6 +488,8 @@ def parse_injection_card(
         title = "Injectie Dynamic" if dynamic else "Variabel Injectie"
         if contract.professional:
             title = "Injectie Variabel Pro"
+        elif contract.kind == "tou":
+            title = "Injectie myComfort Smart"
         place = (
             rf"I\s?njectie\s+voor\s+elektriciteit\s+in\s+het\s+{_DUTCH_PLACES[region]}"
         )
@@ -485,6 +499,8 @@ def parse_injection_card(
         title = "Injection Dynamique" if dynamic else "Injection Variable"
         if contract.professional:
             title = "Injection Variable Pro"
+        elif contract.kind == "tou":
+            title = "Injection myComfort Smart"
         place = (
             r"Injection\s+pour\s+l.{1,2}lectricit[ée]\s+en\s+R[ée]gion\s+"
             + _FRENCH_PLACES[region]
@@ -520,12 +536,21 @@ _NO_BI_HOURLY_UNDER_IMPACT_RE = re.compile(
 )
 
 
+def _impact_routed(energy: EnergyRates, single: bool) -> EnergyRates:
+    """``energy`` paying its single rate in every band of an Impact connection
+    where ``single`` says the card does (``FixedRates.single_under_impact``)."""
+    if single and isinstance(energy, (FixedRates, VariableRates)):
+        return replace(energy, single_under_impact=True)
+    return energy
+
+
 def parse_snapshot(
     contract_id: str, text: str, region: str, source_url: str = _BASE_URL
 ) -> SupplierSnapshot:
     """Pure parser exposed for unit tests."""
     contract = require_contract(_CONTRACTS_BY_ID, contract_id, "TotalEnergies")
     single_under_impact = _NO_BI_HOURLY_UNDER_IMPACT_RE.search(text) is not None
+    left_early = minimum_fee(text)
     if is_dutch_card(text):
         place = rf"Elektriciteit\s+in\s+het\s+{_DUTCH_PLACES[region]}"
         _check_card(text, contract.dutch_title, place, region)
@@ -534,14 +559,24 @@ def parse_snapshot(
         place = rf"[ÉE]lectricit[ée]\s+en\s+R[ée]gion\s+{_FRENCH_PLACES[region]}"
         _check_card(text, contract.french_title, place, region)
     if contract.professional:
-        return parse_pro_snapshot(contract_id, contract.kind, text, region, source_url)
+        snapshot = parse_pro_snapshot(
+            contract_id, contract.kind, text, region, source_url
+        )
+        return replace(
+            snapshot,
+            energy=_impact_routed(snapshot.energy, single_under_impact),
+            minimum_fee=left_early,
+        )
 
-    columns = _meter_columns(text, contract)
-    energy = _extract_energy(text, contract.kind, columns)
-    if single_under_impact and isinstance(energy, (FixedRates, VariableRates)):
-        # An Impact connection on this product pays the single rate in every
-        # band, which only the card says; see FixedRates.single_under_impact.
-        energy = replace(energy, single_under_impact=True)
+    energy: EnergyRates
+    if contract.kind == "tou":
+        energy = extract_smart_energy(
+            text, fixed=contract_id not in _MONTH_INDEXED_ENERGY
+        )
+    else:
+        columns = _meter_columns(text, contract)
+        energy = _extract_energy(text, contract.kind, columns)
+    energy = _impact_routed(energy, single_under_impact)
     publication_label = _extract_publication_month(text)
     included = cev_included(text)
     if included is not None:
@@ -591,6 +626,7 @@ def parse_snapshot(
                 flanders_renewables=flanders_renewables,
                 wallonia_renewables=wallonia_renewables,
                 brussels_renewables=brussels_renewables,
+                renewables_signed=included is not None,
                 region_connection_fee=region_connection_fee,
                 energy_fund_eur_per_month=energy_fund,
                 vat_rate=0.0,
@@ -599,6 +635,7 @@ def parse_snapshot(
             publication_label=publication_label,
             valid_until=parse_valid_until(text),
             injection=injection,
+            minimum_fee=left_early,
         ),
         printed_vat_rate(text, _VAT_RE),
     )
@@ -675,6 +712,7 @@ _MONTH_INDEXED_ENERGY: frozenset[str] = frozenset(
         "totalenergies_electricite_variable",
         "totalenergies_impact",
         "totalenergies_mycomfort",
+        "totalenergies_mycomfort_smart",
         "totalenergies_mydrive",
         "totalenergies_myessential",
         "totalenergies_pro_procomfort",

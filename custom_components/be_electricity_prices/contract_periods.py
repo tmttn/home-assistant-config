@@ -43,7 +43,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, cast
@@ -51,19 +51,25 @@ from typing import Any, cast
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 
 from .cohort import ytd_window_start
-from .compare_inputs import _coordinator_rlp_index_weights, _QuoteEntry
+from .compare_inputs import _QuoteEntry, _what_if_load_shape
 from .const import (
     CONF_ANALOG_METER,
     CONF_API_KEY,
+    CONF_CARD_ARCHIVE,
     CONF_CONNECTION_KVA_TIER,
     CONF_CONTRACT,
+    CONF_CONTRACT_START_DATE,
     CONF_DAY_HOURS,
+    CONF_DIRECT_DEBIT,
     CONF_DOMICILED,
     CONF_DOUBLE_FLOW_METER,
     CONF_DSO,
     CONF_KEYLESS_SPOTS,
+    CONF_LEFT_FOR,
+    CONF_LEFT_ON,
     CONF_PREVIOUS_CONTRACTS,
     CONF_REGION,
     CONF_SOLAR_KVA,
@@ -73,14 +79,18 @@ from .const import (
     SOLAR_REGIME_COMPENSATION,
     SOLAR_REGIME_INJECTION,
     SPOT_PRICED_CONTRACT_KINDS,
+    SUPPLIER_SOCIAL,
 )
+from .coordinator_profiles import month_index_weights
 from .energy_meters import (
     _bills_injection,
     _kwh_sensor_ids,
     _recorder_daily_kwh,
 )
-from .entry_answers import bills_without_domicile
-from .fees import billed_peak_for
+from .entry_answers import bills_fund_table
+from .fees import (
+    billed_peak_for,
+)
 from .flow_contracts import _contract_is_month_indexed
 from .fluvius import ensure_analog_surcharge
 from .meter_daily import _measured_kwh
@@ -92,13 +102,14 @@ from .providers.base import (
     ExtractorError,
 )
 from .signing_card import signing_card_not_read
-from .signing_month import signing_month_of
+from .signing_month import real_supplier, signing_month_of, social_kept
 from .snapshot_resolve import (
     analog_meter,
     ensure_custom_network,
     replaced_meter_facts,
 )
 from .spot_stats import _energy_is_rlp_indexed, _spp_weighting_enabled, spots_available
+from .year_gaps import billed_gap
 from .ytd_cost import _compute_current_year_cost
 
 _LOGGER = logging.getLogger(__name__)
@@ -126,10 +137,13 @@ class PricedPeriod:
     supplier's own, is there because a read failed just now, the old supplier's
     site or an archive not answering, rather than because no archive kept its
     cards, or that the card the contract was signed on could not be read just
-    now and each month was billed on its own: only such a row may price on its
-    own cards later in the day.
+    now and another one priced it: only such a row may price on its own cards
+    later in the day.
     ``read_by_ocr`` says the old supplier's card carries no text layer and
     the period was priced on the archive's reading of its pixels.
+    ``gap`` is what the bill is no exact one for want of, and ``short`` that a
+    day or more of its energy is not on it (``year_gaps.billed_gap``), for a
+    comparison setting the year against others.
     """
 
     start: date
@@ -141,6 +155,8 @@ class PricedPeriod:
     stand_in: bool
     read_failed: bool = False
     read_by_ocr: bool = False
+    gap: str = ""
+    short: bool = False
 
     @property
     def settled(self) -> bool:
@@ -188,6 +204,8 @@ def priced_to_dict(priced: PricedPeriods) -> dict[str, Any]:
                 "stand_in": row.stand_in,
                 "read_failed": row.read_failed,
                 "read_by_ocr": row.read_by_ocr,
+                "gap": row.gap,
+                "short": row.short,
             }
             for row in priced.rows
         ],
@@ -210,6 +228,8 @@ def priced_from_dict(blob: Mapping[str, Any]) -> PricedPeriods | None:
                 stand_in=bool(row["stand_in"]),
                 read_failed=bool(row.get("read_failed", False)),
                 read_by_ocr=bool(row.get("read_by_ocr", False)),
+                gap=str(row.get("gap", "")),
+                short=bool(row.get("short", False)),
             )
             for row in blob["rows"]
         )
@@ -250,6 +270,49 @@ def recorded_contracts(data: Mapping[str, Any]) -> list[tuple[date, Mapping[str,
     return out
 
 
+def renewed_contracts(
+    settings: Mapping[str, Any],
+    records: list[tuple[date, Mapping[str, Any]]],
+    same: tuple[str, ...] = (CONF_SUPPLIER, CONF_CONTRACT),
+) -> list[tuple[date, Mapping[str, Any]]]:
+    """The last of ``records`` that the contract in ``settings`` renews, oldest
+    first: the same product, each taken over on the day it ended. Or, with the
+    supplier alone in ``same``, those held with its supplier without a break:
+    a spell on the social tariff it supplied is none."""
+    out: list[tuple[date, Mapping[str, Any]]] = []
+    began = settings.get(CONF_CONTRACT_START_DATE)
+    for until, before in reversed(records):
+        kept = real_supplier(settings) == real_supplier(before)
+        if CONF_CONTRACT in same:
+            kept &= settings.get(CONF_CONTRACT) == before.get(CONF_CONTRACT)
+        else:
+            kept |= social_kept(settings, before)
+        if not kept or began != until.isoformat():
+            break
+        out.insert(0, (until, before))
+        began = before.get(CONF_CONTRACT_START_DATE)
+    return out
+
+
+def records_behind(
+    settings: Mapping[str, Any], records: list[tuple[date, Mapping[str, Any]]]
+) -> list[dict[str, Any]]:
+    """Those of ``records``, as the entry keeps them, that decide what the
+    contract in ``settings`` is owed, and owes: the switch it began with, since
+    one signed with the supplier it left earns no new customer's credit, and
+    every contract held with its supplier until then, since a customer's months
+    and years count from the first of them. All of them on the social tariff,
+    which the supplier of the contract before it may take the household back
+    from."""
+    if settings.get(CONF_SUPPLIER) == SUPPLIER_SOCIAL:
+        behind = records
+    else:
+        behind = renewed_contracts(settings, records, (CONF_SUPPLIER,)) or records[-1:]
+    return [
+        {"until": until.isoformat(), "data": dict(before)} for until, before in behind
+    ]
+
+
 # Facts about the house rather than the contract that a household may only
 # have entered after recording a switch: the inverter's capacity, once the
 # Repairs card asked for it, a day-ahead key taken out for the new contract
@@ -273,16 +336,19 @@ _UNASKED_FACTS = (CONF_DOUBLE_FLOW_METER, CONF_ANALOG_METER, CONF_DOMICILED)
 # Facts every contract takes from the entry, whatever its copy holds. The
 # hours a Flemish day register counts were set when the meter was installed
 # and do not change with the supplier, so an answer corrected after a switch
-# is the answer for the months before it too. A switch keeps none in its copy.
-_ENTRY_FACTS = (CONF_DAY_HOURS,)
+# is the answer for the months before it too. Whether the card archive may be
+# read is the household's word on what the integration contacts, so it goes for
+# an earlier contract's cards from the day it is given. A switch keeps none in
+# its copy.
+_ENTRY_FACTS = (CONF_DAY_HOURS, CONF_CARD_ARCHIVE)
 
 
 def reads_energy_fund_table(data: Mapping[str, Any]) -> bool:
     """Whether this entry reads the Flemish energy fund table: its own
-    settings, or those of a contract recorded before a switch, say nobody is
-    domiciled at the connection (``bills_without_domicile``)."""
-    return bills_without_domicile(data) or any(
-        bills_without_domicile(_with_household_facts(settings, data))
+    settings, or those of a contract recorded before a switch, bill a rate
+    off it (``bills_fund_table``)."""
+    return bills_fund_table(data) or any(
+        bills_fund_table(_with_household_facts(settings, data))
         for _until, settings in recorded_contracts(data)
     )
 
@@ -325,6 +391,16 @@ def _unasked_facts(
     return filled | replaced_meter_facts(settings, data)
 
 
+def _left_for(settings: Mapping[str, Any], following: Mapping[str, Any]) -> str | None:
+    """The supplier the contract in ``settings`` was left for: the social
+    tariff only where its own supplier supplies that, "another supplier" where
+    it does not."""
+    supplier = real_supplier(following)
+    if supplier == SUPPLIER_SOCIAL and not social_kept(settings, following):
+        return following.get(CONF_CONTRACT)
+    return supplier
+
+
 def previous_periods(
     data: Mapping[str, Any], window_start: date, today: date
 ) -> list[ContractPeriod]:
@@ -358,13 +434,22 @@ def previous_periods(
     # contracts held before it, which the box left out when it was ticked.
     first = max([window_start, *(min(own, until) for until, _, own in records)])
     periods: list[ContractPeriod] = []
-    for until, settings, own in records:
+    before: list[tuple[date, Mapping[str, Any]]] = []
+    after = [*(settings for _, settings, _ in records[1:]), data]
+    for (until, settings, own), following in zip(records, after, strict=False):
         begins = max(first, own)
         last = min(until - timedelta(days=1), today)
         if last >= begins:
-            periods.append(
-                ContractPeriod(begins, last, _with_household_facts(settings, data))
-            )
+            facts = {
+                **_with_household_facts(settings, data),
+                CONF_LEFT_ON: until.isoformat(),
+                CONF_LEFT_FOR: _left_for(settings, following),
+            }
+            # The switches behind it, which its own copy does not hold.
+            if before:
+                facts[CONF_PREVIOUS_CONTRACTS] = records_behind(settings, before)
+            periods.append(ContractPeriod(begins, last, facts))
+        before.append((until, settings))
         first = max(first, until)
     return periods
 
@@ -393,10 +478,25 @@ def periods_key(periods: list[ContractPeriod]) -> str:
     """What a priced result was priced for: every period's days and settings.
 
     Recording another switch, or a year rolling over, changes it, and a result
-    stored under another key is never served for these periods.
+    stored under another key is never served for these periods. ``CONF_LEFT_ON``
+    is no setting and follows from a period's end: in the key, it had the year
+    read unknown after an upgrade until each contract left was priced again.
+    ``CONF_LEFT_FOR`` stays out for the same reason: a supplier corrected
+    afterwards reaches the contract before it with the next day's pricing.
     """
     blob = json.dumps(
-        [[p.start.isoformat(), p.end.isoformat(), dict(p.data)] for p in periods],
+        [
+            [
+                p.start.isoformat(),
+                p.end.isoformat(),
+                {
+                    k: v
+                    for k, v in p.data.items()
+                    if k not in (CONF_LEFT_ON, CONF_LEFT_FOR)
+                },
+            ]
+            for p in periods
+        ],
         sort_keys=True,
         default=str,
     )
@@ -708,6 +808,7 @@ async def price_previous_periods(
         stand_in = False
         read_failed = False
         read_by_ocr = False
+        gap, short = "", False
         try:
             (
                 proxy,
@@ -725,6 +826,8 @@ async def price_previous_periods(
                 if load_profiles and hours and _spp_weighting_enabled(proxy, card):
                     await coordinator._ensure_spp_weights()
                 rlp = getattr(coordinator, "_rlp_weights", None) or None
+                if allocating and overrides and not rlp:
+                    rlp = _what_if_load_shape(coordinator)
                 billed = (
                     billed_peak_for(proxy.data, coordinator._billed_peak_kw())
                     if proxy.data.get(CONF_REGION) == REGION_FLANDERS
@@ -739,8 +842,20 @@ async def price_previous_periods(
                         if _energy_is_rlp_indexed(card.energy) or allocating
                         else None
                     ),
-                    "rlp_index_weights": _coordinator_rlp_index_weights(
-                        coordinator.entry, card
+                    "rlp_index_weights": (
+                        await month_index_weights(
+                            hass,
+                            session,
+                            extractor,
+                            contract,
+                            proxy,
+                            card,
+                            period.start,
+                            period.end,
+                            coordinator.rlp_weights_for_blend,
+                        )
+                        if hours
+                        else None
                     ),
                     # The peak of the meter the contract ran on, not of the
                     # one the household has now (billed_peak_for).
@@ -755,6 +870,7 @@ async def price_previous_periods(
                     # A month no archive holds bills its own levies on it.
                     "snapshot_raw": raw,
                 }
+                walked: dict[str, float] = {}
                 cost = await _compute_current_year_cost(
                     hass,
                     session,
@@ -763,7 +879,25 @@ async def price_previous_periods(
                     proxy,
                     window_start_override=period.start,
                     window_end=period.end,
+                    breakdown=walked,
                     **inputs,
+                )
+                index_curve = inputs["rlp_index_weights"]
+                gap, short = await billed_gap(
+                    hass,
+                    session,
+                    extractor,
+                    contract,
+                    card,
+                    proxy,
+                    walked,
+                    start=period.start,
+                    end=period.end,
+                    today=dt_util.now().date(),
+                    spots=hours or {},
+                    rlp=inputs["rlp_weights"] if index_curve is None else index_curve,
+                    solar=inputs["spp_weights"],
+                    card_raw=card if raw is None else raw,
                 )
                 if period.end >= month_start:
                     month_cost = await _compute_current_year_cost(
@@ -777,8 +911,9 @@ async def price_previous_periods(
                         **inputs,
                     )
                 # Each month bills off the card the contract was signed on, or
-                # on its own card while that read fails: priced again then,
-                # as a card standing in for a failed read is.
+                # off another while that read fails: priced again then, as a
+                # card standing in for a failed read is, and never put in the
+                # place of a pricing on the card itself (``keep_settled``).
                 if await signing_card_not_read(
                     hass, session, extractor, proxy, period.end
                 ):
@@ -807,50 +942,51 @@ async def price_previous_periods(
                 stand_in=stand_in,
                 read_failed=read_failed,
                 read_by_ocr=read_by_ocr,
+                gap=gap,
+                short=short,
             )
         )
     return out
 
 
-async def with_previous_contracts(
+async def previous_as_quoted(
     hass: HomeAssistant,
     session: aiohttp.ClientSession,
     coordinator: Any,
     entry: ConfigEntry,
     quote_entry: ConfigEntry,
-    own: float | None,
     *,
     window_start: date,
     today: date,
-) -> float | None:
-    """The household's own year on the compare page, with any earlier contract.
+) -> Sequence[PricedPeriod]:
+    """The contracts held before the entry's own in the window, as the compare
+    page adds them to its own row, so that reads what the
+    ``current_year_cost`` sensor beside it reads.
 
-    ``own`` is the entry's current contract priced from the day it started
-    (``current_period_start``), and the contracts held before it in the window
-    are added so the figure reads what the ``current_year_cost`` sensor beside
-    it reads. Served from the coordinator's daily pricing while the page quotes
-    the household as it is. A what-if the page quotes both sides on, a solar
-    regime or a DSO tariff mode, has to reach the earlier contracts as well, so
-    those are priced again under it, on the entry's own day-ahead like the
-    current one, which is what the sensor reads. ``None`` when one cannot be
-    priced.
+    Served from the coordinator's daily pricing while the page quotes the
+    household as it is. A what-if the page quotes both sides on, a solar regime
+    or a DSO tariff mode, has to reach the earlier contracts as well, so those
+    are priced again under it, on the entry's own day-ahead like the current
+    one, which is what the sensor reads. How the household pays is no what-if:
+    each contract keeps its own answer.
     """
     periods = previous_periods(entry.data, window_start, today)
-    if own is None or not periods:
-        return own
+    if not periods:
+        return ()
     overrides = {
         key: value
         for key, value in quote_entry.data.items()
-        if entry.data.get(key) != value
+        if key != CONF_DIRECT_DEBIT and entry.data.get(key) != value
     }
     month_start = today.replace(day=1)
-    if not overrides:
-        year, _month = previous_costs(
-            getattr(coordinator, "_previous_priced", None), periods, month_start
-        )
-        if year is not None:
-            return own + year
-    rows = await price_previous_periods(
+    priced: PricedPeriods | None = getattr(coordinator, "_previous_priced", None)
+    if (
+        priced is not None
+        and not overrides
+        and previous_costs(priced, periods, month_start)[0] is not None
+    ):
+        return priced.rows
+    return await price_previous_periods(
         hass,
         session,
         coordinator,
@@ -858,7 +994,3 @@ async def with_previous_contracts(
         month_start=month_start,
         overrides=overrides,
     )
-    costs = [row.cost for row in rows]
-    if any(cost is None for cost in costs):
-        return None
-    return own + sum(cost for cost in costs if cost is not None)

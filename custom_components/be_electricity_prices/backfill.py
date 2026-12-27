@@ -38,8 +38,9 @@ coordinator's persistent cache) and pushes ``mean`` rows through
 Two entry points:
 
 * :func:`backfill_range`: service-call path. Always runs over the
-  requested range; with ``clear=True`` deletes the range first so a
-  user who fixed their tariff card can redo a window.
+  requested range, so a user who fixed their tariff card can redo a
+  window; ``clear=True`` first deletes the whole of each price series it
+  has a row for every hour of the window of.
 * :func:`backfill_if_missing`: automatic run called from
   ``async_setup_entry``. Probes the recorder for statistics at the Jan
   1 anchor, of a price sensor and of the running cost, and only runs when
@@ -55,13 +56,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HassJob, HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
 from . import energy_meters
@@ -74,12 +78,13 @@ from .backfill_window import (
     _COST_SENSOR_KEY,
     _build_context,
     _clear_all,
+    _compiled_end,
     _compiled_until,
     _contract_segments,
+    _earlier_periods,
     _existing_stat_window,
     _floor_to_hour_utc,
     _hour_iter,
-    _in_turns,
     _normalize_window,
     _recorder_models,
     _stand_in_spans,
@@ -87,22 +92,23 @@ from .backfill_window import (
 )
 from .cohort import (
     _cohort_energy_leg,
-    ytd_window_start,
 )
 from .const import (
     CONF_CONTRACT,
     CONF_REGION,
     CONF_SOLAR_REGIME,
     CONF_SUPPLIER,
+    DOMAIN,
     SOLAR_REGIME_INJECTION,
 )
-from .contract_periods import periods_need_spots, previous_periods
+from .contract_periods import periods_need_spots
 from .coordinator import BePricesCoordinator
 from .coordinator_data import ytd_window_reset
 from .injection import (
     _injection_needs_month_spot,
     _injection_needs_spot,
 )
+from .meter_hourly import _in_turns
 from .pricing import (
     compute_breakdown,
 )
@@ -140,6 +146,9 @@ _INJECTION_PRICE_SENSOR_KEY = "injection_price"
 # every hour. A recorder that did not answer is waited for the same way.
 _RETRY_AFTER = timedelta(hours=1)
 _RETRY_AT_MOST = timedelta(days=1)
+# When an hour is taken as compiled: the recorder does it ten seconds after the
+# hour, later on a slow database.
+_HOUR_COMPILED_AFTER = timedelta(minutes=5)
 
 
 async def _ensure_dynamic_spots(
@@ -203,10 +212,11 @@ async def _ensure_dynamic_spots(
     )
     if cohort is not None:
         eff_energy = cohort
-    # A contract the household held earlier in the year may settle on the
-    # day-ahead when this one does not, and its hours are in the window too.
-    today = dt_util.now().date()
-    earlier = previous_periods(entry.data, ytd_window_start(entry, today), today)
+    # A contract the household held earlier may settle on the day-ahead when
+    # this one does not, and its hours are in the window too.
+    earlier = _earlier_periods(
+        entry, dt_util.as_local(start).date(), dt_util.as_local(end).date()
+    )
     if (
         not _energy_needs_spot(eff_energy)
         and not _injection_needs_spot(snap, entry)
@@ -237,6 +247,8 @@ async def _backfill_price_sensors(
     hours: list[datetime],
     spots: dict[datetime, float],
     quarters: dict[datetime, list[float]],
+    wipe_at: int | None = None,
+    on_wiped: Callable[[list[str]], None] | None = None,
 ) -> dict[str, int]:
     """Write ``mean`` rows for every price sensor across ``hours``.
 
@@ -246,6 +258,12 @@ async def _backfill_price_sensors(
     before platform setup completes) are skipped silently and reported
     with a 0 count. So is a sensor the recorder does not compile, disabled
     or excluded from it, which gets no count at all.
+
+    With ``wipe_at``, the hours the window holds, a series with a row for
+    each is wiped before its import. One short of a row keeps what it holds:
+    the recorder deletes whole series alone, and the hours this run could
+    not price would be gone with it. ``on_wiped`` is called with them once
+    the recorder has deleted them.
     """
     (
         StatisticData,
@@ -297,6 +315,7 @@ async def _backfill_price_sensors(
             seg_hours,
             snapshot=seg_snap,
             snapshot_raw=seg_raw,
+            spots=seg_spots,
         )
         region = ctx.region
         day_start = ctx.day_start
@@ -379,6 +398,9 @@ async def _backfill_price_sensors(
                 )
 
     counts: dict[str, int] = {}
+    wiped = [sid for key, sid in stat_ids.items() if len(rows_per_key[key]) == wipe_at]
+    if wiped:
+        _clear_all(hass, wiped, on_wiped and partial(on_wiped, wiped))
     for key, sid in stat_ids.items():
         rows = rows_per_key[key]
         counts[sid] = len(rows)
@@ -397,6 +419,82 @@ async def _backfill_price_sensors(
     return counts
 
 
+async def _write_back_since(
+    hass: HomeAssistant, entry: ConfigEntry, end: datetime, wiped: list[str]
+) -> None:
+    """Write what a clear of ``wiped``, which has just gone through, took
+    along: the hours compiled since ``end`` was read as the end of the newest
+    one, now, and the running hour once it is over. The recorder deletes the
+    five-minute rows of that one too, and compiles it from those after alone.
+
+    Nothing is written into an hour the recorder has still to compile, which
+    costs every entity that hour (``_compiled_end``).
+    """
+    running = _floor_to_hour_utc(dt_util.utcnow())
+    since = end
+
+    async def _written_through(least: datetime) -> bool:
+        nonlocal since
+        compiled = await _compiled_end(hass)
+        if compiled is None or compiled < least:
+            return False
+        if compiled > since:
+            if not await _write_back(hass, entry, since, compiled, wiped):
+                return False
+            since = compiled
+        return True
+
+    async def _hour_over(_now: datetime) -> None:
+        # With whatever could not be written at once.
+        if not await _written_through(running + timedelta(hours=1)):
+            _warn()
+
+    def _warn() -> None:
+        held = hass.config_entries.async_get_entry(entry.entry_id)
+        if held is None or held.disabled_by:
+            return
+        _LOGGER.warning(
+            "backfill for %s cleared its price history, and hours since %s may be "
+            "missing from it or hold part of the hour: run it again without clear "
+            "in an hour",
+            entry.entry_id,
+            since.isoformat(),
+        )
+
+    over = running + timedelta(hours=1) + _HOUR_COMPILED_AFTER
+    async_call_later(
+        hass, over - dt_util.utcnow(), HassJob(_hour_over, cancel_on_shutdown=True)
+    )
+    if not await _written_through(end):
+        _warn()
+
+
+async def _write_back(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    start: datetime,
+    end: datetime,
+    wiped: list[str],
+) -> bool:
+    """Write the price rows from ``start`` to ``end``, and whether each series
+    in ``wiped`` got one for every hour, but for one renamed or no longer
+    recorded."""
+    # An entry being reloaded has no coordinator until it is set up again.
+    async with entry.setup_lock:
+        pass
+    coordinator = getattr(entry, "runtime_data", None)
+    if (
+        not isinstance(coordinator, BePricesCoordinator)
+        or coordinator._snapshot is None
+    ):
+        return False
+    result = await backfill_range(hass, entry, start, end, prices_only=True)
+    hours = (end - start) // timedelta(hours=1)
+    return result["range"][1] == end.isoformat() and all(
+        result["sensors"].get(sid, hours) == hours for sid in wiped
+    )
+
+
 async def backfill_range(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -412,8 +510,10 @@ async def backfill_range(
     Always runs (even if statistics already exist in the range);
     ``async_import_statistics`` upserts on (statistic_id, start) so a
     re-run just overwrites. Pass ``clear=True`` to delete the existing
-    series first when the underlying tariff or formula changed enough
-    that the old rows would mislead.
+    price series first when the underlying tariff or formula changed enough
+    that the old rows would mislead. One with an hour of the window this run
+    could not price is not deleted, only overwritten where it could, which
+    ``not_cleared`` says.
 
     The days whose card read failed just now are left out of the price
     series and listed under ``retry``, for a later run to write. ``retry_later``
@@ -464,12 +564,15 @@ async def _backfill_range(
     retry_later: bool,
     prices_only: bool = False,
 ) -> dict[str, Any]:
-    start_utc, end_utc = _normalize_window(start, end, ytd_window_reset(entry))
     # Never into an hour the recorder has still to compile, which after a
     # restart can be hours behind the clock: its own rows for that hour go in
     # without an upsert, and one of ours got in first lost the hour for every
     # entity.
-    end_utc = min(end_utc, await _compiled_until(hass))
+    # Read before the clock, or an hour turning meanwhile would leave the
+    # window short of it, as if an earlier ``end`` had been asked for.
+    compiled_utc = await _compiled_until(hass)
+    start_utc, end_utc = _normalize_window(start, end, ytd_window_reset(entry))
+    end_utc = min(end_utc, compiled_utc)
     if start_utc >= end_utc:
         return {"rows_written": 0, "sensors": {}, "range": [None, None]}
 
@@ -534,12 +637,19 @@ async def _backfill_range(
     # The price window alone where the cost is not written.
     first_utc = start_utc if prices_only else min(start_utc, cost_anchor_utc)
     skip_cost = skip_cost or prices_only
+    # The cost is a running total: rows written up to an ``end`` before now
+    # left every later one on its old total, and the first hour after took the
+    # whole correction back, 8,46 EUR below zero on a month settled dearer. It
+    # is written through the newest compiled hour, which is where a run with
+    # no ``end`` stops.
+    cost_end_utc = end_utc if skip_cost else compiled_utc
     spans = await _stand_in_spans(
         hass,
         entry,
         coordinator,
         dt_util.as_local(first_utc).date(),
-        dt_util.as_local(end_utc - timedelta(hours=1)).date(),
+        dt_util.as_local(cost_end_utc - timedelta(hours=1)).date(),
+        give_up=retry_later,
     )
     retry = [span for span in spans if span[3]]
     retry_from = min((first for first, _last, _why, _failed in retry), default=None)
@@ -553,21 +663,21 @@ async def _backfill_range(
             retry_from if pending is None else min(pending, retry_from)
         )
     if clear and not skip_cost and start_utc > cost_anchor_utc:
-        # clear=True wipes the WHOLE series (clear_statistics is
+        # clear=True wipes the WHOLE series (the recorder's delete is
         # series-scoped), but a sub-year window only repopulates
         # [start, end]; everything outside it, including the
         # Jan 1..start head of the current year, would be gone for
-        # good. Refuse the narrow-window + clear combination so the
-        # destructive wipe can only run when the re-import covers the
-        # cleared rows (start on or before the year anchor).
+        # good. Refuse the narrow-window + clear combination, so a wipe
+        # cannot take the head of the cost's window, which it does not
+        # write back.
         #
-        # Only when the cost leg is in play. A window ending in a finished
-        # year leaves the cost series out of both the wipe and the re-import,
-        # so nothing destructive is left to guard: refusing there denied the
-        # price rebuild the user asked for, with a message that was false for
-        # exactly that window (a start in the year BEFORE the one they typed
-        # as `end` is not "after 1 January of the end year", and the remedy it
-        # suggests is already satisfied).
+        # Only when the cost leg is in play. Refusing a window that ends in a
+        # finished year denied the price rebuild the user asked for, with a
+        # message that was false for exactly that window (a start in the year
+        # BEFORE the one they typed as `end` is not "after 1 January of the
+        # end year", and the remedy it suggests is already satisfied). Such a
+        # clear does take this year's price rows, as any takes those after
+        # its window, which the action's description says.
         anchor = dt_util.as_local(cost_anchor_utc).date().isoformat()
         raise ServiceValidationError(
             "clear=True deletes the entire statistics series, but this "
@@ -581,51 +691,51 @@ async def _backfill_range(
     # so the dynamic price rows AND the cost sensor's pre-start
     # accumulation both have spots (a no-op for non-dynamic suppliers).
     spots, quarters = await _ensure_dynamic_spots(
-        coordinator, entry, first_utc, end_utc
+        coordinator, entry, first_utc, cost_end_utc
     )
+    window = list(_hour_iter(start_utc, end_utc))
     hours = [
         hour
-        for hour in _hour_iter(start_utc, end_utc)
+        for hour in window
         if not any(
             first <= dt_util.as_local(hour).date() <= last
             for first, last, _why, _failed in retry
         )
     ]
-    cost_hours = _hour_iter(cost_anchor_utc, end_utc)
+    cost_hours = _hour_iter(cost_anchor_utc, cost_end_utc)
     # The automatic backfill starts a retry at the first day left out, but the
     # cost walk is priced on today's card and settings from the anchor again.
     # Rows written only from that day put whatever changed since the earlier
     # run into one hour's step there, so it writes the whole running total.
     cost_emit_from = cost_anchor_utc if retry_later else max(start_utc, cost_anchor_utc)
 
-    if clear:
-        ids: list[str] = []
-        keys = list(_PRICE_SENSOR_KEYS)
-        # The price series are re-imported over the WHOLE requested window, so
-        # wiping them is always matched by the re-import. The cost series is
-        # not: it is deliberately re-imported only over the end year
-        # (cost_hours above), while _clear_all is series-scoped and deletes
-        # every row it has. On a window that reaches back past 1 January of the
-        # end year that combination permanently destroyed prior years' cost
-        # history. Only wipe it when the request IS exactly the end year, which
-        # (given the guard above rejects a later start) means start == anchor.
-        # Skipping the wipe is safe: async_import_statistics upserts on
-        # (statistic_id, start), so the re-imported year still lands.
-        if start_utc == cost_anchor_utc and not skip_cost:
-            keys.append(_COST_SENSOR_KEY)
-        if entry.data.get(CONF_SOLAR_REGIME) == SOLAR_REGIME_INJECTION:
-            keys.append(_INJECTION_PRICE_SENSOR_KEY)
-        for key in keys:
-            sid = _stat_id(hass, entry, key)
-            # A sensor left out of the backfill keeps what it holds.
-            if sid is not None and _compiled(hass, sid):
-                ids.append(sid)
-        if ids:
-            await _clear_all(hass, ids)
+    def _wiped(sids: list[str]) -> None:
+        # Home Assistant's own task: a reload would stop one of the entry's,
+        # and a service call stopped on the way still has its rows deleted.
+        hass.async_create_background_task(
+            _write_back_since(hass, entry, end_utc, sids),
+            f"{DOMAIN} write back after a clear {entry.entry_id}",
+        )
 
+    # The cost series is never wiped: its hours are overwritten where they
+    # stand, and a run that cannot price it (``held``) writes none of them,
+    # which would leave nothing of the years it held.
     counts = await _backfill_price_sensors(
-        hass, entry, coordinator, hours, spots, quarters
+        hass,
+        entry,
+        coordinator,
+        hours,
+        spots,
+        quarters,
+        wipe_at=len(window) if clear else None,
+        # A window that ends earlier gives up what is after it.
+        on_wiped=_wiped if end_utc == compiled_utc else None,
     )
+    kept = [
+        f"{sid}: {len(window) - rows} of its {len(window)} hours could not be priced"
+        for sid, rows in counts.items()
+        if clear and rows < len(window)
+    ]
     gaps: dict[str, int] = {}
     # Why the cost series was left as it was, with the sensors each reason
     # names. The price series read none of it.
@@ -708,6 +818,14 @@ async def _backfill_range(
             "backfill for %s left out %s",
             entry.entry_id,
             "; ".join(result["retry"]),
+        )
+    if kept:
+        result["not_cleared"] = kept
+        _LOGGER.warning(
+            "backfill for %s did not clear these series, only overwrote the "
+            "hours it could price: %s",
+            entry.entry_id,
+            "; ".join(kept),
         )
     stand_ins = [span for span in spans if not span[3]]
     if stand_ins:

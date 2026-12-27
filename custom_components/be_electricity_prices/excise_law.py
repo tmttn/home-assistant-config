@@ -62,7 +62,9 @@ from 1 November 2026, and Justel's text still printed the wording before it
 that day. So its household rates are typed in too, laid over a reading that
 starts before that day. And since a consolidated text only prints the
 wording in force, the rates of 1 August to 31 October 2026 are typed in
-beside it, for the day Justel's text starts on 1 November.
+beside it, for a text that starts on 1 November, as Justel's does now. The
+professional rates before that law are typed in as well, read off the
+professional cards.
 """
 
 from __future__ import annotations
@@ -537,7 +539,7 @@ def after_transitions(schedule: Schedule, dossier: str, page: str) -> Schedule:
 # article 419, i), from 1 November 2026 (its articles 2 and 6, Moniteur belge
 # of 30 October 2026, numac 2026007970), as (first day, EUR/kWh excluding
 # VAT). They are laid over a reading that starts before that day, which is
-# Justel's text before it consolidates the law.
+# Justel's text before it consolidated the law.
 _AMENDED_FROM: Final = date(2026, 11, 1)
 _AMENDED_STANDARD: Final = (
     (date(2026, 11, 1), 0.0422),
@@ -546,9 +548,9 @@ _AMENDED_STANDARD: Final = (
     (date(2029, 1, 1), 0.0342),
 )
 # The rates of the wording the law of 30 May 2026 wrote, in force from
-# 1 August 2026 until that amendment. Justel's text no longer prints them once
-# it consolidates the amendment and starts on 1 November, so a month of theirs
-# a reading does not reach takes them from here.
+# 1 August 2026 until that amendment. Justel's text no longer prints them: it
+# has consolidated the amendment and starts on 1 November, so a month of
+# theirs a reading does not reach takes them from here.
 _REPLACED: Final = {STANDARD: 0.046, PROTECTED: 0.001}
 _REPLACED_FROM: Final = date(2026, 8, 1)
 
@@ -587,6 +589,25 @@ def household_schedule(month: date) -> Schedule | None:
     if schedule is None or not schedule.start <= first < schedule.until:
         return None
     return schedule
+
+
+# The professional rates before the law of 25 October 2026, by annual volume
+# with the energy contribution beside them, as every professional card
+# archived from December 2023, the first on file, to October 2026 prints
+# them. The article stated them itself from August 2026 until that law.
+_PROFESSIONAL: Final = Schedule(
+    start=date(2023, 12, 1),
+    until=_AMENDED_FROM,
+    bands=((20_000.0, 0.01421), (50_000.0, 0.01209), (1_000_000.0, 0.01139)),
+    contribution=0.0019261,
+)
+
+
+def professional_schedule(month: date) -> Schedule | None:
+    """The professional schedule before the law of 25 October 2026, if it was
+    in force on ``month``'s first day."""
+    in_force = _PROFESSIONAL.start <= month.replace(day=1) < _PROFESSIONAL.until
+    return _PROFESSIONAL if in_force else None
 
 
 def standard_excise(month: date) -> float | None:

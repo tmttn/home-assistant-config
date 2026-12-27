@@ -59,6 +59,7 @@ from ..const import (
     WELCOME_CREDIT_ANNIVERSARY,
     WELCOME_CREDIT_PRO_RATA,
 )
+from ._minimum_fee import minimum_fee
 from ._octaplus_formulas import (
     _RLP_IMPACT_RES,
     _RLP_METER_RES,
@@ -104,6 +105,7 @@ from ._rates import (
     Contract,
     DynamicRates,
     EnergyRates,
+    FixedRates,
     ImpactRates,
     InjectionRates,
     TariffKind,
@@ -141,6 +143,9 @@ class _ContractDef:
     regions: frozenset[str] | None = None
     # The first day OCTA+ no longer sold it; see ``Contract.withdrawn``.
     withdrawn: date | None = None
+    # The month of its first card (``Contract.first_cards``), for a product
+    # younger than the others whose last card grants a credit note.
+    first_card: date | None = None
 
 
 # Fixed, Eco Fixed, Flux and Eco Flux left the range with the October 2026
@@ -162,6 +167,7 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         "FIXED",
         regions=frozenset({REGION_WALLONIA}),
         withdrawn=_RANGE_REPLACED,
+        first_card=date(2026, 1, 1),
     ),
     _ContractDef(
         "octaplus_ecofixed",
@@ -177,7 +183,12 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         "SMARTVARIABLE",
     ),
     _ContractDef(
-        "octaplus_flux", "OCTA+ Flux", "variable", "FLUX", withdrawn=_RANGE_REPLACED
+        "octaplus_flux",
+        "OCTA+ Flux",
+        "variable",
+        "FLUX",
+        withdrawn=_RANGE_REPLACED,
+        first_card=date(2025, 7, 1),
     ),
     _ContractDef(
         "octaplus_ecoflux",
@@ -404,8 +415,9 @@ async def fetch_for_month(
 
     Until this existed a contract start date did nothing on an OCTA+ entry:
     the signing-cohort splice had no card to read, and every past month of
-    the year-to-date billed on the current card as a proxy. Every failure
-    comes back as ``None``, the one-month answer the month cache expects.
+    the year-to-date billed on the current card as a proxy. Every failure but
+    a transient one, which the month cache asks again, comes back as ``None``,
+    its answer for a month with no card.
     """
     contract = _CONTRACTS_BY_ID.get(contract_id)
     if contract is None or region not in _REGION_TO_CODE:
@@ -506,6 +518,7 @@ def parse_snapshot(
             if credit_note is not None
             else WELCOME_CREDIT_PRO_RATA
         ),
+        minimum_fee=minimum_fee(text),
     )
 
 
@@ -517,19 +530,27 @@ def parse_snapshot(
 # and none on the October cards. A lump on the invoice after a year, on the
 # card's TVAC basis; Flux spells that out after the amount.
 #
-# The cards before June word their promotion differently, "une réduction (*)
-# de 60 € TVA incluse" for a contract signed within a window of a few days
-# the card states ("Proposition valable du 01/03/2026 au 06/03/2026"). A
-# signing month cannot tell those days apart, so that wording is not read.
+# The cards of July 2025 to May 2026 grant every new contract "une réduction
+# (*) de 60 € TVA incluse", its footnote saying "accordée après douze mois
+# ininterrompus de consommation" on a credit note as well: 30 on Fixed in 2025
+# and 60 in 2026 (Fixed Impact too), 84,80 on Flux and 110 from October, 65 on
+# Dynamic from February. March's Fixed cards keep it to a contract signed on
+# the first six days ("Proposition valable du 01/03/2026 au 06/03/2026"), which
+# a signing month cannot tell apart, so theirs is not read.
 _CREDIT_NOTE_RE = re.compile(
-    r"note\s+de\s+cr[ée]dit\s+de\s+(\d+(?:[.,]\d+)?)\s*€", re.IGNORECASE
+    r"(?:note\s+de\s+cr[ée]dit|r[ée]duction(?:\s+\(\*\))?)"
+    r"\s+de\s+(\d+(?:[.,]\d+)?)\s*€",
+    re.IGNORECASE,
 )
+_SIGNING_DAYS_RE = re.compile(r"Proposition\s+valable\s+du", re.IGNORECASE)
 
 
 def _extract_credit_note(text: str) -> float | None:
     """The year-one credit note in EUR, or None on a card that grants none."""
     match = _CREDIT_NOTE_RE.search(text)
-    return to_float(match.group(1)) if match else None
+    if match is None or _SIGNING_DAYS_RE.search(text):
+        return None
+    return to_float(match.group(1))
 
 
 # ---- energy block -------------------------------------------------------------
@@ -544,7 +565,8 @@ def _extract_yearly_fee(text: str) -> float:
     rather than default to 0 so the coordinator surfaces the failure
     and serves the cached snapshot until the layout is fixed.
     """
-    match = re.search(r"Redevance fixe \(€/an\)\s+([\d.,]+)", text)
+    # Some 2024 and 2025 Smart Variable cards leave the unit out.
+    match = re.search(r"Redevance fixe(?: \(€/an\))?\s+([\d.,]+)", text)
     if match is None:
         raise ExtractorError("OCTA+: yearly fee (Redevance fixe) not found")
     return to_float(match.group(1))
@@ -613,8 +635,13 @@ def _extract_energy(text: str, kind: TariffKind) -> EnergyRates:
     #   "Heures creuses 13,77 4,72"
     #   "Compteur exclusif nuit 14,85 -"
     mono = _meter_value(text, r"Compteur monohoraire")
-    peak = _meter_value(text, r"Heures pleines")
-    offpeak = _meter_value(text, r"Heures creuses")
+    # The same cards print each figure between the two words of its label.
+    peak = _meter_value(text, r"Heures pleines") or _meter_value(
+        text, r"Heures", rest=r"(?:Compteur )?pleines"
+    )
+    offpeak = _meter_value(text, r"Heures creuses") or _meter_value(
+        text, r"Heures", rest="creuses"
+    )
     excl = _meter_value(text, r"Compteur exclusif nuit")
     if mono is None:
         raise ExtractorError(f"could not parse OCTA+ {kind} energy block")
@@ -634,7 +661,7 @@ def _extract_energy(text: str, kind: TariffKind) -> EnergyRates:
         yearly_fixed_fee=yearly_fee,
     )
     if not isinstance(rates, VariableRates):
-        return rates
+        return _with_impact_bands(text, rates)
     # A variable card indexes consumption on the MONTHLY Epex RLP and says the
     # figures above are not the rate: "Les prix de l'electricite consommee
     # mentionnes en page 1 sont purement indicatifs et sont bases sur la valeur
@@ -642,16 +669,14 @@ def _extract_energy(text: str, kind: TariffKind) -> EnergyRates:
     # mois a venir". A forward estimate of a year is not a lagged index: over
     # Jan-Aug 2026 the printed figure ran +9,4% to +19,8% against the contract
     # with single months as far out as +50%, while resolving the formula
-    # against the plain arithmetic mean sits 3-4% low and never swings.
+    # against the month never swings.
     #
-    # That 3-4% is the residual: Epex RLP M weights by the residual load
-    # profile, which is dearer than a flat average because consumption leans
-    # into expensive hours. The profile is fetched now
-    # (synergrid_rlp.fetch_rlp_blends) and other suppliers resolve on it, but OCTA+
-    # stays on the plain mean until its own index is checked against a
-    # published series, since its cards print a forecast rather than a
-    # realised value. Documented in docs/providers/octaplus.md rather than
-    # hidden.
+    # Epex RLP M weights the day-ahead by "une moyenne arithmetique des profils
+    # de consommation RLP de tous les gestionnaires de reseau de distribution",
+    # in the words of octaplus.be/prixelec, which publishes each month's value:
+    # the mean over every column of Synergrid's workbook, on which June,
+    # August and November 2026 come out at the 121,06, 135,11 and 237,80
+    # EUR/MWh it lists.
     vat = _vat_multiplier(text)
     coefs = _rlp_coefficients(text, _RLP_METER_RES, vat)
     if "single" not in coefs:
@@ -679,6 +704,8 @@ def _extract_energy(text: str, kind: TariffKind) -> EnergyRates:
     return replace(
         rates,
         month_indexed=True,
+        rlp_indexed=True,
+        rlp_blend="columns",
         formula_factor=coefs["single"][0],
         formula_base=coefs["single"][1],
         formula_factor_peak=coefs.get("peak", (None, None))[0],
@@ -707,19 +734,22 @@ def _rlp_coefficients(
     return pairs
 
 
-def _with_impact_bands(text: str, rates: VariableRates) -> VariableRates:
-    """``rates`` with the CWaPE bands a Walloon variable card prints beside
-    its meters: "Impact Pic 22,57", "Impact Medium 18,99", "Impact Eco 14,00".
+def _with_impact_bands[Rates: (FixedRates, VariableRates)](
+    text: str, rates: Rates
+) -> Rates:
+    """``rates`` with the CWaPE bands a Walloon card prints beside its
+    meters: "Impact Pic 22,57", "Impact Medium 18,99", "Impact Eco 14,00".
 
     The card prices the product two ways and the customer picks one, so an
     entry on the Impact configuration bills these rather than the mono or
     day/night rate: routed onto those, the October 2026 Boost Flex billed
-    about 30 EUR a year too much at 3500 kWh, Eco Boost Flex about 52.
-    Smart Variable prints "-" in each row and the Flemish cards print no
-    rows, which leaves the bands unset. All three or none, and the caller
-    keeps them only beside the bands' own formulas: June 2026's cards print
-    the rows with none, and bands no index can re-price are bands a signing
-    cohort cannot carry, so such a card keeps billing its meter rates.
+    about 30 EUR a year too much at 3500 kWh, Eco Boost Flex about 52, and
+    December's Boost Fix about 36. Smart Variable prints "-" in each row and
+    the Flemish cards print no rows, which leaves the bands unset. All three
+    or none, and on a variable card the caller keeps them only beside the
+    bands' own formulas: June 2026's cards print the rows with none, and
+    bands no index can re-price are bands a signing cohort cannot carry, so
+    such a card keeps billing its meter rates.
     """
     pic = _meter_value(text, r"Impact Pic")
     medium = _meter_value(text, r"Impact Medium")
@@ -729,8 +759,11 @@ def _with_impact_bands(text: str, rates: VariableRates) -> VariableRates:
     return replace(rates, impact_pic=pic, impact_medium=medium, impact_eco=eco)
 
 
-def _meter_value(text: str, label_pattern: str) -> float | None:
-    match = re.search(rf"{label_pattern}\s+([\d.,]+)", text)
+def _meter_value(text: str, label_pattern: str, rest: str = "") -> float | None:
+    """The first figure of the row ``label_pattern`` names, whose label goes on
+    with ``rest`` on the line after the figures, where one is given."""
+    wrapped = rf"[^\n]{{0,60}}+\n{rest}\b" if rest else ""
+    match = re.search(rf"{label_pattern}\s++([\d.,]++){wrapped}", text)
     if not match:
         return None
     return to_float(match.group(1)) / 100.0
@@ -893,6 +926,15 @@ EXTRACTOR = SupplierExtractor(
             spot_indexed_injection=c.kind != "dynamic",
             month_indexed_energy=c.contract_id in _MONTHLY_ENERGY_CONTRACTS,
             withdrawn=c.withdrawn,
+            first_cards=tuple(
+                (region, c.first_card)
+                for region in sorted(c.regions or _OCTAPLUS_REGIONS)
+                if c.first_card is not None
+            ),
+            # "que vous soyez un nouveau client ou un client existant
+            # choisissant ce nouveau contrat", "tous nos clients, existants et
+            # nouveaux" on the cards of June to September 2026.
+            renewal_credit_from=date.min,
         )
         for c in _CONTRACTS
     ),

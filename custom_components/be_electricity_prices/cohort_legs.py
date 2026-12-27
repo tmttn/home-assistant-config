@@ -59,7 +59,7 @@ from .entry_answers import _include_vat
 from .injection import _register_coefficients, _slot_coefficients
 from .month_registers import on_indices_of
 from .pricing import _bills_pair
-from .providers import takes_signing_rate
+from .providers import bands_are_fixed, takes_signing_rate
 from .providers._rates import (
     DynamicRates,
     EnergyRates,
@@ -76,7 +76,10 @@ from .spot_stats import spots_available
 
 
 def _manual_energy_leg(
-    entry: ConfigEntry, card: EnergyRates, card_vat_rate: float = 0.0
+    entry: ConfigEntry,
+    card: EnergyRates,
+    card_vat_rate: float = 0.0,
+    included: float = 0.0,
 ) -> EnergyRates | None:
     """Overlay a hand-entered signing rate onto ``card``, or ``None``.
 
@@ -101,8 +104,23 @@ def _manual_energy_leg(
     fee. ``card_vat_rate`` is the rate the card was published at, read before
     ``apply_vat`` resolves it away; 0.0 (the default) means a VAT-inclusive
     card, where the two bases coincide and nothing changes.
+
+    ``included`` is the green contribution the prices of the card signed on
+    hold and ``card`` leaves out (``renewables_signed``). The contract states
+    its price with it, so it comes off a typed one too, and the leg is billed
+    beside the contribution whichever of its boxes were typed.
     """
     energy = card
+
+    def price(typed: Any, held: float | None) -> float:
+        """A typed price as the leg holds it, ``held`` the card's. One equal
+        to the card's without the contribution was copied from Edit settings,
+        which showed it so up to 2026.12.40."""
+        figure = float(typed)
+        if included and held is not None and abs(figure - held) < 1e-6:
+            return held
+        return figure - included
+
     # Every box on the signed_rate step is optional and the step tells the
     # user "leave blank to keep the retrieved card's value". Honour that PER
     # FIELD: a blank box falls back to that card's value, not to zero.
@@ -122,9 +140,14 @@ def _manual_energy_leg(
         # A typed base is the formula's, as the contract states it, and the
         # green option the household took stays on top of it.
         green = energy.green_option_base
+        option = green or 0.0
         return DynamicRates(
             factor=float(factor) if factor is not None else energy.factor,
-            base=(float(base) + (green or 0.0) if base is not None else energy.base),
+            base=(
+                price(base, energy.base - option) + option
+                if base is not None
+                else energy.base
+            ),
             yearly_fixed_fee=fee,
             quarter_hourly=energy.quarter_hourly,
             green_option_base=green,
@@ -160,7 +183,9 @@ def _manual_energy_leg(
         lift = (energy.tier_base or 0.0) + (energy.green_option_base or 0.0)
         overrides: dict[str, Any] = {
             "factor": share * float(factor) if factor is not None else energy.factor,
-            "base": share * float(base) + lift if base is not None else energy.base,
+            "base": (
+                share * price(base, None) + lift if base is not None else energy.base
+            ),
             "yearly_fixed_fee": fee,
         }
         if (
@@ -201,12 +226,23 @@ def _manual_energy_leg(
             and typed_fee is None
         ):
             return None
+        # A typed price has to reach an Impact connection too, which the bands
+        # the card prints would keep it from.
+        banded = single is None and peak is None and offpeak is None
         return FixedRates(
-            single=float(single) if single is not None else energy.single,
-            peak=float(peak) if peak is not None else energy.peak,
-            offpeak=float(offpeak) if offpeak is not None else energy.offpeak,
+            single=(
+                price(single, energy.single) if single is not None else energy.single
+            ),
+            peak=price(peak, energy.peak) if peak is not None else energy.peak,
+            offpeak=(
+                price(offpeak, energy.offpeak)
+                if offpeak is not None
+                else energy.offpeak
+            ),
             exclusive_night=(
-                float(night) if night is not None else energy.exclusive_night
+                price(night, energy.exclusive_night)
+                if night is not None
+                else energy.exclusive_night
             ),
             yearly_fixed_fee=fee,
             # A card that prints a separate night-circuit standing charge
@@ -220,6 +256,9 @@ def _manual_energy_leg(
             ),
             single_under_impact=energy.single_under_impact,
             day_night_under_impact=energy.day_night_under_impact,
+            impact_pic=energy.impact_pic if banded else None,
+            impact_medium=energy.impact_medium if banded else None,
+            impact_eco=energy.impact_eco if banded else None,
         )
     return None
 
@@ -298,12 +337,22 @@ def _typed_every_billed_rate(entry: ConfigEntry, leg: EnergyRates) -> bool:
     return all(data.get(box) is not None for box in boxes)
 
 
+def prices_later_months(signed: SupplierSnapshot) -> bool:
+    """Whether a contract signed on ``signed`` is billed its terms in a later
+    month: at its rate, or on its formula. A variable card printing none
+    leaves each month on that month's own card."""
+    return (
+        getattr(signed.energy, "forward_indexed", False)
+        or _cohort_energy_from_archived(signed) is not None
+    )
+
+
 def _cohort_energy_from_archived(
     archived: SupplierSnapshot,
 ) -> EnergyRates | None:
     """The energy leg a signing cohort bills at, from its archived card.
 
-    Fixed / dynamic / spot-monthly: the archived leg is exactly the locked
+    Fixed, fixed bands included / dynamic / spot-monthly: the archived leg is exactly the locked
     rate or coefficient pair. Variable: re-price the cohort's numeric formula
     coefficients against the CURRENT month's mean (a SpotMonthlyRates leg)
     rather than freeze the archived card's stale resolved rate, which would
@@ -319,8 +368,8 @@ def _cohort_energy_from_archived(
     index at all.
     ``None`` when the archived card exposes no re-priceable rate (a variable
     card whose coefficients couldn't be parsed, a TOU / Impact card that
-    prints resolved bands without a monthly formula behind them, or a
-    variable card whose Impact bands are resolved rates beside its formula),
+    prints resolved bands without a monthly formula behind them, unless its
+    contract fixes them (``bands_are_fixed``), or a variable card whose Impact bands are resolved rates beside its formula),
     and for a card indexed on a forward price, which each month's card names
     and :func:`_at_forward_index` re-prices on: a mean of spot prices is a
     different index altogether.
@@ -363,8 +412,14 @@ def _cohort_energy_from_archived(
             factor_sunday=energy.formula_factor_sunday,
             base_sunday=energy.formula_base_sunday,
             weekend_rule=energy.weekend_rule,
+            rlp_indexed=energy.rlp_indexed,
+            rlp_blend=energy.rlp_blend,
             yearly_fixed_fee=energy.yearly_fixed_fee,
         )
+    if isinstance(energy, (TimeOfUseRates, ImpactRates)) and bands_are_fixed(
+        archived.supplier, archived.contract
+    ):
+        return energy
     if isinstance(energy, (FixedRates, DynamicRates, SpotMonthlyRates)):
         # SpotMonthlyRates is already the right shape to carry forward: the
         # archived card's coefficients are exactly what the cohort signed, and
@@ -524,6 +579,31 @@ def _with_standing_charge(energy: EnergyRates, signed: EnergyRates) -> EnergyRat
         name: getattr(signed, name, None) for name in names if hasattr(energy, name)
     }
     return replace(energy, **fees)
+
+
+def _fees_on_billed_vat(
+    signed: SupplierSnapshot, start: date, billed: SupplierSnapshot, month: date
+) -> SupplierSnapshot:
+    """``signed``, the card a contract was signed on in ``start``, with its
+    yearly fees on the VAT rate ``month`` is billed at on the card ``billed``.
+
+    A card prints its fees including the VAT of its own month, and VAT is owed
+    at the rate of the month delivered: Eneco's fee of 60,00 at 21% in
+    February 2022 is the 52,56 its March card prints at 6%. The formulas move
+    where the leg is billed (``_CohortLegs.energy_on``).
+    """
+    was = _leg_vat(signed, start)
+    now = _leg_vat(billed, month)
+    if was is None or now is None or was == now:
+        return signed
+    ratio = (1.0 + now) / (1.0 + was)
+    names = ("yearly_fixed_fee", "yearly_fixed_fee_exclusive_night")
+    fees: dict[str, Any] = {
+        name: getattr(signed.energy, name) * ratio
+        for name in names
+        if getattr(signed.energy, name, None) is not None
+    }
+    return replace(signed, energy=replace(signed.energy, **fees))
 
 
 def _with_billed_impact_rule(leg: EnergyRates, card: EnergyRates) -> EnergyRates:
@@ -687,7 +767,7 @@ def _cohort_injection_from_archived(
     quarter-hour Belpex to the month's Belpex_SPP in June 2026, and copying an
     April signer's coefficients onto September's leg credited them on an index
     neither card names. A month's settled index is then kept only for a
-    formula that reads a month.
+    formula that reads the same one.
 
     ``None`` when the archived leg carries no coefficients: a card that
     publishes only a printed monthly figure re-prices every month by its own
@@ -764,8 +844,13 @@ def _cohort_injection_from_archived(
         slot_indexed=old.slot_indexed,
         floor_at_zero=old.floor_at_zero,
         minimum=old.minimum,
+        # Of the same index: Mega's cards of October and November 2023 read
+        # the plain mean, and its months settle on the solar-weighted one.
         index_realised=(
-            leg.index_realised if old.spp_indexed or old.month_indexed else None
+            leg.index_realised
+            if (old.spp_indexed and leg.spp_indexed)
+            or (old.month_indexed and leg.month_indexed)
+            else None
         ),
         # The cohort's own formula at that index, not the month's stated
         # figure (Mega's, the next card's formula at the index).
@@ -811,12 +896,16 @@ def _month_indexed_leg(
     better served by a rate a month stale than by no energy leg at all. Same
     reasoning, and the same guard, as the variable cohort below.
     """
+    return month_index_leg(snapshot) if spots_available(entry.data) else None
+
+
+def month_index_leg(snapshot: SupplierSnapshot) -> EnergyRates | None:
+    """The leg :func:`_month_indexed_leg` gives, whatever source the entry
+    has: a comparison prices its candidates on the days the page holds."""
     energy = snapshot.energy
     if not isinstance(energy, (VariableRates, TimeOfUseRates, ImpactRates)):
         return None
     if not (energy.month_indexed or getattr(energy, "quarter_indexed", False)):
-        return None
-    if not spots_available(entry.data):
         return None
     if getattr(energy, "settled_as_stated", False):
         # The month's rates are what the supplier states it settled at, on

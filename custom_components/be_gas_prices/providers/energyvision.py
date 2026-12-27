@@ -176,7 +176,7 @@ from ._network import (
     require_region,
     signing_dsos,
 )
-from ._parse import NUMBER_START, elements, fold_accents, require_contract, to_float
+from ._parse import QUOTE_RE, elements, fold_accents, require_contract, to_float
 from ._pdf import (
     MONTH_NAMES,
     fetch_pdf_text_layout,
@@ -191,12 +191,14 @@ from ._pdf import (
 from ._rates import Contract, FixedRates, IndexedRates, TariffKind
 from ._validity import card_or_none, day_card, end_of_month, made_by
 from .base import (
+    CardNotListedError,
     DsoOverlay,
     ExtractorError,
     IndexTable,
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
+    no_card_listed,
 )
 
 _INDEX_PAGE_URL = f"{_SITE}/nl-be/indexatieparameters"
@@ -238,6 +240,8 @@ class _ContractDef:
     # Regions the product left while still sold in the others, with the
     # first day it was no longer sold there (``Contract.withdrawn_regions``).
     withdrawn_regions: tuple[tuple[str, date], ...] = ()
+    # Regions the ranking leaves it out of (``Contract.unranked``).
+    unranked: frozenset[str] = frozenset()
 
 
 _CONTRACTS: tuple[_ContractDef, ...] = (
@@ -271,6 +275,7 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         "indexed",
         "GGSG",
         {REGION_FLANDERS: _FLANDERS_CARD, REGION_WALLONIA: _WALLONIA_CARD},
+        unranked=frozenset({REGION_FLANDERS, REGION_WALLONIA}),
     ),
 )
 _CONTRACTS_BY_ID = {c.contract_id: c for c in _CONTRACTS}
@@ -289,7 +294,6 @@ def _contract(contract_id: str, region: str) -> tuple[_ContractDef, _Card]:
 # "[^"]*?" to a card's name and on to ".pdf" read the rest of the page again
 # from every name, 15 s for 128 kB of names behind one href.
 _HREF_RE = re.compile('href="')
-_QUOTE_RE = re.compile('"')
 _FILES_RE = re.compile(r"(?:https?://[^/]+)?/sites/default/files/")
 
 
@@ -314,7 +318,7 @@ def _linked_card(html: str, contract: _ContractDef, token: str, page: str) -> tu
     name = re.compile(rf"EV-(\d{{2}})(\d{{2}})-{contract.code}-{re.escape(token)}")
     site = str(URL(page).origin())
     found: dict[date, str] = {}
-    for _opened, href, _closed in elements(html, _HREF_RE, _QUOTE_RE, attributes=False):
+    for _opened, href, _closed in elements(html, _HREF_RE, QUOTE_RE, attributes=False):
         href = href.rstrip()
         card = _linked_file(href, name)
         if card is None:
@@ -324,7 +328,10 @@ def _linked_card(html: str, contract: _ContractDef, token: str, page: str) -> tu
         if 1 <= int(month) <= 12 and on_site(url, site):
             found[date(2000 + int(year), int(month), 1)] = url
     if not found:
-        raise ExtractorError(f"EnergyVision: no {contract.code} {token} card linked from {page}")
+        others = re.search(r'"[^"\s]{1,300}/EV-\d{4}-', html)
+        raise no_card_listed(
+            f"EnergyVision: no {contract.code} {token} card linked from {page}", others
+        )
     month = max(found)
     return found[month], month
 
@@ -452,7 +459,8 @@ async def _current_upload(
                 break
             shown = found[-1]
         return shown
-    raise ExtractorError(
+    # Every name asked for answered that it holds no file.
+    raise CardNotListedError(
         f"EnergyVision: no {contract.code} {card.token} card for {first:%Y-%m} or the month before"
     )
 
@@ -683,7 +691,7 @@ async def fetch_index(session: aiohttp.ClientSession) -> IndexTable:
     """ZTP-RLP-M by month, off the first parameter document the index page
     links on EnergyVision's own site."""
     page = await fetch_text(session, _INDEX_PAGE_URL)
-    for _opened, href, _closed in elements(page, _HREF_RE, _QUOTE_RE, attributes=False):
+    for _opened, href, _closed in elements(page, _HREF_RE, QUOTE_RE, attributes=False):
         if _linked_file(href, _INDEX_PDF_RE) is None:
             continue
         url = urljoin(_INDEX_PAGE_URL, href)
@@ -797,8 +805,10 @@ _ENERGY_RE = re.compile(
     r"(?:Fossiel gas|Gaz fossile)\s*[–-]\s*(variabel|variable|vast|fixe)\s+(\d+ ?,\d+)\s*€cent/kWh"
 )
 _FEE_RE = re.compile(r"(?:Vaste vergoeding|Frais fixes)\s+(\d+(?:,\d+)?)\s*€/(?:jaar|an)")
+# From the word the cards print before it, so that a figure laid out in two
+# pieces ("1 ,02") or with a point is not read from its middle.
 _FORMULA_RE = re.compile(
-    NUMBER_START + r"(\d+(?:,\d+)?)\s*x\s*ZTP-RLP-M\s*\+\s*(\d+(?:,\d+)?)\s*EUR/MWh"
+    r"formule(?: suivante)?\s*:\s*(\d+ ?,\d+)\s*x\s*ZTP-RLP-M\s*\+\s*(\d+(?: ?,\d+)?)\s*EUR/MWh"
 )
 
 
@@ -826,7 +836,7 @@ def _energy(text: str, contract: _ContractDef, vat: float) -> FixedRates | Index
         index=_INDEX,
         price=price,
         yearly_fixed_fee=to_float(fee.group(1)),
-        formula=formula.group(0),
+        formula=text[formula.start(1) : formula.end()],
     )
 
 
@@ -955,6 +965,7 @@ EXTRACTOR = SupplierExtractor(
             kind=c.kind,
             regions=frozenset(c.cards),
             withdrawn_regions=c.withdrawn_regions,
+            unranked=c.unranked,
         )
         for c in _CONTRACTS
     ),

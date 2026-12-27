@@ -34,8 +34,9 @@ unit price ("Prix unitaire" column), so we read CVD straight off the
 against the "Redevance annuelle (20 x CVD)" row. CVA / FSE are the
 SPGE flat-Wallonia figures, read off the same table.
 
-inBW's server does not send its GoDaddy intermediate certificate, so the
-default trust path fails. GoDaddy's public intermediates ship in
+Until the renewal of December 2026 inBW's server did not send its GoDaddy
+intermediate certificate, so the default trust path failed; it sends the
+whole chain now. In case it stops again, GoDaddy's public intermediates ship in
 ``certs/godaddy_intermediates.pem`` and are added, for this fetch alone,
 to a context on certifi's roots, the ones Home Assistant's own client
 context trusts; verification is never turned off.
@@ -58,12 +59,18 @@ from pathlib import Path
 
 import aiohttp
 import certifi
-from bs4 import BeautifulSoup, Tag
 
 from ..const import REGION_WALLONIA
-from ._html import extract_amounts, fetch_html
-from ._walloon_simple import build_tariff, detect_published_year, spge_components, stated_vat_rate
-from .base import ExtractorError, WaterExtractor, WaterTariff, belgian_today
+from ._html import extract_amounts, fetch_html, parse_page, table_rows
+from ._walloon_simple import (
+    TARIFS_RE,
+    build_tariff,
+    card_label,
+    read_card,
+    spge_components,
+    stated_vat_rate,
+)
+from .base import ExtractorError, WaterExtractor, WaterTariff
 
 UTILITY_ID = "inbw"
 LABEL = "inBW"
@@ -76,7 +83,7 @@ _INTERMEDIATES = Path(__file__).parent.parent / "certs" / "godaddy_intermediates
 _REDEVANCE_ROW_RE = re.compile(r"redevance.{0,100}?20\s*[x×*]\s*cvd")
 
 
-def _row_amount_after_label(table: Tag, label_keywords: tuple[str, ...]) -> float | None:
+def _row_amount_after_label(rows: list[list[str]], label_keywords: tuple[str, ...]) -> float | None:
     """Return the *Prix unitaire* (3rd cell) for the row whose first cell
     contains every keyword in ``label_keywords`` (case-insensitive).
 
@@ -92,9 +99,7 @@ def _row_amount_after_label(table: Tag, label_keywords: tuple[str, ...]) -> floa
     to the 0,0339 €/m³ rate published just below it.
     """
     needles = tuple(k.lower() for k in label_keywords)
-    rows = list(table.find_all("tr"))
-    for idx, tr in enumerate(rows):
-        cells = [c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])]
+    for idx, cells in enumerate(rows):
         if len(cells) < 3:
             continue
         rubrique = cells[0].lower()
@@ -102,8 +107,7 @@ def _row_amount_after_label(table: Tag, label_keywords: tuple[str, ...]) -> floa
             amounts = extract_amounts(cells[2])
             if amounts:
                 return amounts[0]
-            for next_tr in rows[idx + 1 :]:
-                next_cells = [c.get_text(" ", strip=True) for c in next_tr.find_all(["td", "th"])]
+            for next_cells in rows[idx + 1 :]:
                 if len(next_cells) < 3:
                     continue
                 if next_cells[0].strip():
@@ -119,17 +123,24 @@ def _row_amount_after_label(table: Tag, label_keywords: tuple[str, ...]) -> floa
 
 def parse_tariff(html: str, year: int | None = None) -> WaterTariff:
     """Parse a captured ``eau.inbw.be/prix-de-leau`` page."""
-    soup = BeautifulSoup(html, "html.parser")
-    table = soup.find("table")
-    if not isinstance(table, Tag):
+    soup = parse_page(html)
+    if soup.find("table") is None:
         raise ExtractorError("could not locate inBW tariff table")
-
-    cvd = _row_amount_after_label(table, ("consommation", "30", "5000"))
-    if cvd is None:
+    priced = [
+        (rows, cvd, _row_amount_after_label(rows, ("redevance", "30", "cva")))
+        for rows in map(table_rows, soup.find_all("table"))
+        if (cvd := _row_amount_after_label(rows, ("consommation", "30", "5000"))) is not None
+    ]
+    if not priced:
         raise ExtractorError("could not find inBW full-CVD row (Consommation entre 30 et 5000 m³)")
+    # The tables name no year, so two that disagree cannot say which bills.
+    # The CVA moves every January and the CVD need not.
+    if len({(cvd, cva) for _, cvd, cva in priced}) > 1:
+        raise ExtractorError(f"inBW shows {len(priced)} tariff tables with different figures")
+    rows, cvd, cva_row = priced[0]
 
     # Cross-check: row "0 et 30 m³" should be exactly half the full CVD.
-    half_cvd = _row_amount_after_label(table, ("consommation", "entre 0", "30"))
+    half_cvd = _row_amount_after_label(rows, ("consommation", "entre 0", "30"))
     if half_cvd is not None and abs(half_cvd - 0.5 * cvd) > 0.005:
         raise ExtractorError(
             f"inBW first-block rate {half_cvd} is not 0.5×{cvd} (CWaPE residential rule)"
@@ -137,10 +148,8 @@ def parse_tariff(html: str, year: int | None = None) -> WaterTariff:
 
     # Cross-check the redevance: should equal 20·CVD.
     redevance_cvd_text = None
-    for tr in table.find_all("tr"):
-        text = tr.get_text(" ", strip=True).lower()
-        if _REDEVANCE_ROW_RE.search(text):
-            cells = [c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])]
+    for cells in rows:
+        if _REDEVANCE_ROW_RE.search(" ".join(cells).lower()):
             if len(cells) >= 4:
                 amts = extract_amounts(cells[3])  # Hors TVA total
                 if amts:
@@ -154,34 +163,43 @@ def parse_tariff(html: str, year: int | None = None) -> WaterTariff:
     # The page says "Tarifs YYYY": date the card from that rather than the
     # clock, so a page still on last year's card in January looks stale
     # instead of being relabelled as this year's.
-    target = year or detect_published_year(soup.get_text(" ", strip=True)) or belgian_today().year
+    text = soup.get_text(" ", strip=True)
     # Both SPGE figures appear in the table (CVA in the "30 x CVA" row's
     # Prix unitaire, FSE in the "Fonds Social" row's Prix unitaire). The
     # redevance cell shows 30 x CVA, not the CVA itself; dividing it back
     # is rounded to the 4 decimals the figures are published to, as 82,44
     # over 30 is 2,7479999 in floating point.
-    cva_row = _row_amount_after_label(table, ("redevance", "30", "cva"))
     cva, fse = spge_components(
         cva=round(cva_row / 30.0, 4) if cva_row is not None else None,
-        fse=_row_amount_after_label(table, ("fonds social",)),
+        fse=_row_amount_after_label(rows, ("fonds social",)),
         label="inBW",
     )
+    # The list above the table prints the figures again, the CVD to the cent,
+    # and dates them. When only one of the two is brought up to date, nothing
+    # on the page says which is billed.
+    card = read_card(text, TARIFS_RE, year)
+    for name, listed, billed in (("CVD", card.cvd, cvd), ("CVA", card.cva, cva)):
+        if listed is not None and round(abs(listed - billed), 4) >= 0.01:
+            raise ExtractorError(
+                f"inBW lists a {name} of {listed} and bills one of {billed} in its table"
+            )
     return build_tariff(
         utility_id=UTILITY_ID,
         cvd=cvd,
         source_url=SOURCE_URL,
-        publication_label=f"inBW prix de l'eau {target}",
-        year=target,
+        publication_label=card_label("inBW prix de l'eau", card.year),
+        year=card.year,
         cva=cva,
         fse=fse,
-        vat_rate=stated_vat_rate(soup.get_text(" ", strip=True), label="inBW"),
+        vat_rate=stated_vat_rate(text, label="inBW"),
+        valid_from=card.since,
     )
 
 
 @functools.cache
 def ssl_context() -> ssl.SSLContext:
     """A client context on certifi's roots, as Home Assistant's is, also
-    trusting the intermediates inBW does not send. Not Home Assistant's own
+    trusting the intermediates inBW did not always send. Not Home Assistant's own
     helper: the live check and the card archive load this module without
     Home Assistant. Blocking: it reads the CA bundle and the certificates
     from disk, so it is built in a worker thread, once."""

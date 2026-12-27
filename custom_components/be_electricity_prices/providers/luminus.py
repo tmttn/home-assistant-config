@@ -56,6 +56,7 @@ import aiohttp
 from homeassistant.util import dt as dt_util
 
 from ..const import (
+    REGION_DSO_KEYS,
     REGION_FLANDERS,
     REGION_WALLONIA,
 )
@@ -77,9 +78,12 @@ from ._luminus_overlays import (
     _green_cost_folded,
     _wallonia_distribution,
 )
-from ._luminus_promo import _extract_promo
+from ._luminus_promo import _extract_loyalty, _extract_promo
+from ._minimum_fee import minimum_fee
 from ._parse import (
     require_contract,
+    require_every_area,
+    running_month_short_of_an_area,
 )
 from ._pdf import (
     FR_MONTHS,
@@ -263,7 +267,10 @@ async def _read_at(
         region,
         _current,
     )
-    return await _with_sibling_prosumer(snap, text, region, _current)
+    snap = await _with_sibling_prosumer(snap, text, region, _current)
+    # Here and not in the reader: a past month's card keeps a short table.
+    require_every_area("Luminus", snap, REGION_DSO_KEYS[region])
+    return snap
 
 
 # The first month whose cards are taken at their word when they say the
@@ -554,8 +561,9 @@ async def fetch_for_month(
 
     Until this existed a contract start date did nothing on a Luminus entry:
     the signing-cohort splice had no card to read, and every past month of the
-    year-to-date billed on the current card as a proxy. Every failure comes
-    back as ``None``, the one-month answer the month cache expects.
+    year-to-date billed on the current card as a proxy. Every failure but a
+    transient one, which the month cache asks again, comes back as ``None``,
+    its answer for a month with no card.
 
     The running month is refused, as Mega's archive refuses it. The archive
     keeps serving a month's first edition after the live card is corrected:
@@ -605,6 +613,8 @@ async def fetch_for_month(
         # so the month cache retries it instead of caching it as absent.
         if is_transient_fetch_error(str(err)):
             raise
+        return None
+    if running_month_short_of_an_area(snap.dsos, REGION_DSO_KEYS[region], first):
         return None
     return archive_validity_check(snap, text, first, month_names=FR_MONTHS)
 
@@ -786,6 +796,8 @@ def parse_snapshot(
             publication_label=publication_label,
             valid_until=parse_valid_until(text),
             injection=injection,
+            loyalty_discounts=_extract_loyalty(text),
+            minimum_fee=minimum_fee(text),
             **_extract_promo(text, publication_label),  # type: ignore[arg-type]
         ),
         printed_vat_rate(text, *_VAT_PATTERNS),
@@ -852,6 +864,17 @@ _MONTHLY_ENERGY_CONTRACTS: frozenset[str] = frozenset(
     }
 )
 
+# Contracts whose cards take a share of the energy cost off from the second
+# year on (``_luminus_promo._extract_loyalty``).
+_LOYALTY_CONTRACTS: frozenset[str] = frozenset(
+    {
+        "luminus_comfy",
+        "luminus_comfy_plus",
+        "luminus_comfyflex",
+        "luminus_comfyflex_plus",
+    }
+)
+
 
 EXTRACTOR = SupplierExtractor(
     sweep_cost_s=1.1,
@@ -865,6 +888,7 @@ EXTRACTOR = SupplierExtractor(
             regions=_LUMINUS_REGIONS,
             spot_indexed_injection=c.contract_id in _MONTHLY_INJECTION_CONTRACTS,
             month_indexed_energy=c.contract_id in _MONTHLY_ENERGY_CONTRACTS,
+            loyalty_discount=c.contract_id in _LOYALTY_CONTRACTS,
         )
         for c in _CONTRACTS
     ),

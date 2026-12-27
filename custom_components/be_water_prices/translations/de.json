@@ -181,7 +181,7 @@
       "fields": {
         "entry_id": {
           "name": "Konfigurationseintrag",
-          "description": "Optional. Der zu nachladende Konfigurationseintrag. Leer lassen, um jeden geladenen Eintrag zu nachladen. Erforderlich, wenn Vor dem Import löschen aktiv ist."
+          "description": "Optional. Der nachzuladende Konfigurationseintrag. Leer lassen, um jeden geladenen Eintrag nachzuladen. Erforderlich, wenn Vor dem Import löschen aktiv ist."
         },
         "start_date": {
           "name": "Startdatum",
@@ -189,7 +189,7 @@
         },
         "clear": {
           "name": "Vor dem Import löschen",
-          "description": "Wenn aktiv, werden die bestehenden Long-Term-Statistics für die gewählten Sensoren vor dem Import gelöscht. Standardmäßig deaktiviert. Erfordert einen Konfigurationseintrag: alle geladenen Einträge auf einmal zu löschen ist unumkehrbar, daher wird diese Kombination abgelehnt."
+          "description": "Wenn aktiv, werden die bestehenden Long-Term-Statistics für die gewählten Sensoren vor dem Import gelöscht, auch die aus der Zeit vor dem Startdatum. Deckt der Tarif nicht jede Stunde vom Startdatum bis jetzt ab, wird nichts gelöscht, sondern nur überschrieben. Standardmäßig deaktiviert. Erfordert einen Konfigurationseintrag: alle geladenen Einträge auf einmal zu löschen ist unumkehrbar, daher wird diese Kombination abgelehnt."
         }
       }
     },
@@ -263,7 +263,7 @@
       "message": "Vor dem Import löschen erfordert einen Konfigurationseintrag: alle geladenen Einträge auf einmal zu löschen ist unumkehrbar."
     },
     "refresh_pressed_recently": {
-      "message": "Der Tarif wurde zuletzt um {last} abgerufen; ab {next} kann er erneut abgerufen werden."
+      "message": "Der Tarif wurde zuletzt um {last} angefragt; ab {next} kann er erneut angefragt werden."
     },
     "window_reversed": {
       "message": "Das Enddatum liegt vor dem Startdatum."

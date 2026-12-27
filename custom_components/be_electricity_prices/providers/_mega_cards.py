@@ -69,7 +69,7 @@ from .base import ExtractorError
 #   - Injection:   "...la formule suivante (HTVA) : Day Ahead ... * X - Y c€/kWh"
 #     (HTVA but injection is VAT-exempt residential, so no scaling needed)
 _FORMULA_TAIL = (
-    r"Day Ahead [Ee][Pp][Ee][Xx]\s*[Ss][Pp][Oo][Tt](?:\s*Belgium)?\s*\*\s*"
+    r"Day[ -]Ahead [Ee][Pp][Ee][Xx]\s*[Ss][Pp][Oo][Tt](?:\s*Belgium)?\s*\*\s*"
     # Accept dot or comma decimals for the factor and base: pypdf already
     # extracts the energy table on these cards with dot decimals, so a
     # re-render of the formula as "* 1.05 + 1.35" must not dead-end the
@@ -79,7 +79,7 @@ _FORMULA_TAIL = (
 # The gap to the formula stops at the next sentence that opens one: a card of
 # those sentences with no formula after them was read to its end from each.
 _CONSUMPTION_FORMULA_RE = re.compile(
-    r"formule tarifaire suivante(?:(?!formule tarifaire suivante)[^*])+?"
+    r"formule\s+tarifaire suivante(?:(?!formule\s+tarifaire suivante)[^*])+?"
     + _FORMULA_TAIL,
     re.S,
 )
@@ -124,32 +124,38 @@ def _parse_formula(match: re.Match[str] | None) -> tuple[float, float] | None:
 # c€/kWh (same as the dynamic formula) so the factor maps directly to spot in
 # EUR/kWh with no /MWh unit conversion.
 #
-# The unit ends each pattern, and it is what the base is scaled on: every
-# formula of the sentence says c€/kWh on every card since January 2024 but
-# in one place: the Cosy Flex cards in Flanders since July 2026 print the
-# off-peak formula as "Epex * 0,999 + 3,35 €/kWh" between three that say
-# c€/kWh, the c dropped. A base of 3,35 EUR/kWh is no tariff, but a formula
-# really restated in EUR/kWh would print the same unit and read a hundred
-# times low as cents, so :func:`_cents_base` reads the misprint only on a
-# base no EUR/kWh formula could have. The labels are matched in any case,
-# the unit as the cards print it.
+# The unit ends each pattern and scales the base. Every formula says c€/kWh
+# but one, the off-peak one of the Cosy Flex cards in Flanders since August 2026,
+# "Epex * 0,999 + 3,35 €/kWh", the c dropped. A formula really restated in
+# EUR/kWh would print the same unit and read a hundred times low as cents, so
+# :func:`_cents_base` reads the misprint only on a base no such formula could
+# have. The labels are matched in any case, the unit as the cards print it.
 _FORMULA_UNIT = r"((?-i:c?€/kWh))"
+# The index, which the cards up to December 2023 call Belpex.
+_INDEX = r"(?:Epex|Belpex)"
+# The page footer, "Sources d'énergie pour : ... www.mega.be", which falls in
+# the middle of the sentence on some cards.
+_FOOTER = r"(?:Sources\s+d.énergie(?:(?!www\.mega\.be)[^€]){0,450}www\.mega\.be\s*)?"
+# Online Flex states one formula for every meter up to February 2024: "La
+# formule tarifaire est la suivante (HTVA) : Epex * 1,15 + 2,15 c€/kWh".
 _VARIABLE_MONO_FORMULA_RE = re.compile(
-    rf"Compteur mono-horaire\s*:\s*Epex\s*\*\s*([\d.,]+)\s*"
+    r"(?:Compteur mono-horaire|formule tarifaire est la suivante \(HTVA\))"
+    rf"\s*:\s*{_INDEX}\s*\*\s*([\d.,]+)\s*"
     rf"([{SIGN_CHARS}])\s*([\d.,]+)\s*{_FORMULA_UNIT}",
     re.IGNORECASE,
 )
 # The same sentence continues with the bi-hourly bands, which carry their own
 # factors: "bi-horaire heures pleines : Epex * 1,3275 + 3,6 c€/kWh" and
-# "heures creuses : Epex * 0,94 + 3,6 c€/kWh" against the mono 1,1095.
+# "heures creuses : Epex * 0,94 + 3,6 c€/kWh" against the mono 1,1095. Up to
+# August 2025 the cards name them "Compteur bi-horaire - Jour :" and "- Nuit :".
 _VARIABLE_BAND_FORMULA_RES: dict[str, re.Pattern[str]] = {
     "peak": re.compile(
-        rf"heures pleines\s*:\s*Epex\s*\*\s*([\d.,]+)\s*"
+        rf"(?:heures\s+pleines|bi-horaire\s*-\s*Jour)\s*:\s*{_FOOTER}{_INDEX}\s*\*\s*([\d.,]+)\s*"
         rf"([{SIGN_CHARS}])\s*([\d.,]+)\s*{_FORMULA_UNIT}",
         re.IGNORECASE,
     ),
     "offpeak": re.compile(
-        rf"heures creuses\s*:\s*Epex\s*\*\s*([\d.,]+)\s*"
+        rf"(?:heures\s+creuses|bi-horaire\s*-\s*Nuit)\s*:\s*{_FOOTER}{_INDEX}\s*\*\s*([\d.,]+)\s*"
         rf"([{SIGN_CHARS}])\s*([\d.,]+)\s*{_FORMULA_UNIT}",
         re.IGNORECASE,
     ),
@@ -160,16 +166,15 @@ _VARIABLE_BAND_FORMULA_RES: dict[str, re.Pattern[str]] = {
     # without the other.
     #
     # It is last in the sentence, and on the Smart Flex cards of Flanders for
-    # September 2025 and of Wallonia for February to June 2026 the page
-    # footer, "Sources d'énergie pour : ... www.mega.be", falls between
-    # its base and its unit, 333 to 350 characters of it. The unit is
+    # September 2025 and of Wallonia for February to June 2026 the footer
+    # falls between its base and its unit, 333 to 350 characters of it, as it
+    # does before the day formula of the professional ones of December 2024 to
+    # March 2025. The unit is
     # required all the same, past that footer or right after the base, where
     # every other card prints it.
     "exclusive_night": re.compile(
-        rf"exclusif\s+nuit\s*:\s*Epex\s*\*\s*([\d.,]+)\s*"
-        rf"([{SIGN_CHARS}])\s*([\d.,]+)\s*"
-        r"(?:Sources\s+d.énergie(?:(?!www\.mega\.be)[^€]){0,450}www\.mega\.be\s*)?"
-        + _FORMULA_UNIT,
+        rf"exclusif\s+nuit\s*:\s*{_INDEX}\s*\*\s*([\d.,]+)\s*"
+        rf"([{SIGN_CHARS}])\s*([\d.,]+)\s*" + _FOOTER + _FORMULA_UNIT,
         re.IGNORECASE,
     ),
 }
@@ -437,7 +442,7 @@ def _extract_energy(
     peak = _extract_meter_value(text, "Tarif jour")
     offpeak = _extract_meter_value(text, "Tarif nuit")
     excl_night = _extract_meter_value(text, "Exclusif nuit")
-    if mono is None:
+    if not mono:  # or 0, as on Zen Fixed's January 2026 draft
         raise ExtractorError(f"could not parse Mega {kind} energy block")
     impact_pair = bool(_IMPACT_PAIR_RE.search(text))
     if kind == "fixed":
@@ -623,13 +628,15 @@ def _realized_rates(text: str) -> dict[str, float]:
         # that belongs to another row is neither. A trailing
         # sentence period still has to pass ("Injection : 2.32."), so the
         # boundary rejects only a further DIGIT or a decimal group.
+        # Two slips are read: "11;42" (pro Smart Flex, May 2025) and
+        # "Injection -0,35 : ." (Cosy Flex, September 2025).
         m = re.search(
-            rf"(?:^|[;:,])\s*{label}\s*:\s*(-?\d+(?:[.,]\d+)?)(?!\d|[.,]\d)",
+            rf"(?:^|[;:,])\s*{label}\s*:?\s*(-?\d+(?:[.,;]\d+)?)(?!\d|[.,;]\d)",
             body,
             re.I,
         )
         if m is not None:
-            out[key] = to_float(m.group(1)) / 100.0
+            out[key] = to_float(m.group(1).replace(";", ",")) / 100.0
     return out
 
 
@@ -699,12 +706,13 @@ def _settled_injection(
     publish for July, where July's own 0,85 gives 3,33. The leg is credited
     the stated figure, keeps July's pair for a contract signed in July, and
     records the index the stating card's formula solves it to. A stating
-    card printing no formula gives no index.
+    card printing no formula, or one on another index than M's, gives none.
     """
     index = None
     if (
         stating is not None
         and stating.spp_indexed
+        and not injection.month_indexed
         and stating.factor
         and stating.base is not None
     ):
@@ -850,10 +858,12 @@ def _extract_valid_until(text: str) -> date | None:
     return end_of_month(year, month)
 
 
-# The monthly feed-in formula on a variable / Impact card. Kept apart from the
-# dynamic anchor deliberately: see the comment at its use site.
-_VARIABLE_INJECTION_SPP_RE = re.compile(
-    rf"Epex\s*SPP\s*\*\s*([\d.,]+)\s*([{SIGN_CHARS}])\s*([\d.,]+)\s*c€/kWh",
+# The monthly feed-in formula on a variable / Impact card, kept apart from the
+# dynamic anchor (see its use site). Up to November 2023 on the plain mean,
+# "Belpex * 0.6 - 1 c€/kWh", after words no consumption formula follows.
+_VARIABLE_INJECTION_RE = re.compile(
+    rf"(?:{_INDEX}\s*(SPP)|(?<=formule suivante \(HTVA\) : ){_INDEX})"
+    rf"\s*\*\s*([\d.,]+)\s*([{SIGN_CHARS}])\s*([\d.,]+)\s*c€/kWh",
     re.IGNORECASE,
 )
 
@@ -893,7 +903,7 @@ def _extract_injection(text: str, kind: TariffKind) -> InjectionRates | None:
     factor: float | None = None
     base: float | None = None
     formula: str | None = None
-    spp_indexed = False
+    spp_indexed = month_indexed = False
     if kind == "dynamic":
         # Distinct anchor: injection is the formula after "(HTVA)".
         # Residential injection is VAT-exempt so the HTVA value is
@@ -917,23 +927,19 @@ def _extract_injection(text: str, kind: TariffKind) -> InjectionRates | None:
         # regularisation, so it is the fallback and the formula is the
         # contract.
         #
-        # A separate anchor from the dynamic one on purpose. Both card
-        # generations contain the literal "formule suivante (HTVA)", so
-        # widening _INJECTION_FORMULA_RE to also accept "Epex SPP" would let
-        # the dynamic anchor bind this MONTHLY formula and price it at the
-        # current slot's spot.
-        spp_match = _VARIABLE_INJECTION_SPP_RE.search(re.sub(r"\s+", " ", text))
-        if spp_match is not None:
-            # The card quotes the formula in c€/kWh throughout, index
-            # included, so the factor is used as-is and only the base scales.
+        # A separate anchor from the dynamic one on purpose. Both contain the
+        # literal "formule suivante (HTVA)", so widening _INJECTION_FORMULA_RE
+        # would price this MONTHLY formula at the current slot's spot.
+        month = _VARIABLE_INJECTION_RE.search(re.sub(r"\s+", " ", text))
+        if month is not None:
+            # In c€/kWh throughout, index included, so only the base scales.
             # Not the x10 rule, which is for a card quoting c/kWh per EUR/MWh.
-            factor = to_float(spp_match.group(1))
-            base = parse_sign(spp_match.group(2)) * to_float(spp_match.group(3)) / 100.0
-            formula = spp_match.group(0)
-            # Epex SPP is the solar-weighted mean, and the commodity leg on
-            # the same card indexes on the RLP one. The flag is what keeps
-            # the credit off the energy leg's index.
-            spp_indexed = True
+            factor = to_float(month[2])
+            base = parse_sign(month[3]) * to_float(month[4]) / 100.0
+            formula = month[0]
+            # Which mean it is of, the commodity leg's being another.
+            spp_indexed = month[1] is not None
+            month_indexed = not spp_indexed
 
     if current is None and factor is None:
         return None
@@ -943,6 +949,7 @@ def _extract_injection(text: str, kind: TariffKind) -> InjectionRates | None:
         base=base,
         formula=formula,
         spp_indexed=spp_indexed,
+        month_indexed=month_indexed,
         # Read off the card, so a redesign that drops the sentence falls back
         # to a figure that tracks each month's card, as every Mega fixed row
         # did before.

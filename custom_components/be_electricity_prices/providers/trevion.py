@@ -79,6 +79,7 @@ from .base import (
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
+    no_card_listed,
     with_vat_basis,
 )
 
@@ -227,7 +228,13 @@ def _resolve_card(
     """
     matches = _archive_links(html, contract)
     if not matches:
-        raise ExtractorError(f"Trevion: no card found for {contract.id}")
+        # The listing links seven months, so a withdrawn product's last card
+        # leaves it.
+        raise no_card_listed(
+            _LISTING_URL,
+            f"Trevion: no card found for {contract.id}",
+            any(_archive_links(html, other) for other in _BY_ID.values()),
+        )
     # The listing's six digits are read as YYYYMM. Nothing guarantees they are
     # one: a file named for an id rather than a month matches the pattern just
     # as well, and date() then raises a bare ValueError that reaches the user as

@@ -2,9 +2,10 @@ refresh:
   name: Refresh
   description: >-
     Force-refresh every Belgian Electricity Prices entry, or only the one
-    chosen under Entry ID: drops the cached
-    supplier snapshot, the month cards the year-to-date cost is billed on
-    and TODAY's and tomorrow's ENTSO-E prices, then re-fetches them immediately. Useful after a tariff card update or to clear a temporary
+    chosen under Entry ID: re-fetches the supplier snapshot, the month cards
+    of its present contract (each month stays on the card held
+    until the new one is read) and TODAY's and tomorrow's ENTSO-E prices
+    immediately. Useful after a tariff card update or to clear a temporary
     fetch error without waiting for the next refresh tick. It does NOT touch
     the cache of past hourly prices that the year-to-date cost replays; that
     needs clear_history below.
@@ -89,7 +90,7 @@ backfill_statistics:
     redo a window after fixing a tariff card or to seed history
     further back than the automatic year-to-date anchor. Re-runs are safe:
     rows are upserted by (statistic_id, hour). Pass clear=true to
-    delete the target series first when the underlying tariff
+    delete the price series first when the underlying tariff
     changed. A window ending on or before the start of the year-to-date
     window (1 January, or the contract start date if the entry, or a
     contract kept by a recorded supplier switch, bills from it) rebuilds
@@ -128,24 +129,29 @@ backfill_statistics:
         hour, so the in-progress hour the live coordinator is about
         to write itself stays untouched. Set this on or before the start
         of the year-to-date window and only the price sensors are rebuilt
-        (see the description above).
+        (see the description above). A later end limits the price sensors
+        only: the running cost is one total, written through now.
       example: "2026-05-01T00:00:00+02:00"
       selector:
         datetime:
     clear:
       name: Clear ENTIRE series before re-import
       description: >-
-        Destructive: deletes EVERY existing row of the target
-        statistic series, not just the requested range, and the
-        re-import only repopulates the requested range. Use ONLY when
+        Destructive: deletes EVERY existing row of the price
+        series, not just the requested range (the cost series is
+        overwritten, never wiped), and the
+        re-import only repopulates the requested range. A series with an
+        hour in that range that cannot be priced just now is not deleted:
+        the hours that could be priced are overwritten, and the response
+        names the series. Use ONLY when
         re-running the whole year-to-date window (the default range); a
         window that starts after the end year's year-to-date start (Jan 1,
         or the contract start date if the entry, or a contract kept by a
         recorded supplier switch, bills from it) is rejected
         with clear on, unless the window ends on or before the current
-        year-to-date start: the cost
-        series is left out of both the wipe and the re-import there, so
-        there is nothing to protect. For a narrower window, leave this off: the import upserts on
+        year-to-date start: the cost series is left out of both the wipe
+        and the re-import there, and this year's price rows go with the
+        rest. For a narrower window, leave this off: the import upserts on
         (statistic_id, hour) so a re-run already overwrites the
         requested hours without touching anything outside the range.
       default: false
@@ -211,11 +217,11 @@ bill_cost:
     be read just now,
     the month the contract was signed in when the days asked reach the
     months billed on its card and that card could not be read just now,
-    the years whose own load or solar profile could not be read
-    just now, weighted on another year's or on none, the meters the
-    recorder could not read, the meters that stopped recording while
-    the other side carried on, with the days each did not report, and
-    the walk's breakdown.
+    the months billed on their own card because the contract's terms are
+    not known, the years whose own load or solar profile could not be
+    read just now, weighted on another year's or on none, the meters the
+    recorder could not read, the meters with no reading for some of those
+    days, with how many each misses, and the walk's breakdown.
     Changes nothing.
   fields:
     entry_id:
@@ -249,10 +255,11 @@ energy_rate:
     entry's VAT basis, the way the contract is billed on its cards and
     index, to project a supplier's coming bill with. A rate that moves
     within a register is weighted on the load profile. A month whose
-    index or day-ahead prices are not all out yet is priced on the last full
-    month's and marked provisional. Names the years whose own load profile
-    could not be read just now, and the month the contract was signed in
-    when its card could not be read just now.
+    index or day-ahead prices are not all out yet is marked provisional: the
+    running month's index is taken on its prices so far, and what is still
+    to come is priced on the last full month's. Names the years whose own
+    load profile could not be read just now, and the month the contract was
+    signed in when its card could not be read just now.
   fields:
     entry_id:
       name: Entry ID

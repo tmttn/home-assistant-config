@@ -33,9 +33,8 @@ backfill are built on this, and neither of them owns it.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
@@ -49,6 +48,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from .annual_volume import entry_annual_injection_kwh, entry_annual_kwh
 from .brugel import ensure_power_term
 from .cohort import (
     _cohort_legs,
@@ -56,7 +56,6 @@ from .cohort import (
     signing_month_snapshot,
     ytd_window_start,
 )
-from .compare_inputs import _coordinator_rlp_index_weights
 from .const import (
     CONF_CONTRACT,
     CONF_DSO,
@@ -79,8 +78,8 @@ from .contract_periods import (
     previous_periods,
 )
 from .coordinator import BePricesCoordinator
+from .coordinator_profiles import month_rlp_blend
 from .day_night import day_start_for
-from .fees import FirstYearVolume
 from .first_year import first_year_volume
 from .fluvius import ensure_analog_surcharge, ensure_tariff_sheet
 from .injection import _injection_hourly_on_cohort
@@ -100,8 +99,6 @@ from .snapshot_resolve import (
     analog_meter,
     ensure_custom_network,
     ensure_delivery_year_sheet,
-    entry_annual_injection_kwh,
-    entry_annual_kwh,
     network_sheet_unread,
 )
 from .spot_stats import (
@@ -111,6 +108,9 @@ from .spot_stats import (
     spots_available,
 )
 from .synergrid import RlpWeights, SppWeights
+from .welcome_credit import (
+    FirstYearVolume,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -138,26 +138,6 @@ def _hour_iter(start: datetime, end: datetime) -> list[datetime]:
         out.append(cur)
         cur += timedelta(hours=1)
     return out
-
-
-# Hours priced between two turns of the event loop. A backfill walks up to a
-# year of them in one coroutine on Home Assistant's own loop, and a day at a
-# time keeps each turn to a few milliseconds.
-_HOURS_PER_TURN = 24
-
-
-async def _in_turns(hours: list[datetime]) -> AsyncIterator[datetime]:
-    """``hours`` one by one, handing the event loop a turn every day of them.
-
-    Neither pass awaits anything that actually waits once the month cards are
-    cached, so each held the loop from its first hour to its last: the whole
-    of Home Assistant stood still for as long as a backfill ran, and a task
-    cancelled on unload could not stop until the pass was over.
-    """
-    for index, hour in enumerate(hours):
-        if index and not index % _HOURS_PER_TURN:
-            await asyncio.sleep(0)
-        yield hour
 
 
 def _floor_to_hour_utc(when: datetime) -> datetime:
@@ -266,8 +246,9 @@ def _newest_statistics_run(hass: HomeAssistant) -> datetime | None:
     return process_timestamp(start)
 
 
-async def _compiled_until(hass: HomeAssistant) -> datetime:
-    """The end of the newest hour the recorder has compiled.
+async def _compiled_end(hass: HomeAssistant) -> datetime | None:
+    """The end of the newest hour the recorder has compiled, or None when it
+    cannot tell.
 
     The recorder writes an hour's rows when it compiles that hour's last
     five minutes, ten seconds after the hour, and much later after a
@@ -277,10 +258,8 @@ async def _compiled_until(hass: HomeAssistant) -> datetime:
     back that whole period for every entity, its run marker with it, and
     never compiles it again. Each compiled period leaves a run marker and
     the catch-up resumes after the newest one, so every hour that ends by
-    the end of that period is settled. Without the marker, the hour that has
-    just ended is taken as not compiled yet.
+    the end of that period is settled.
     """
-    hour = _floor_to_hour_utc(dt_util.utcnow())
     try:
         from homeassistant.components.recorder import (  # type: ignore[attr-defined]
             get_instance,
@@ -293,8 +272,16 @@ async def _compiled_until(hass: HomeAssistant) -> datetime:
     except Exception:  # recorder may surface anything
         newest = None
     if not isinstance(newest, datetime):
-        return hour - timedelta(hours=1)
+        return None
+    hour = _floor_to_hour_utc(dt_util.utcnow())
     return min(hour, _floor_to_hour_utc(newest + StatisticsShortTerm.duration))
+
+
+async def _compiled_until(hass: HomeAssistant) -> datetime:
+    """:func:`_compiled_end`, or without the marker the hour before the one
+    that has just ended, which is taken as not compiled yet."""
+    hour = _floor_to_hour_utc(dt_util.utcnow())
+    return await _compiled_end(hass) or hour - timedelta(hours=1)
 
 
 async def _existing_stat_window(
@@ -346,26 +333,38 @@ async def _existing_stat_window(
     return bool(rows.get(statistic_id))
 
 
-async def _clear_all(hass: HomeAssistant, statistic_ids: list[str]) -> None:
+def _clear_all(
+    hass: HomeAssistant,
+    statistic_ids: list[str],
+    on_cleared: Callable[[], None] | None = None,
+) -> None:
     """Delete every statistic row for ``statistic_ids``: the WHOLE series.
 
-    The recorder's ``clear_statistics`` is the only public primitive
-    here and it is series-scoped, not range-scoped. Callers must
-    therefore restrict the use of ``clear=True`` to full-year re-runs;
-    a narrower window with ``clear=True`` would wipe rows OUTSIDE the
-    requested range and leave them gone. The user-facing service
-    description in services.yaml + every locale's strings warn about
-    this destructive scope.
+    The recorder's ``async_clear_statistics`` is the only public primitive
+    here and it is series-scoped, not range-scoped, so the rows outside
+    the window that is written back are gone. ``backfill_range`` refuses a
+    window that would lose the head of the year the running cost is in, and
+    the service's description in services.yaml and every locale's strings
+    warn about the rest.
+
+    Queued for the recorder's own thread, which refuses the call from any
+    other. The rows imported next are queued behind it, so they land on an
+    empty series. ``on_cleared`` is called in the event loop once the rows are
+    deleted.
     """
+
+    def _done() -> None:
+        # On the recorder's thread.
+        if on_cleared is not None:
+            hass.loop.call_soon_threadsafe(on_cleared)
+
     try:
         from homeassistant.components.recorder import (  # type: ignore[attr-defined]
             get_instance,
         )
-        from homeassistant.components.recorder.statistics import clear_statistics
     except ImportError:
         return
-    instance = get_instance(hass)
-    await instance.async_add_executor_job(clear_statistics, instance, statistic_ids)
+    get_instance(hass).async_clear_statistics(statistic_ids, on_done=_done)
 
 
 @dataclass(frozen=True)
@@ -443,8 +442,12 @@ async def _build_context(
     *,
     snapshot: SupplierSnapshot | None = None,
     snapshot_raw: SupplierSnapshot | None = None,
+    spots: dict[datetime, float] | None = None,
 ) -> _BackfillContext:
     """Resolve the per-run inputs shared by both passes.
+
+    ``spots`` is the day-ahead the run was handed, which the coordinator's own
+    cache no longer holds once its history was cleared meanwhile.
 
     ``_ensure_spp_weights`` must be awaited before ``_spp_weights`` is read;
     doing it here is what keeps that ordering from having to be remembered at
@@ -494,7 +497,6 @@ async def _build_context(
     regime = entry.data.get(CONF_SOLAR_REGIME, "none")
     indexed = _energy_is_rlp_indexed(gated.energy) and spots_available(entry.data)
     if snapshot is not None:
-        rlp_index_weights = _coordinator_rlp_index_weights(coordinator.entry, snap)
         if _energy_is_rlp_indexed(snap.energy) or regime == SOLAR_REGIME_COMPENSATION:
             rlp_weights = coordinator._rlp_weights or None
     elif indexed or regime == SOLAR_REGIME_COMPENSATION:
@@ -508,6 +510,27 @@ async def _build_context(
             # year's own. A net is spread over the held one, which is all it
             # reads: the cost series never reaches into an earlier year.
             rlp_weights = await coordinator.rlp_weights_for_year(hours_year, blend)
+    # What the months of these hours are indexed on, one of them billed on
+    # another card included, as the live walks take it. An earlier contract's
+    # is read as loaded, like the profile above.
+    index_blend = (
+        month_rlp_blend(
+            hass,
+            entry.data,
+            snap,
+            gated.energy,
+            dt_util.as_local(hours[0]).date(),
+            dt_util.as_local(hours[-1]).date(),
+        )
+        if hours and spots_available(entry.data)
+        else None
+    )
+    if index_blend is not None:
+        if rlp_weights is None and snapshot is None:
+            await coordinator._ensure_rlp_weights(index_blend)
+        rlp_index_weights = await coordinator.rlp_weights_for_year(
+            hours_year, index_blend
+        )
     # A cache hit whenever the live tick has run, which resolves the same row
     # to freeze the signed energy rate; identity for an entry with no start
     # date or a supplier with no archive.
@@ -542,7 +565,7 @@ async def _build_context(
     registers = walk_registers(
         entry,
         snap,
-        getattr(coordinator, "_historical_spots", None),
+        spots or getattr(coordinator, "_historical_spots", None),
         dt_util.now().date(),
         index_weights,
         spp_weights,
@@ -627,6 +650,27 @@ _Segment = tuple[
 ]
 
 
+def _earlier_periods(
+    entry: ConfigEntry, first: date, last: date
+) -> list[ContractPeriod]:
+    """The earlier contracts' days in the calendar years ``[first, last]``
+    touches, oldest first.
+
+    The running year's are those its bill walks. A year before it is asked for
+    whole: from 1 January, a backfill reaching back over last year's switch
+    priced the days before it on the new contract, over rows that were right.
+    """
+    today = dt_util.now().date()
+    periods: list[ContractPeriod] = []
+    for year in range(first.year, min(last.year, today.year) + 1):
+        if year == today.year:
+            opens, closes = ytd_window_start(entry, today), today
+        else:
+            opens, closes = date(year, 1, 1), date(year, 12, 31)
+        periods += previous_periods(entry.data, opens, closes)
+    return periods
+
+
 async def _contract_segments(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -639,12 +683,12 @@ async def _contract_segments(
     oldest first.
 
     Each piece is priced on the contract that supplied it: the stand-in entry,
-    card and the card that was resolved from of a contract held earlier in the
-    year (``period_card``), or the entry itself with ``None`` for its own
+    card and the card that was resolved from of a contract held earlier
+    (``period_card``), or the entry itself with ``None`` for its own
     contract and cards. An entry that
     recorded no switch gets one piece, which is what every run was before. An
-    hour outside every earlier contract's days, including one in a previous
-    year, stays on the entry's own contract, as it always was.
+    hour outside every earlier contract's days stays on the entry's own
+    contract, as it always was.
 
     An earlier contract none of whose cards can be had is priced on the stand-in
     ``period_card`` hands back, as the live sensor bills it;
@@ -666,7 +710,9 @@ async def _contract_segments(
         return []
     today = dt_util.now().date()
     window_start = ytd_window_start(entry, today)
-    periods = previous_periods(entry.data, window_start, today)
+    periods = _earlier_periods(
+        entry, dt_util.as_local(hours[0]).date(), dt_util.as_local(hours[-1]).date()
+    )
     if not periods:
         return _by_year([(entry, None, None, hours)])
     own_start = current_period_start(entry.data, window_start)
@@ -728,6 +774,8 @@ async def _stand_in_spans(
     coordinator: BePricesCoordinator,
     first: date,
     last: date,
+    *,
+    give_up: bool = False,
 ) -> list[tuple[date, date, str, bool]]:
     """The days in ``[first, last]`` the backfill prices on a stand-in rather
     than on their own cards, as ``(first day, last day, why, read failed)``.
@@ -742,11 +790,11 @@ async def _stand_in_spans(
     now and may work an hour later, so the price series leaves those days out
     for a later run to write; otherwise no archive kept the cards and nothing
     will change. Asking here also fills the month cache both passes then
-    read.
+    read. ``give_up`` is for a run that fills in what was never written, the
+    automatic backfill's (``_months_not_read``).
     """
-    today = dt_util.now().date()
     spans: list[tuple[date, date, str, bool]] = []
-    periods = previous_periods(entry.data, ytd_window_start(entry, today), today)
+    periods = _earlier_periods(entry, first, last)
     # The entry's own contract holds every day no earlier one does.
     own = [(first, last)]
     for period in periods:
@@ -782,11 +830,18 @@ async def _stand_in_spans(
             card,
             max(first, period.start),
             min(last, period.end),
+            give_up=give_up,
         )
     assert coordinator._snapshot is not None
     for begin, end in own:
         spans += await _months_not_read(
-            hass, coordinator._session, entry, coordinator._snapshot, begin, end
+            hass,
+            coordinator._session,
+            entry,
+            coordinator._snapshot,
+            begin,
+            end,
+            give_up=give_up,
         )
     return spans
 
@@ -798,6 +853,8 @@ async def _months_not_read(
     card: SupplierSnapshot,
     first: date,
     last: date,
+    *,
+    give_up: bool = False,
 ) -> list[tuple[date, date, str, bool]]:
     """The closed months in ``[first, last]`` whose own card could not be read
     just now (``month_card_failed``), or whose card lacks the entry's network
@@ -806,8 +863,11 @@ async def _months_not_read(
 
     All of them when the contract's signing month is one
     (``signing_card_not_read``): its card is what every month's energy is
-    re-priced from (``_cohort_legs``) and the welcome credit read off. The
-    running month is never one, since the current card is that month's card.
+    re-priced from (``_cohort_legs``) and the welcome credit read off. With
+    ``give_up`` the card of the day it was signed is waited for no longer than
+    ``_DAY_HOLD``; a run that may write over better rows waits as long as it
+    takes. The running month is never one, since the current card is that
+    month's card.
     And a month whose signed leg takes its green energy cost off a card that
     could not be read (``_CohortLegs.green_unread``).
     """
@@ -816,7 +876,9 @@ async def _months_not_read(
     region = entry.data.get(CONF_REGION, "")
     this_month = dt_util.now().date().replace(day=1)
 
-    if signing := await signing_card_not_read(hass, session, extractor, entry, last):
+    if signing := await signing_card_not_read(
+        hass, session, extractor, entry, last, give_up=give_up
+    ):
         return [
             (
                 first,

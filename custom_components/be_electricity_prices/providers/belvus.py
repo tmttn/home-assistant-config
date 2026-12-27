@@ -82,6 +82,7 @@ from ._belvus_older import (
 )
 from ._belvus_older import blocks as older_blocks
 from ._belvus_older import read as read_older
+from ._minimum_fee import minimum_fee
 from ._parse import (
     SIGN_CHARS,
     numeric_row,
@@ -108,6 +109,7 @@ from .base import (
     ExtractorError,
     SupplierExtractor,
     SupplierSnapshot,
+    no_card_listed,
     with_vat_basis,
 )
 
@@ -283,7 +285,9 @@ async def _listed(session: aiohttp.ClientSession) -> dict[str, dict[date, str]]:
 def _newest(cards: dict[str, dict[date, str]], product: _Product) -> str:
     months = cards.get(product.file)
     if not months:
-        raise ExtractorError(f"{_LABEL}: no {product.label} card listed")
+        raise no_card_listed(
+            _CURRENT_URL, f"{_LABEL}: no {product.label} card listed", cards
+        )
     return months[max(months)]
 
 
@@ -447,6 +451,7 @@ def parse_snapshot(
             publication_label=f"{NL_MONTHS[month.month - 1]} {month.year}",
             valid_until=end_of_month(month.year, month.month),
             network_year=card.network_year,
+            minimum_fee=minimum_fee(text),
         ),
         # The cards state no rate; the formulas are grossed by the
         # residential one, recorded as assumed.

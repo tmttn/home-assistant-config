@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -166,12 +166,21 @@ class WaterCoordinator(_MeterMixin, _YtdMixin, DataUpdateCoordinator[Coordinator
         self.entry = entry
         utility_id = entry.data[CONF_UTILITY]
         self._extractor: WaterExtractor = get(utility_id)
+        # The commune this coordinator prices, like the operator above. One
+        # saved while a fetch is under way takes the reload that follows it:
+        # read from the options again after the fetch, it put the old
+        # commune's card and cost floor down as the new one's.
+        self.commune: str | None = entry.options.get(CONF_COMMUNE)
+        # What names it, for the message of a fetch of its card that fails.
+        self._commune_tokens = sensitive_tokens(entry)
         # The last good card and when it was fetched or captured, restored
         # from _card_store at setup: what a failed refresh serves.
         self._last_good: tuple[WaterTariff, datetime] | None = None
         # When the last fetch began, worked or not, on the event loop's
         # clock: what MIN_FETCH_INTERVAL counts from.
         self._last_fetch_at: float | None = None
+        # The last refresh after the first, see :meth:`_async_refresh`.
+        self._refreshing: asyncio.Task[None] | None = None
         # Resolved meter entity and the meter's reading back at Jan 1,
         # captured on each daily tick so meter state-change events can
         # recompute YTD live without re-querying the recorder.
@@ -262,6 +271,7 @@ class WaterCoordinator(_MeterMixin, _YtdMixin, DataUpdateCoordinator[Coordinator
         self._store: Store[dict[str, Any]] = _ytd_store(hass, entry.entry_id)
         self._metered_store = _metered_store(hass, entry.entry_id)
         self._card_store = _card_store(hass, entry.entry_id)
+        self._card_record: dict[str, Any] | None = None
         super().__init__(
             hass,
             _LOGGER,
@@ -276,9 +286,9 @@ class WaterCoordinator(_MeterMixin, _YtdMixin, DataUpdateCoordinator[Coordinator
     def _fetched_commune(self) -> str | None:
         """The commune the utility's card is fetched for, None for its
         default card."""
-        commune = self.entry.options.get(CONF_COMMUNE)
+        commune = self.commune
         if commune and self._extractor.fetch_for_commune is not None:
-            return str(commune)
+            return commune
         return None
 
     def fetch_held_for(self) -> timedelta:
@@ -293,9 +303,47 @@ class WaterCoordinator(_MeterMixin, _YtdMixin, DataUpdateCoordinator[Coordinator
         """Refresh, fetching however recent the last fetch was: what the
         refresh action and the stale Repair's retry run. Only an
         administrator can ask for either, and one can fetch at any time
-        anyway by reloading the entry, whose first refresh always fetches."""
+        anyway by reloading the entry, whose first refresh always fetches.
+
+        Options saved meanwhile end that fetch and set the entry up again,
+        which fetches too, so this is done once that is. Not for a task of
+        the entry's own, which an unload waits for."""
         self._last_fetch_at = None
         await self.async_refresh()
+        await async_settled(self.entry)
+
+    async def _async_refresh(self, *args: Any, **kwargs: Any) -> None:
+        """Refresh, to the end even when whoever asked for it is cancelled.
+
+        An automation that starts over while its refresh runs cancels it, and
+        Home Assistant marks the entry failed for that: from the meter's next
+        report its sensors were unavailable until the next daily tick, and the
+        fetch that never finished held the next one. So the refresh is a task
+        of the entry's own, which only an unload or a stop cancels, and the
+        next one waits for it: its caller gone, it holds no lock. Here and not
+        in async_refresh, which update_entity does not go through.
+        """
+        if self.data is None:
+            # The first is the setup's own, to be cancelled with it: alone,
+            # the setup went on as after a fetch that failed.
+            await super()._async_refresh(*args, **kwargs)
+            return
+        if self._refreshing is not None:
+            if not self._refreshing.done():
+                await asyncio.wait({self._refreshing})
+            if self._refreshing.cancelled():
+                # With the entry, or at the stop, so there is no next one.
+                return
+        refresh = self.entry.async_create_background_task(
+            self.hass,
+            super()._async_refresh(*args, **kwargs),
+            f"{DOMAIN} refresh {self.entry.entry_id}",
+        )
+        self._refreshing = refresh
+        await asyncio.wait({refresh})
+        # Cancelled with its entry, it is no reason to cancel the caller.
+        if not refresh.cancelled():
+            refresh.result()
 
     async def _async_update_data(self) -> CoordinatorData:
         if self.data is not None and self.fetch_held_for():
@@ -348,6 +396,12 @@ class WaterCoordinator(_MeterMixin, _YtdMixin, DataUpdateCoordinator[Coordinator
             if isinstance(err, asyncio.CancelledError | ConfigEntryAuthFailed | ConfigEntryError):
                 raise
             failure = err
+        else:
+            tariff = self._with_held_intervention(tariff)
+            if self._older_than_held(tariff):
+                failure = ExtractorError(
+                    f"the utility answered with its {tariff.valid_from.year} card again"
+                )
         if failure is not None:
             # Handled outside the except block on purpose: whatever the
             # cached path below raises would otherwise carry the raw
@@ -392,6 +446,36 @@ class WaterCoordinator(_MeterMixin, _YtdMixin, DataUpdateCoordinator[Coordinator
             # gate matching and left the price line alone for a day.
             self.hass.async_create_task(self._async_rewrite_price_history(), eager_start=False)
         return data
+
+    def _older_than_held(self, tariff: WaterTariff) -> bool:
+        """Whether ``tariff`` is an earlier year's card while the one held is
+        this year's: a site that has gone back a year, not a card to bill on."""
+        held = self._last_good
+        year = dt_util.now().year
+        return held is not None and tariff.valid_from.year < year == held[0].valid_from.year
+
+    def _with_held_intervention(self, tariff: WaterTariff) -> WaterTariff:
+        """``tariff`` with the held card's intervention sociale, when it came
+        without and the held one is the same year's.
+
+        VIVAQUA prints the two on separate pages, and an answer from the
+        second that is no card left a household with BIM status without a
+        cost although this year's amounts were in hand.
+        """
+        held = self._last_good
+        if (
+            held is None
+            or tariff.social_intervention_first_person > 0
+            or held[0].social_intervention_first_person <= 0
+            or (held[0].utility, held[0].valid_from.year)
+            != (tariff.utility, tariff.valid_from.year)
+        ):
+            return tariff
+        return replace(
+            tariff,
+            social_intervention_first_person=held[0].social_intervention_first_person,
+            social_intervention_per_extra_person=held[0].social_intervention_per_extra_person,
+        )
 
     async def _async_rewrite_price_history(self) -> None:
         """Re-run the auto-once price backfill when its gate has moved.
@@ -463,7 +547,7 @@ class WaterCoordinator(_MeterMixin, _YtdMixin, DataUpdateCoordinator[Coordinator
         # publishing it. Scrubbed whole before it is cut, so a town name
         # cannot straddle the cut and leave its first letters behind.
         scrubbed = first_line(
-            scrub_tokens(str(failure), sensitive_tokens(self.entry), placeholder="**redacted**"),
+            scrub_tokens(str(failure), self._commune_tokens, placeholder="**redacted**"),
             _LAST_ERROR_CHARS,
         )
         held = self._last_good
@@ -476,12 +560,18 @@ class WaterCoordinator(_MeterMixin, _YtdMixin, DataUpdateCoordinator[Coordinator
         # restarts, Repair card and all. Last year's card is asked about
         # too, although it is not stale until 31 March: the archive may
         # already hold the new one. Only a capture newer than what is held
-        # replaces it.
+        # replaces it, and never one of an earlier year.
         card: tuple[WaterTariff, datetime] | None = None
         if held is None or self._is_stale(*held) or held[0].valid_from.year < dt_util.now().year:
             archived = await self._from_card_archive()
-            if archived is not None and (held_at is None or archived[1] > held_at):
-                card = archived
+            if (
+                archived is not None
+                # A stamp ahead of the clock says nothing of the card's age.
+                and (held_at is None or held_at > datetime.now(UTC) or archived[1] > held_at)
+                and not self._older_than_held(archived[0])
+            ):
+                # VIVAQUA's row can lack the intervention, as a fetch can.
+                card = (self._with_held_intervention(archived[0]), archived[1])
         if card is not None:
             tariff, fetched_at = card
             _LOGGER.warning(
@@ -546,7 +636,18 @@ class WaterCoordinator(_MeterMixin, _YtdMixin, DataUpdateCoordinator[Coordinator
             "fetched_at": fetched_at.isoformat(),
             "commune": self._fetched_commune(),
         }
+        self._card_record = record
         self._card_store.async_delay_save(lambda: record, 1)
+
+    async def async_save_last_good(self) -> None:
+        """Write the held card now, on unload.
+
+        A delayed save still pending then would land after a removal had
+        deleted the file. The record is the one :meth:`_hold` made: a
+        reconfigure has already changed the commune when the entry unloads.
+        """
+        if self._card_record is not None:
+            await self._card_store.async_save(self._card_record)
 
     async def async_load_last_good(self) -> None:
         """Restore the last good card before the first refresh.
@@ -658,13 +759,13 @@ class WaterCoordinator(_MeterMixin, _YtdMixin, DataUpdateCoordinator[Coordinator
     def _owns_the_entry(self) -> bool:
         """Whether this coordinator still speaks for its entry.
 
-        A refresh started from the Repair card runs in the flow's own
-        task, which an unload neither cancels nor waits for. When its
-        fetch lands after the entry is unloaded, removed, or set up again
-        with a new coordinator, nothing it learned may reach the Store,
-        the Repairs list or the meter subscription: the file a removal
-        deleted came back and the cards were raised for an entry that no
-        longer exists.
+        Home Assistant cancels a refresh still running only once the entry
+        is unloaded, and the hourly read of the meter not at all. When one
+        lands while the entry is being unloaded, or after it is removed or
+        set up again with a new coordinator, nothing it learned may reach
+        the Store, the Repairs list or the meter subscription: the file a
+        removal deleted came back and the cards were raised for an entry
+        that no longer exists.
         """
         return not self._retired and self.entry.state in (
             ConfigEntryState.SETUP_IN_PROGRESS,
@@ -799,6 +900,23 @@ def entry_coordinator(entry: WaterConfigEntry) -> WaterCoordinator | None:
     if coordinator is None or not coordinator._owns_the_entry():
         return None
     return coordinator
+
+
+async def async_settled(entry: WaterConfigEntry) -> None:
+    """Wait out a setup, unload or removal of the entry that is under way.
+
+    Home Assistant holds the entry's lock through each of those, and it goes
+    to whoever asked first. One can bring the next, which queues behind this
+    wait: the first setup on another operator or commune asks for a reload
+    once it has rewritten the price history. So again, until a wait leaves
+    the entry as it was.
+    """
+    while True:
+        before = entry.state, getattr(entry, "runtime_data", None)
+        async with entry.setup_lock:
+            pass
+        if (entry.state, getattr(entry, "runtime_data", None)) == before:
+            return
 
 
 def loaded_entries(hass: HomeAssistant, entry_id: str | None) -> list[WaterConfigEntry]:

@@ -46,7 +46,7 @@ from .const import (
 )
 from .entry_answers import asks_domicile
 from .flow_schemas import _direct_debit_schema, _domicile_schema, _green_option_schema
-from .providers import offers_direct_debit, offers_green_option
+from .providers import asks_direct_debit, offers_green_option
 
 
 class _CardAnswersMixin:
@@ -62,10 +62,10 @@ class _CardAnswersMixin:
     async def _ask_direct_debit(self) -> ConfigFlowResult:
         """Only a card that prices a direct-debit payer differently.
 
-        Every other card charges the same standing charge however the invoice
-        is settled, so asking would be a box whose answer changes nothing.
+        Every other card charges the same however the invoice is settled, so
+        asking would be a box whose answer changes nothing.
         """
-        if not offers_direct_debit(
+        if not asks_direct_debit(
             self._data.get(CONF_SUPPLIER), self._data.get(CONF_CONTRACT)
         ):
             # The box was not asked, so an answer stored against a previous

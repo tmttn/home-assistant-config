@@ -32,6 +32,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Final
+from zoneinfo import ZoneInfo
 
 DOMAIN: Final = "be_electricity_prices"
 
@@ -63,6 +64,10 @@ DSO_RESA: Final = "resa"
 DSO_REW: Final = "rew"
 
 DSO_SIBELGA: Final = "sibelga"
+
+# Suppliers' months and the day-ahead auction's days turn on Belgian time,
+# whatever zone Home Assistant is set to.
+BELGIAN_TIME: Final = ZoneInfo("Europe/Brussels")
 
 FLUVIUS_KEYS: Final[frozenset[str]] = frozenset(
     {
@@ -101,6 +106,11 @@ WALLONIA_DSO_KEYS: Final[frozenset[str]] = frozenset(
 # spelled it as a bare frozenset({"sibelga"}) literal in four places because
 # there was nothing here to import.
 BRUSSELS_DSO_KEYS: Final[frozenset[str]] = frozenset({DSO_SIBELGA})
+REGION_DSO_KEYS: Final[dict[str, frozenset[str]]] = {
+    REGION_FLANDERS: FLUVIUS_KEYS,
+    REGION_WALLONIA: WALLONIA_DSO_KEYS,
+    REGION_BRUSSELS: BRUSSELS_DSO_KEYS,
+}
 
 # Fluvius sub-area names as most suppliers print them in their Flanders
 # DSO table (Title case, hyphenated), mapped to the DSO key. Shared by the
@@ -189,8 +199,9 @@ CONF_CONTRACT_END_DATE: Final = "contract_end_date"
 # ordering between the two dates can be assumed.
 #
 # Optional, and blank means "the month supply started", which is what the
-# cohort used to read unconditionally. Only the archive lookup reads this; the
-# year-to-date window, the fee proration and the welcome-credit window keep
+# cohort used to read unconditionally. The archive lookup reads this, and so
+# does the first year of a contract that moved to its card later
+# (``credited_from``); the year-to-date window and the fee proration keep
 # reading CONF_CONTRACT_START_DATE, because those are about when the household
 # began being supplied, not about which card priced it.
 CONF_TARIFF_CARD_DATE: Final = "tariff_card_date"
@@ -225,6 +236,13 @@ CONF_PREVIOUS_CONTRACTS: Final = "previous_contracts"
 # The one question the options flow asks when recording a switch: the first
 # day the new contract supplied. A form field, never stored under this name.
 CONF_SWITCH_DATE: Final = "switch_date"
+# Kept with an earlier contract: its start date is a renewal's, so the household
+# had it, or its supplier, since a day the entry does not know.
+CONF_RENEWED: Final = "renewed"
+# The day the next contract started and its supplier, on the stand-in an
+# earlier one is priced as (previous_periods). Never stored either.
+CONF_LEFT_ON: Final = "left_on"
+CONF_LEFT_FOR: Final = "left_for"
 
 # Optional manual signing-rate override, offered on the config flow when a
 # start date or a tariff card month is set. A fixed, dynamic or spot-monthly
@@ -282,14 +300,15 @@ CONF_QUARTER_HOURLY: Final = "quarter_hourly"
 
 # Whether this household pays its supplier by direct debit, where the card
 # prices that differently. Only meaningful on a contract whose card states
-# the reduction (``Contract.direct_debit_discount``); every other card
-# charges the same standing charge however the invoice is settled, and the
+# the reduction (``Contract.direct_debit_discount``) or takes a share of the
+# energy cost off for such a customer it keeps (``Contract.loyalty_discount``);
+# every other card charges the same however the invoice is settled, and the
 # setting cannot change it.
 #
 # Defaults to False, which is the conservative reading and not a neutral one.
-# It holds for the fourteen cards that state a supplement, where the figure
-# the card leads with is the unconditional base. It does NOT hold for the four
-# that grant the whole ristourne to a direct-debit payer alone: there the
+# It holds for the cards that state a supplement, where the figure the card
+# leads with is the unconditional base. It does NOT hold for the ones that
+# grant the whole ristourne to a direct-debit payer alone: there the
 # figure the card leads with IS the conditional one, so the default bills
 # nothing, and an entry created before this question existed has no stored
 # answer to distinguish it from a household that answered no. Guessing either
@@ -761,6 +780,15 @@ RESOLUTION_QUARTER: Final = "PT15M"
 # the dynamic branch piggybacks on this tick to refresh ENTSO-E spots.
 UPDATE_INTERVAL_MINUTES: Final = 60
 
+# From the 1st to the 5th of a month a card that is missing or does not
+# parse raises no Repairs card while the entry still prices on a card.
+# Suppliers are often late then and change their cards then, and the daily
+# live check files such a failure on its next run, so a fix can be out
+# before the 6th. An entry with no card at all says why at once, since its
+# sensors are unavailable. The social tariff reads a supplier's card of the
+# month before for as long (providers/social.py).
+MONTH_START_HOLD_DAYS: Final = 5
+
 STORAGE_VERSION: Final = 2
 # The costs store apart from it (coordinator.py, _costs_store).
 COSTS_STORAGE_VERSION: Final = 1
@@ -812,6 +840,9 @@ CONF_CUSTOM_ENERGY_BASE_EXCLUSIVE_NIGHT: Final = "custom_energy_base_exclusive_n
 # by Synergrid's residential load profile (a Belpex RLP), not the plain mean.
 CONF_CUSTOM_ENERGY_RLP_WEIGHTED: Final = "custom_energy_rlp_weighted"
 CONF_CUSTOM_YEARLY_FIXED_FEE: Final = "custom_yearly_fixed_fee"
+# Who the typed card is from, or absent where the household left it blank. Read
+# only to tell whether a switch changed supplier (signing_month.real_supplier).
+CONF_CUSTOM_SUPPLIER: Final = "custom_supplier"
 
 # Injection formula inputs. "current" = a flat EUR/kWh value; "formula" =
 # factor/base applied against the live spot (dynamic) or the monthly mean

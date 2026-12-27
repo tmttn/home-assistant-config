@@ -305,6 +305,9 @@ MANUAL_RATE_KEYS: Final = (CONF_MANUAL_PRICE, CONF_MANUAL_FACTOR, CONF_MANUAL_BA
 MANUAL_FACTOR_MAX: Final = 0.5
 CONF_PREVIOUS_CONTRACTS: Final = "previous_contracts"
 CONF_SWITCH_DATE: Final = "switch_date"
+# Kept on an earlier contract: it was a renewal, so the household was its
+# supplier's customer before the start date it gives.
+CONF_RENEWED: Final = "renewed"
 
 # Whether this entry may read the card archive (CARD_ARCHIVE_URL) for a past
 # month its supplier no longer serves, and its VAT, law and network tables
@@ -374,6 +377,10 @@ CONF_CUSTOM_NETWORK_FROM_SHEET: Final = "custom_network_from_sheet"
 CONF_CUSTOM_CONTRIBUTION: Final = "custom_contribution"
 CONF_CUSTOM_CONNECTION_FEE: Final = "custom_connection_fee"
 CONF_CUSTOM_LEVY: Final = "custom_levy"
+# Whose contract the typed card is, if the household says: it prices nothing,
+# and tells whether a change of contract left the supplier
+# (contract_periods.real_supplier).
+CONF_CUSTOM_SUPPLIER: Final = "custom_supplier"
 CUSTOM_KEYS: Final = (
     CONF_CUSTOM_PRICE,
     CONF_CUSTOM_FEE,
@@ -389,6 +396,7 @@ CUSTOM_KEYS: Final = (
     CONF_CUSTOM_CONTRIBUTION,
     CONF_CUSTOM_CONNECTION_FEE,
     CONF_CUSTOM_LEVY,
+    CONF_CUSTOM_SUPPLIER,
 )
 
 # --- Social tariff -----------------------------------------------------------

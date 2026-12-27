@@ -36,7 +36,13 @@ from collections.abc import Mapping
 from datetime import date
 from typing import Any
 
-from ..const import CONF_CONTRACT, CONF_QUARTER_HOURLY, CONF_SUPPLIER
+from ..const import (
+    CONF_CONTRACT,
+    CONF_QUARTER_HOURLY,
+    CONF_SUPPLIER,
+    SUPPLIER_CUSTOM,
+    SUPPLIER_SOCIAL,
+)
 from ._moved import with_moved_fallbacks
 from ._rates import (
     Contract,
@@ -74,6 +80,7 @@ from .frank import EXTRACTOR as _FRANK
 from .luminus import EXTRACTOR as _LUMINUS
 from .mega import EXTRACTOR as _MEGA
 from .octaplus import EXTRACTOR as _OCTAPLUS
+from .social import CONTRACT_OTHER
 from .social import EXTRACTOR as _SOCIAL
 from .totalenergies import EXTRACTOR as _TOTALENERGIES
 from .trevion import EXTRACTOR as _TREVION
@@ -200,6 +207,44 @@ def feed_in_floor_from(supplier_id: str | None, contract_id: str | None) -> date
     return None if contract is None else contract.feed_in_floor_from
 
 
+def first_card(supplier_id: str | None, contract_id: str | None, region: str) -> date:
+    """The month of the product's first card in ``region``
+    (``Contract.first_cards``), or ``date.min`` where it is not known, read
+    from the registry for the reason :func:`offers_quarter_hourly` gives."""
+    contract = _contract(supplier_id, contract_id)
+    known = {} if contract is None else dict(contract.first_cards)
+    return known.get(region, date.min)
+
+
+def first_card_read(
+    supplier_id: str | None, contract_id: str | None, region: str
+) -> date:
+    """The month of the first of the product's cards in ``region`` that is
+    read: its first one, or the first the supplier's earlier ones leave
+    (``Contract.first_read``)."""
+    contract = _contract(supplier_id, contract_id)
+    read = date.min if contract is None else contract.first_read
+    return max(read, first_card(supplier_id, contract_id, region))
+
+
+def renewal_credit_from(supplier_id: str | None, contract_id: str | None) -> date:
+    """The month of the product's first card that grants its welcome credit on
+    a renewal too (``Contract.renewal_credit_from``), ``date.max`` where none
+    does, read from the registry for the reason :func:`offers_quarter_hourly`
+    gives."""
+    contract = _contract(supplier_id, contract_id)
+    return date.max if contract is None else contract.renewal_credit_from
+
+
+def supplies_social(supplier_id: str | None, contract_id: str | None) -> bool:
+    """Whether ``contract_id`` is the social tariff as a household that
+    ``supplier_id`` supplies has it: the one naming that supplier, or, for a
+    supplier none names, the one for the others."""
+    own = f"{SUPPLIER_SOCIAL}_{supplier_id}"
+    named = _contract(SUPPLIER_SOCIAL, own) is not None
+    return contract_id == (own if named else CONTRACT_OTHER)
+
+
 def _contract(supplier_id: str | None, contract_id: str | None) -> Contract | None:
     """The registry's contract for the pair, or ``None`` for a pair it does
     not know, which the OptionsFlow can hold after a catalogue change."""
@@ -228,7 +273,8 @@ def offers_quarter_hourly(supplier_id: str | None, contract_id: str | None) -> b
 
 
 def offers_direct_debit(supplier_id: str | None, contract_id: str | None) -> bool:
-    """True when this product's card prices a direct-debit payer differently.
+    """True when some of this product's cards price a direct-debit payer
+    differently: today's, or one a contract or a month is still billed on.
 
     Read from the registry for the reason :func:`offers_quarter_hourly` is:
     the config flow's box and the resolution of a stored answer come off one
@@ -240,6 +286,24 @@ def offers_direct_debit(supplier_id: str | None, contract_id: str | None) -> boo
     """
     contract = _contract(supplier_id, contract_id)
     return contract is not None and contract.direct_debit_discount
+
+
+def rewards_loyalty(supplier_id: str | None, contract_id: str | None) -> bool:
+    """True when this product's cards take a share of the energy cost off for a
+    customer they keep who pays by direct debit.
+
+    Read from the registry for the reason :func:`offers_direct_debit` is.
+    """
+    contract = _contract(supplier_id, contract_id)
+    return contract is not None and contract.loyalty_discount
+
+
+def asks_direct_debit(supplier_id: str | None, contract_id: str | None) -> bool:
+    """True when what a household on this product is billed depends on how it
+    pays, a customer the supplier keeps included."""
+    return offers_direct_debit(supplier_id, contract_id) or rewards_loyalty(
+        supplier_id, contract_id
+    )
 
 
 def offers_green_option(supplier_id: str | None, contract_id: str | None) -> bool:
@@ -295,6 +359,22 @@ def effective_kind(
     return contract.kind
 
 
+def bands_are_fixed(supplier_id: str | None, contract_id: str | None) -> bool:
+    """Whether a contract priced by bands of hours keeps its bands for the
+    term: OCTA+'s fixed Impact contracts and TotalEnergies' Smart Fixe.
+
+    Every other one is indexed on the month, which the registry says
+    (``month_indexed_energy``, held to what its card parses). Read here
+    rather than off the card, whose bands look the same on a monthly card
+    printed without its formulas."""
+    contract = _contract(supplier_id, contract_id)
+    return (
+        contract is not None
+        and contract.kind in ("tou", "tou_impact")
+        and not contract.month_indexed_energy
+    )
+
+
 def settlement_answer(data: Mapping[str, Any]) -> bool:
     """The settlement answer held in one side's config data.
 
@@ -305,6 +385,17 @@ def settlement_answer(data: Mapping[str, Any]) -> bool:
     if not offers_quarter_hourly(data.get(CONF_SUPPLIER), data.get(CONF_CONTRACT)):
         return False
     return bool(data.get(CONF_QUARTER_HOURLY, False))
+
+
+def holds_signing_card(supplier_id: str | None) -> bool:
+    """Whether a contract of this supplier keeps the prices of the card it was
+    signed on. Not one billing everybody the month's card
+    (``SupplierExtractor.one_card_for_all``), nor the custom supplier, whose
+    prices are the ones typed."""
+    if supplier_id == SUPPLIER_CUSTOM:
+        return False
+    extractor = EXTRACTORS.get(supplier_id or "")
+    return extractor is None or not extractor.one_card_for_all
 
 
 def takes_signing_rate(data: Mapping[str, Any]) -> bool:
@@ -342,11 +433,15 @@ __all__ = [
     "TaxOverlay",
     "VariableRates",
     "all_extractors",
+    "asks_direct_debit",
+    "bands_are_fixed",
     "effective_kind",
     "get",
+    "holds_signing_card",
     "offers_direct_debit",
     "offers_green_option",
     "offers_quarter_hourly",
+    "rewards_loyalty",
     "settlement_answer",
     "sold_without_domicile",
     "takes_signing_rate",
