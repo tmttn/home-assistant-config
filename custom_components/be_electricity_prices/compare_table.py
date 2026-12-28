@@ -122,10 +122,10 @@ class IndexGaps:
 
     ``load``: an energy index weighted by the Synergrid load profile, priced on
     the plain monthly mean because no load profile is held. ``solar``: a
-    feed-in index weighted by the solar profile, credited at the figure the
-    card prints because no solar profile is held. ``day_ahead``: a feed-in that
-    settles on a month of the day-ahead price, credited at the printed figure
-    because the household has no day-ahead source, which no profile would
+    feed-in index weighted by the solar profile, credited at the index the
+    card was printed at because no solar profile is held. ``day_ahead``: a
+    feed-in that settles on a month of the day-ahead price, credited the same
+    way because the household has no day-ahead source, which no profile would
     change. The first two are only asked with a source.
     """
 
@@ -170,7 +170,7 @@ _YTD_TAGS = {YTD_NO_CARD: "`NO CARD`", YTD_NO_INDEX: "`NO INDEX`"}
 # Said once, for the household's own year and the others alike.
 _YTD_NOT_READ = (
     "no year to date is shown, as Home Assistant's recorder did not answer for "
-    "your meters: try again later"
+    "your meters (it is busy, or not running)"
 )
 
 
@@ -183,16 +183,17 @@ def _ytd_left_out(gap: str, label: str = "") -> str:
 
 # The household's own is its sensor's figure, shown where a month of it stands
 # on something else and left out where days of it are on no bill
-# (``compare_year._YearMixin.own_year``).
+# (``compare_year._YearMixin.own_year``). ``{sensor}`` says so, but for a solar
+# regime picked on the page, which the sensor does not bill.
 _OWN_YTD_STANDS_IN = {
     YTD_NO_CARD: (
         "your own year to date bills at least one month on another month's "
-        "card, as its sensor does, since that month's own is in no archive your "
+        "card{sensor}, since that month's own is in no archive your "
         "entry reads, or could not be read just now"
     ),
     YTD_NO_INDEX: (
         "your own year to date bills at least one month at another index than "
-        "its own, as its sensor does, since that month settles on day-ahead "
+        "its own{sensor}, since that month settles on day-ahead "
         "prices or a Synergrid profile your entry does not hold, or on a "
         "formula its card does not print, or since your net on compensation is "
         "spread on that profile"
@@ -206,18 +207,26 @@ _OWN_YTD_LEFT_OUT = {
     ),
     YTD_NO_INDEX: (
         "your own year to date is left out, as a day or more of it settles on "
-        "day-ahead prices that your entry does not hold, and its sensor's "
-        "figure lacks it too (a key typed on this page prices the alternatives "
-        "only), or as compensation picked on this page nets on a Synergrid "
-        "profile that is not held here"
+        "day-ahead prices that your entry does not hold{sensor}, or as "
+        "compensation picked on this page nets on a Synergrid profile that is "
+        "not held here"
     ),
 }
 
 
-def _own_year_note(gap: str, *, shown: bool) -> str:
+def _own_year_note(gap: str, *, shown: bool, billed: bool = True) -> str:
     """What the household's own year to date stands on for want of ``gap``, or
-    why it is not ``shown``."""
-    return (_OWN_YTD_STANDS_IN if shown else _OWN_YTD_LEFT_OUT)[gap]
+    why it is not ``shown``. ``billed`` is whether its sensor bills the regime
+    the year is quoted on."""
+    sensor = (
+        ", as its sensor does"
+        if shown
+        else ", and its sensor's figure lacks it too (a key typed on this page "
+        "prices the alternatives only)"
+    )
+    return (_OWN_YTD_STANDS_IN if shown else _OWN_YTD_LEFT_OUT)[gap].format(
+        sensor=sensor if billed else ""
+    )
 
 
 @dataclass(frozen=True)
@@ -261,13 +270,13 @@ class RankedRow:
     direct_debit_assumed: bool = False
     # The card names an index weighted by a Synergrid profile that was not
     # held, so its energy was priced on the plain monthly mean, or its
-    # SPP-indexed feed-in at the figure it prints (``IndexGaps.load`` or
+    # SPP-indexed feed-in at the index it prints at (``IndexGaps.load`` or
     # ``.solar``). Only the nightly ranking downloads one, and only for a
     # household with a day-ahead source; a dialog reads what is held.
     profile_missing: bool = False
     # The card's feed-in settles on a month of the day-ahead price and the
-    # household has no day-ahead source, so it was credited at the figure the
-    # card prints (``IndexGaps.day_ahead``). No profile would change that. Not
+    # household has no day-ahead source, so it was credited at the index the
+    # card prints at (``IndexGaps.day_ahead``). No profile would change that. Not
     # a tag: the cause is the household's, so the table says it once under the
     # rows, and keeps the fact with a stored ranking to say it there too.
     day_ahead_missing: bool = False
@@ -367,31 +376,36 @@ _NO_DIRECT_DEBIT = "`NO DIRECT DEBIT`"
 _NO_PROFILE = "`NO PROFILE`"
 
 
-def _no_day_ahead(own: bool, others: bool) -> str:
+def _no_day_ahead(own: bool, others: bool, *, billed: bool = True) -> str:
     """What a household with no day-ahead source is told once, under the
     ranking and in a quote's note, rather than per row: every month-indexed
-    feed-in is on the figure its card prints, which is a fact about the
-    household and not about any one card.
+    feed-in is at the index the month's card was printed at, the own one on
+    the formula it signed, which is a fact about the household and not about
+    any one card.
 
     ``own`` is whether the household's own contract is one of them, which it
     is only when its own feed-in settles on a month: one fixed for the term
     is credited exactly as the card says, and naming it read as though its
     own figure were a stand-in too. ``others`` is whether any other contract
     is. The own side reads only the entry's own source, as its sensor does,
-    so a key typed on the page resolves the others and leaves the own one on
-    its printed figure: said of every feed-in, the note was wrong, and left
+    so a key typed on the page resolves the others and leaves the own one at
+    that index: said of every feed-in, the note was wrong, and left
     out, the page showed a contract costing more than itself unexplained.
+    ``billed`` is whether the sensor bills the regime quoted: under one picked
+    on the page the own side reads what the others do.
     """
     if not others:
         return (
             "your own contract's feed-in, indexed on a month, is credited at "
-            "the figure its card prints, as its sensor credits it without a "
-            "day-ahead source (an ENTSO-E key or the keyless setting) of its own"
+            "the index this month's card was printed at, "
+            + ("as its sensor credits it " if billed else "")
+            + "without a day-ahead source (an ENTSO-E key or the keyless setting)"
+            + (" of its own" if billed else "")
         )
     note = (
         "without a day-ahead source (an ENTSO-E key or the keyless setting) "
-        "every feed-in indexed on a month is credited at the figure its card "
-        "prints"
+        "every feed-in indexed on a month is credited at the index this month's "
+        "card was printed at"
     )
     return f"{note}, your own contract's included" if own else note
 
@@ -542,9 +556,9 @@ def _ranking_table(
         out.append(
             f"{_NO_PROFILE} its card weights an index by a Synergrid profile "
             "this installation has not downloaded: an energy index is then "
-            "priced on the plain monthly mean, a feed-in one at the figure the "
-            "card prints. The daily ranking downloads the profiles for an entry "
-            "with an ENTSO-E key or the keyless setting."
+            "priced on the plain monthly mean, a feed-in one credited at the index "
+            "this month's card was printed at. The daily ranking downloads the "
+            "profiles for an entry with an ENTSO-E key or the keyless setting."
         )
     if any(row.day_ahead_missing for row in priced):
         note = _no_day_ahead(
@@ -803,7 +817,7 @@ def _card_caveats(
         out.append(
             f"{label}'s feed-in index is weighted by the Synergrid solar profile, "
             "which this installation has not downloaded, so its feed-in is "
-            "credited at the figure the card prints"
+            "credited at the index this month's card was printed at"
         )
     # A card whose rate IS the delivery month's index prints one computed from
     # an EARLIER month's and says so, worth 8,1% under in May and 15,4% over
@@ -882,23 +896,30 @@ def _uncredited_note(snapshot: Any, label: str) -> str:
 
 
 def _solar_note(
-    regime: str, rolling_inj_kwh: float, uncredited: Sequence[str] = ()
+    regime: str, rolling_inj_kwh: float, uncredited: Sequence[str] = (), *, wired: bool
 ) -> str:
     """One-line description of how solar is folded into the comparison.
 
     Renders into the result form's description placeholder. Empty for
     the no-solar case so the page doesn't show a misleading label.
     ``uncredited`` carries one clause per side whose injection could not
-    be priced, so the page never claims a credit it did not apply."""
+    be priced, so the page never claims a credit it did not apply. ``wired``
+    is whether the entry has an injection meter, which can have recorded
+    nothing: one wired today, or a home without Home Assistant's recorder."""
+    meter = (
+        "no feed-in read from your injection sensor"
+        if wired
+        else "no injection sensor wired"
+    )
     if regime == "compensation":
         if rolling_inj_kwh > 0:
             return f"compensation regime: meter netted (consumption -= {rolling_inj_kwh:.0f} kWh, surplus forfeited)"
-        return "compensation regime configured but no injection sensor wired - net = consumption"
+        return f"compensation regime configured but {meter} - net = consumption"
     if regime == "injection":
         if rolling_inj_kwh > 0:
             note = f"injection regime: {rolling_inj_kwh:.0f} kWh credited at each supplier's injection price"
             for reason in uncredited:
                 note += f" - {reason}"
             return note
-        return "injection regime configured but no injection sensor wired - no injection credit applied"
+        return f"injection regime configured but {meter} - no injection credit applied"
     return ""

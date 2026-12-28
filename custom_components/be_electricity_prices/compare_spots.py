@@ -45,7 +45,12 @@ from homeassistant.util import dt as dt_util
 from .compare_inputs import _credit_index_for, _needs_month_mean
 from .compare_table import IndexGaps
 from .compare_weighting import _consumption_weighted_spot, _tou_weighted_per_kwh
-from .const import SOLAR_REGIME_COMPENSATION, SOLAR_REGIME_INJECTION
+from .const import (
+    CONF_SOLAR_REGIME,
+    SOLAR_REGIME_COMPENSATION,
+    SOLAR_REGIME_INJECTION,
+    SOLAR_REGIME_NONE,
+)
 from .providers.base import SupplierSnapshot
 from .spot_stats import (
     _energy_is_rlp_indexed,
@@ -200,11 +205,16 @@ def _household_spots(
         too much credit on the own side alone. Only the as-configured
         baseline is asked of the real entry.
         """
-        if own and not spots_available(entry.data):
+        if (
+            own
+            and entry.data.get(CONF_SOLAR_REGIME, SOLAR_REGIME_NONE) == stored_regime
+            and not spots_available(entry.data)
+        ):
             # The household's own credit on its own day-ahead, as the
             # sensor credits it: with no source, the page's month is an
             # earlier contract's days at best, and the card's figure
-            # stands.
+            # stands. A regime picked on the page is one no sensor
+            # credits, and reads the page's month as every other side.
             return None
         index = _credit_index_for(entry, snapshot, own=own, raw=raw)
         if index == "spp":
@@ -276,11 +286,11 @@ def _household_spots(
         read.
 
         Without a day-ahead source no month index is resolved, whatever
-        curve is held: a feed-in on one is credited at the figure its card
-        prints, and an energy leg on one is not priced at all, so the cause
+        curve is held: a feed-in on one is credited at the index its card
+        prints at, and an energy leg on one is not priced at all, so the cause
         is the source and never the profile. With one, a weighted index
         whose curve is not held is priced without it: the plain mean for
-        the energy, the printed figure for the feed-in. A feed-in only
+        the energy, the card's own index for the feed-in. A feed-in only
         counts where it is credited at a price on export the household
         measured, and where the card prints a figure to fall back on;
         without one the credit is left out, which ``feed_in_uncredited``
@@ -288,7 +298,7 @@ def _household_spots(
 
         ``own`` asks it of the household's own side, which reads only the
         entry's own source (:func:`_credit_month_spot_for`): a key typed
-        on the page is not one.
+        on the page is not one, but under a regime picked there.
         """
         if snapshot is None:
             return IndexGaps()
@@ -299,7 +309,11 @@ def _household_spots(
             and rolling_inj_kwh > 0
             and getattr(inj, "current", None) is not None
         )
-        source = spots_available(current) if own else spot_key or spot_keyless
+        source = (
+            spots_available(current)
+            if own and regime == stored_regime
+            else spot_key or spot_keyless
+        )
         if not source:
             return IndexGaps(
                 day_ahead=credited

@@ -128,7 +128,7 @@ from .providers._resolve import (
 )
 from .providers._settlement_grid import resolve_settlement_grid
 from .providers.base import SupplierSnapshot
-from .signing_month import real_supplier, resolve_signed_feed_in_floor
+from .signing_month import real_supplier, resolve_signed_feed_in_floor, social_kept
 
 
 def offers_analog_meter(data: Mapping[str, Any]) -> bool:
@@ -177,8 +177,9 @@ def _resolve_new_customer_credit(
 
     Another contract than the entry's, quoted or ranked, follows the entry's
     own; the entry's follows the one its last recorded switch left, and
-    without one it is taken for a new customer's. The flag is cleared either
-    way, like the other per-entry answers.
+    without one it is taken for a new customer's. A household on the social
+    tariff the supplier supplies is its customer already. The flag is cleared
+    either way, like the other per-entry answers.
     """
     if not snapshot.welcome_credit_new_customers:
         return snapshot
@@ -186,9 +187,11 @@ def _resolve_new_customer_credit(
     if snapshot.contract == entry.data.get(CONF_CONTRACT):
         before = _contract_before(entry.data)
     snapshot = replace(snapshot, welcome_credit_new_customers=False)
-    if real_supplier(before) != snapshot.supplier:
-        return snapshot
-    return without_welcome_credit(snapshot)
+    if real_supplier(before) == snapshot.supplier or social_kept(
+        {CONF_SUPPLIER: snapshot.supplier}, before
+    ):
+        return without_welcome_credit(snapshot)
+    return snapshot
 
 
 def analog_replaced_on(data: Mapping[str, Any]) -> date | None:
@@ -292,9 +295,9 @@ def past_last_card(
     sold (:func:`last_card_year`).
 
     A card whose reader found it printing an earlier year's table is billed
-    the same way from the next year on, which is its own: Belvus's cards of
-    January to April 2026 print Fluvius's 2025 table
-    (``SupplierSnapshot.network_year``).
+    the same way from the next year on, which is its own, but on no sheet
+    standing in (:func:`_with_sheet`): Belvus's cards of January to April
+    2026 print Fluvius's 2025 table (``SupplierSnapshot.network_year``).
 
     Asked of the card in hand rather than of the entry, for the reason
     :func:`_quarter_hourly` gives: a compare-page proxy carries this entry's
@@ -538,9 +541,17 @@ def _with_sheet(
     snap: SupplierSnapshot, month: date, dso: str, region: str
 ) -> SupplierSnapshot:
     """``snap`` with ``dso``'s overlay set from what ``region``'s sheets give
-    for ``month`` (:func:`_sheet_fields`)."""
+    for ``month`` (:func:`_sheet_fields`).
+
+    A card taken to print an earlier year's table (``network_year``) keeps it
+    until the month's own sheet is read: one that prints the right table after
+    all would be billed the year before's off an earlier sheet."""
     overlay = snap.dsos.get(dso)
-    fields = _sheet_fields(region, month, dso)
+    fields = (
+        _sheet_fields(region, month, dso)
+        if snap.network_year is None
+        else {**archived_network(month, dso), **own_year_sheet(region, month, dso)}
+    )
     if overlay is None or not fields:
         return snap
     sheet = on_sheet(snap, month, overlay, fields)
@@ -877,7 +888,10 @@ def _proxy_for_month(
     table. The same holds for a card billed in a year other than its own
     off that year's sheet (``network_year``): held into a later year, or
     standing in for a month of an earlier one, which bills that month off
-    its own year's sheet where ``current`` holds the card's table.
+    its own year's sheet where ``current`` holds the card's table. And for a
+    custom entry taking its network off its region's sheet, where one held
+    covers the month (:func:`sheet_network`): ``current`` holds the running
+    year's.
 
     A Bolt variable card is rebuilt on the month it bills
     (``resolve_month_registers``), and ``current`` on the running month's
@@ -912,6 +926,7 @@ def _proxy_for_month(
         and network != today.dsos.get(dso)
         and (
             withdrawn_on(raw.supplier, raw.contract) is not None
+            or sheet_network(entry.data, year_month)
             or billed_outside_its_year(raw, year_month)
             or billed_outside_its_year(raw, dt_util.now().date())
         )

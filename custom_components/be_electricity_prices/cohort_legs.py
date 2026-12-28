@@ -71,6 +71,7 @@ from .providers._rates import (
     VariableRates,
 )
 from .providers._resolve import card_residential_vat
+from .providers._settle import printed_injection_index, settled_injection
 from .providers.base import SupplierSnapshot
 from .spot_stats import spots_available
 
@@ -749,9 +750,12 @@ def _cohort_injection_from_archived(
     contract, while ``current`` is the illustration the supplier printed for
     that month's new customers and is stale the moment the month turns. They
     are laid onto ``delivery``, the card of the month being billed: today's
-    on the live tick, the month's own on a year-to-date walk. So a keyless
-    entry, which can only credit the printed figure, credits each month the
-    figure that month's card printed, and a month keeps its own settled index.
+    on the live tick, the month's own on a year-to-date walk, and a month
+    keeps its own settled index. The figures of the leg, all a keyless entry
+    is credited, are the signed formula at the index that card's own stand at
+    (``printed_injection_index``). Left as printed they are another contract's
+    formula: a Walloon TotalEnergies myComfort Fixe signed in March 2026 was
+    credited December's 9,34 c/kWh, where its own gives 4,34 there (issue #233).
 
     The coefficients are the single pair and, on a card that prints one
     formula per band (Engie Empower Flextime), the six slot coefficients: the
@@ -766,8 +770,10 @@ def _cohort_injection_from_archived(
     any floor it promises. Trevion LifePowr moved its feed-in from the
     quarter-hour Belpex to the month's Belpex_SPP in June 2026, and copying an
     April signer's coefficients onto September's leg credited them on an index
-    neither card names. A month's settled index is then kept only for a
-    formula that reads the same one.
+    neither card names. Where the month's card reads another index nothing on
+    it is this contract's, so the signed leg stands whole: until its own index
+    is held it is credited the figure its card printed, or nothing where that
+    printed none.
 
     ``None`` when the archived leg carries no coefficients: a card that
     publishes only a printed monthly figure re-prices every month by its own
@@ -820,6 +826,10 @@ def _cohort_injection_from_archived(
     slots = _slot_coefficients(old)
     if slots is None and old.factor is None and old.base is None:
         return None
+    if (old.month_indexed, old.spp_indexed) != (leg.month_indexed, leg.spp_indexed):
+        # OCTA+ went from the plain Belpex to the solar-weighted one in April
+        # 2025, and Mega in December 2023.
+        return replace(old, index_realised=None, settled_as_stated=False)
     (f_peak, b_peak), (f_trans, b_trans), (f_off, b_off) = slots or (
         (None, None),
         (None, None),
@@ -839,19 +849,9 @@ def _cohort_injection_from_archived(
         factor_offpeak=f_off,
         base_offpeak=b_off,
         formula=old.formula,
-        spp_indexed=old.spp_indexed,
-        month_indexed=old.month_indexed,
         slot_indexed=old.slot_indexed,
         floor_at_zero=old.floor_at_zero,
         minimum=old.minimum,
-        # Of the same index: Mega's cards of October and November 2023 read
-        # the plain mean, and its months settle on the solar-weighted one.
-        index_realised=(
-            leg.index_realised
-            if (old.spp_indexed and leg.spp_indexed)
-            or (old.month_indexed and leg.month_indexed)
-            else None
-        ),
         # The cohort's own formula at that index, not the month's stated
         # figure (Mega's, the next card's formula at the index).
         settled_as_stated=False,
@@ -860,7 +860,15 @@ def _cohort_injection_from_archived(
         # The month's card prints one figure for every register, the one
         # each is credited without an index to resolve its formula on.
         frozen = replace(frozen, bi_hourly=True, peak=leg.current, offpeak=leg.current)
-    return None if frozen == leg else frozen
+    if frozen == leg:
+        return None
+    printed_at = printed_injection_index(leg)
+    if printed_at is None:
+        return frozen
+    # Its figures alone: the month has settled only where its card says so.
+    return replace(
+        settled_injection(frozen, printed_at), index_realised=frozen.index_realised
+    )
 
 
 def _month_indexed_leg(
@@ -939,7 +947,7 @@ def _cohort_card(
     it and why. A keyless variable cohort is that last case: its signing card
     is retrieved, but re-pricing it needs spots until the month settles, so
     the running month bills the current card's printed rate, with only the
-    standing charge off the signing card, and naming the signing card alone
+    fee and the feed-in formula off the signing card. Naming that card alone
     answered "did my start date do anything?" with a yes it had not earned.
     Its settled months do bill on the signing formula, at the index each
     month closed at, so the label says the card is not re-priced while the

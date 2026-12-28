@@ -122,7 +122,11 @@ from .providers import get as get_extractor
 from .providers import settlement_answer
 from .providers.base import SupplierSnapshot
 from .signing_card import signing_card_not_read
-from .snapshot_resolve import analog_meter, ensure_delivery_year_sheet
+from .snapshot_resolve import (
+    analog_meter,
+    ensure_custom_network,
+    ensure_delivery_year_sheet,
+)
 from .spot_stats import own_day_ahead, spots_available
 from .year_gaps import _spots_cover
 from .ytd_legs import _days_through
@@ -193,14 +197,16 @@ class _HouseholdMixin:
         off that sheet (``network_year``), as the entry's own card does on the
         tick, which reads it for its own card alone. Unread here, a supplier
         late with its January card was quoted and ranked on the old year's
-        network. Each reader keeps the sheet per area and year, so a sweep
-        reads it once however many of its rows ask.
+        network. So was a product whose cards may print an earlier year's
+        table, which reads the sheet whatever its card. Each reader keeps the
+        sheet per area and year, so a sweep reads it once however many of its
+        rows ask.
         """
         from .snapshot_resolve import _resolve_snapshot
 
-        await ensure_delivery_year_sheet(
-            async_get_clientsession(self.hass), entry.data, snap, dt_util.now().year
-        )
+        session, year = async_get_clientsession(self.hass), dt_util.now().year
+        await ensure_custom_network(session, entry.data, year)
+        await ensure_delivery_year_sheet(session, entry.data, snap, year)
         if not wants_month_registers(entry, snap):
             return _resolve_snapshot(entry, snap)
         # A Bolt variable card is billed on the running month's own register
@@ -590,8 +596,8 @@ class _HouseholdMixin:
             # Short of a full year, injection stays on the raw window sum.
             # Putting it through _annual_volume looked symmetric and is wrong in
             # both bands: below the floor it discards a real feed-in
-            # measurement, and _solar_note reads that zero as "no injection
-            # sensor wired" while the same page prints the YTD injected kWh;
+            # measurement, and _solar_note reads that zero as no feed-in
+            # recorded while the same page prints the YTD injected kWh;
             # above it, PV is far more seasonal than consumption, so a 365/days
             # factor on a spring window can over-credit enough to drive the
             # compensation net to its zero clamp and quote both sides at fees
@@ -705,7 +711,11 @@ class _HouseholdMixin:
                 if regime != SOLAR_REGIME_NONE and not volumes_typed
                 else "-"
             ),
-            "solar_note": _solar_note(regime, rolling_inj_kwh),
+            "solar_note": _solar_note(
+                regime,
+                rolling_inj_kwh,
+                wired=any(_kwh_sensor_ids(self.config_entry, "injection")),
+            ),
             "consumption_source": consumption_source,
             "card_note": "",
             "error": "",

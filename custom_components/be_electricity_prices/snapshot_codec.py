@@ -565,7 +565,10 @@ class _MigratingStore(Store[dict[str, Any]]):
 # their standing charge (minimum_fee), which a v103 row bills by the day, and
 # Mega's Cosy Fixed ones since November 2026 that a contract left within the
 # year is granted the rest of its ristourne (welcome_credit_rest_on_leaving).
-_SNAPSHOT_SCHEMA_VERSION = 104
+# v105: Luminus's social card carries its feed-in formulas, Mega's pro Smart
+# Flex in Flanders its settled index, and Frank's Variabel cards of early 2025
+# that their feed-in is credited per hour (hour_indexed).
+_SNAPSHOT_SCHEMA_VERSION = 105
 
 # The oldest stored schema a rejected blob may still be replayed from when no
 # fetch can ever replace it (see _SnapshotMixin._replay_stale_snapshot). v16 is
@@ -594,7 +597,8 @@ _DEGRADED_MIN_SCHEMA_VERSION = 16
 # ``settled_as_stated`` joined both lists for Mega's stated settlements,
 # ``spp_redistributed``, ``spp_settled`` and the Impact band figures for
 # Bolt's variable cards, ``forward_indexed`` both for Engie's Easy Variable,
-# and ``day_night_under_impact`` both for the head Eneco and Engie print over
+# ``hour_indexed`` for Frank's first Variabel cards, and
+# ``day_night_under_impact`` both for the head Eneco and Engie print over
 # their day/night pair, on the injection leg for Engie's Walloon social card.
 _INJECTION_OPTIONAL_KEYS = (
     "bi_hourly",
@@ -607,6 +611,7 @@ _INJECTION_OPTIONAL_KEYS = (
     "impact_medium",
     "impact_eco",
     "day_night_under_impact",
+    "hour_indexed",
 )
 _INJECTION_DEFAULTS = {f.name: f.default for f in fields(InjectionRates)}
 # The same rule for the tax overlay, from v73.
