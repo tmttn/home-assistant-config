@@ -25,7 +25,12 @@ sys.path.append("/config/pyscript")
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from python_modules.flap_detector import Cooldown, FlapDetector, format_alert_lines
+from python_modules.flap_detector import (
+    Cooldown,
+    FlapDetector,
+    format_alert_lines,
+    is_cloud_outage,
+)
 
 # Notify entity (notify.send_message): the push is title + message only.
 NOTIFY_ENTITY = "notify.bizzyphone"
@@ -47,14 +52,13 @@ IGNORED_DOMAINS = {
 # Integrations that mark all their entities unavailable whenever a call to
 # their cloud API fails (timeouts, HTTP 500), while the device itself stays
 # connected. Their `unavailable` says nothing about the device's wifi or power.
+# This covers every entity of such a device, helpers based on it included.
 CLOUD_PLATFORMS = {
     # Miele: the washer's status sensor stays available and reports
     # `not_connected` when the washer really loses its connection; that state
     # is counted as a drop below.
     "miele",
 }
-# States that mean the device itself is offline (counted like `unavailable`).
-OFFLINE_STATE = "not_connected"
 
 detector = FlapDetector(THRESHOLD, WINDOW_S, COOLDOWN_S)
 device_cooldown = Cooldown(COOLDOWN_S)
@@ -64,14 +68,22 @@ flush_scheduled = False
 
 
 def registry_info(entity_id):
-    """(integration, group key, group name): the group is the entity's device."""
+    """(integrations, group key, group name): the group is the entity's device.
+
+    The integrations are the entity's own and those of its device.
+    """
     entry = er.async_get(hass).async_get(entity_id)
     if entry is None:
-        return None, entity_id, None
+        return set(), entity_id, None
+    integrations = {entry.platform}
     device = dr.async_get(hass).async_get(entry.device_id) if entry.device_id else None
     if device is None:
-        return entry.platform, entity_id, None
-    return entry.platform, device.id, device.name_by_user or device.name
+        return integrations, entity_id, None
+    for config_entry_id in device.config_entries:
+        config_entry = hass.config_entries.async_get_entry(config_entry_id)
+        if config_entry is not None:
+            integrations.add(config_entry.domain)
+    return integrations, device.id, device.name_by_user or device.name
 
 
 @event_trigger(
@@ -87,8 +99,8 @@ def flap_monitor_record(entity_id=None, new_state=None, **kwargs):
         return
     if entity_id.split(".", 1)[0] in IGNORED_DOMAINS:
         return
-    platform, group, group_name = registry_info(entity_id)
-    if new_state.state != OFFLINE_STATE and platform in CLOUD_PLATFORMS:
+    integrations, group, group_name = registry_info(entity_id)
+    if is_cloud_outage(new_state.state, integrations, CLOUD_PLATFORMS):
         return
     if not detector.record(entity_id, now):
         return
