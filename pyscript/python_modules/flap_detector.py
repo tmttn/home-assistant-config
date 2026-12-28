@@ -63,6 +63,16 @@ class FlapDetector:
         return len(drops)
 
 
+def is_cloud_outage(state, integrations, cloud_platforms):
+    """True when a drop only says that a cloud API failed, not the device.
+
+    `integrations` holds the integration of the entity and those of its
+    device. The device's count too, because a helper on a cloud entity (such
+    as a statistics sensor) drops along with it but has its own integration.
+    """
+    return state == "unavailable" and not cloud_platforms.isdisjoint(integrations)
+
+
 def format_alert_lines(alerts, window_min):
     """One push line per device, sorted by name.
 

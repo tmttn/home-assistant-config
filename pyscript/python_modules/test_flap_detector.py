@@ -1,7 +1,7 @@
 """Run with: python3 -m pytest pyscript/python_modules/test_flap_detector.py"""
 import pytest
 
-from flap_detector import Cooldown, FlapDetector, format_alert_lines
+from flap_detector import Cooldown, FlapDetector, format_alert_lines, is_cloud_outage
 
 
 def make():
@@ -75,3 +75,24 @@ def test_alert_lines_name_a_single_entity_and_sort_by_name():
         "- Garage contact (7× in 60 min)",
         "- Zolder Temperatuur (5× in 60 min)",
     ]
+
+
+CLOUD = {"miele"}
+
+
+def test_unavailable_entity_of_a_cloud_integration_is_a_cloud_outage():
+    assert is_cloud_outage("unavailable", {"miele"}, CLOUD) is True
+
+
+def test_unavailable_helper_on_a_cloud_device_is_a_cloud_outage():
+    # A statistics helper based on a Miele sensor is linked to the washer.
+    assert is_cloud_outage("unavailable", {"statistics", "miele"}, CLOUD) is True
+
+
+def test_cloud_device_that_reports_itself_offline_is_not_a_cloud_outage():
+    assert is_cloud_outage("not_connected", {"miele"}, CLOUD) is False
+
+
+def test_unavailable_entity_of_a_local_device_is_not_a_cloud_outage():
+    assert is_cloud_outage("unavailable", {"statistics", "zha"}, CLOUD) is False
+    assert is_cloud_outage("unavailable", set(), CLOUD) is False
