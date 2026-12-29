@@ -98,8 +98,8 @@ from .running_costs import Household, months_between
 
 _LOGGER = logging.getLogger(__name__)
 
-# The index values and the calorific values move monthly; once a day catches
-# a publication within a day.
+# The index values and the calorific values move monthly: twice and once a day
+# catch a publication soon enough.
 INDEX_TTL = timedelta(hours=12)
 CALORIFIC_TTL = timedelta(hours=24)
 
@@ -134,6 +134,7 @@ class _InputsMixin:
         def period_start(self, today: date) -> date: ...
         @property
         def region(self) -> str: ...
+        def _running_card(self) -> SupplierSnapshot | None: ...
 
     # ---- index values and calorific values ---------------------------------
 
@@ -264,8 +265,8 @@ class _InputsMixin:
             # Nothing to fetch: the typed card is every month's.
             return
         use_archive = bool(self._data.get(CONF_CARD_ARCHIVE, DEFAULT_CARD_ARCHIVE))
-        # One fill reads a page or card once for all its months: Bolt's
-        # variable months each walk down the same versions of its card.
+        # One fill reads a page or card once for all its months: several of
+        # Bolt's variable months can be on one version of its card.
         with memoise_text_fetches({}):
             for month in months:
                 # The cache answers a held month at once, and asks again for
@@ -387,16 +388,18 @@ class _InputsMixin:
 
     def _bill_rates(self, month: str, unknown: Mapping[str, str]) -> MonthRates | str:
         """What ``month`` is billed on here, for the bill check: its own
-        card, the one in hand for the running month, with the energy leg the
-        contract is billed on and the household the last tick priced. A
-        month whose card is not held is not priced, rather than on another
-        month's card; nor are the lines ``unknown`` names, with why, rather
-        than off the month's own card (:meth:`_unknown_terms`)."""
+        card, the running month's being the one in hand where it is that
+        month's (``_running_card``), with the energy leg the contract is
+        billed on and the household the last tick priced. A month whose card
+        is not held is not priced, rather than on another month's card; nor
+        are the lines ``unknown`` names, with why, rather than off the
+        month's own card (:meth:`_unknown_terms`)."""
         snapshot = self._snapshot
         household = self.household
         if snapshot is None or household is None:
             return "nothing priced yet"
-        card = snapshot if month == month_key(dt_util.now().date()) else self._month_card(month)
+        running = month == month_key(dt_util.now().date())
+        card = self._running_card() if running else self._month_card(month)
         if card is None:
             return f"no card held for {month}"
         priced, price, index = priced_month(card, self._energy_for, self._index_table, month)

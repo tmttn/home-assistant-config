@@ -47,7 +47,7 @@ from .const import CONF_BILL_ENTITY, CONF_DSO, CONF_STATION, DOMAIN
 from .contract_periods import PeriodBilling, parse_date
 from .daily_ranking import DailyRanking
 from .month_cards import MonthCardCache
-from .network_sheet import held_network, takes_network_sheet
+from .network_sheet import held_network, reads_network_sheet
 from .providers._parse import finite_number
 from .providers._resolve import LAW_FIGURES, tier_for
 from .providers.base import IndexTable, SupplierExtractor, SupplierSnapshot
@@ -74,6 +74,7 @@ class _StoreMixin:
 
     # State GasCoordinator.__init__ creates, as bare annotations: a value
     # here would change what hasattr() and the instance dict see.
+    _card_month: str | None
     _card_source: str
     _failing_since: date | None
     _failures: int
@@ -133,9 +134,12 @@ class _StoreMixin:
         try:
             snapshot = snapshot_from_json(blob.get("snapshot"))
             fetched_at = datetime.fromisoformat(blob["fetched_at"])
+            # An older release's store names no month.
+            card_month = str(blob.get("card_month") or f"{dt_util.as_local(fetched_at):%Y-%m}")
         except (SnapshotDecodeError, KeyError, TypeError, ValueError):
             snapshot = None
             fetched_at = None
+            card_month = None
         # A setup that failed because the card does not price the household is
         # tried again every 80 s, for as long as the supplier serves that
         # card: it is asked again once an hour, as by a loaded entry.
@@ -155,6 +159,7 @@ class _StoreMixin:
         if restored:
             self._snapshot = snapshot
             self._fetched_at = fetched_at
+            self._card_month = card_month
             self._card_source = "cache"
             self._just_read = just_read
             self._stand_in = not just_read
@@ -213,10 +218,13 @@ class _StoreMixin:
         law_archive.restore(blob.get("law_archive"))
         network_archive.restore(blob.get("network_archive"))
         gcv = blob.get("gcv")
-        if isinstance(gcv, dict) and gcv.get("station") == self._stored_for["station"]:
+        if not isinstance(gcv, dict):
+            gcv = {}
+        values = gcv.get("values")
+        if isinstance(values, dict) and gcv.get("station") == self._stored_for["station"]:
             self._gcv = {
                 str(k): number
-                for k, v in (gcv.get("values") or {}).items()
+                for k, v in values.items()
                 if (number := finite_number(v)) is not None
             }
         self._months.load_json(blob.get("months"), reread=blob.get("release") != self._release)
@@ -246,6 +254,7 @@ class _StoreMixin:
         payload: dict[str, Any] = {
             "snapshot": None if self._snapshot is None else snapshot_to_json(self._snapshot),
             "fetched_at": None if self._fetched_at is None else self._fetched_at.isoformat(),
+            "card_month": self._card_month,
             "read_by_ocr": self.card_read_by_ocr,
             "reread_last_card": self._reread_last_card,
             "failures": self._failures,
@@ -340,13 +349,13 @@ class _StoreMixin:
         await self._save_persistent()
 
     def _sheet_dsos(self, today: date) -> list[str]:
-        """The DSO of each contract of the year whose card takes its network
-        off that DSO's sheet this year (``takes_network_sheet``): the
+        """The DSO of each contract of the year with a card that takes its
+        network off that DSO's sheet this year (``reads_network_sheet``): the
         entry's own and the earlier ones recorded at a switch."""
         cards = self._periods.sheet_cards(self._data, today)
         if self._snapshot is not None:
             cards.insert(0, (self._snapshot, str(self._data.get(CONF_DSO, ""))))
-        return [dso for card, dso in cards if takes_network_sheet(card, today.year)]
+        return [dso for card, dso in cards if reads_network_sheet(card, today.year)]
 
     def _network_sheets_held(self, today: date) -> list[Any]:
         """What the network sheets held give each month of the year so far,

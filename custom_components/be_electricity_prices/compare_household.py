@@ -36,7 +36,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections import ChainMap
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import Any
@@ -47,7 +47,6 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
 from .cohort import signing_month_snapshot, ytd_window_start
-from .cohort_legs import month_index_leg
 from .compare_inputs import (
     _credit_year,
     _detached_spot_view,
@@ -58,7 +57,9 @@ from .compare_inputs import (
     _label_for_contract,
     _label_for_supplier,
     _on_running_index,
+    _own_rate_printed,
     _quote_entry,
+    _sells_export,
     _spots_cover_a_year,
     _target_dso_mode,
 )
@@ -66,6 +67,7 @@ from .compare_quote import (
     _annual_volume,
     _covers_a_year,
     _full_year_kwh,
+    _meters_rewired,
     _own_credits,
     _read_total_kwh,
 )
@@ -92,7 +94,6 @@ from .const import (
     MEASURED_FULL_YEAR_DAYS,
     METER_DYNAMIC,
     METER_MONO,
-    METER_SENSOR_KEYS,
     SMART_METER_CONTRACT_KINDS,
     SOLAR_REGIME_COMPENSATION,
     SOLAR_REGIME_INJECTION,
@@ -100,7 +101,7 @@ from .const import (
     SPOT_PRICED_CONTRACT_KINDS,
     SUPPLIER_CUSTOM,
 )
-from .contract_periods import billed_from, previous_periods
+from .contract_periods import billed_from
 from .day_night import day_start_for
 from .energy_meters import _kwh_sensor_ids, memoise_meter_reads
 from .flow_contracts import _contract_has_spot_injection, _contract_kind
@@ -112,6 +113,8 @@ from .meter_hourly import (
 )
 from .month_registers import (
     RegisterSource,
+    on_own_formulas,
+    prints_a_register_quarter,
     register_stamp,
     registers_for,
     registers_from,
@@ -120,55 +123,18 @@ from .month_registers import (
 from .pricing import MeterType
 from .providers import get as get_extractor
 from .providers import settlement_answer
+from .providers._settle import credits_registers, settles_registers
 from .providers.base import SupplierSnapshot
 from .signing_card import signing_card_not_read
 from .snapshot_resolve import (
-    analog_meter,
     ensure_custom_network,
     ensure_delivery_year_sheet,
+    takes_sheet_network,
 )
-from .spot_stats import own_day_ahead, spots_available
+from .spot_stats import own_day_ahead
 from .year_gaps import _spots_cover
-from .ytd_legs import _days_through
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def _meters_rewired(entry: ConfigEntry, today: date) -> bool:
-    """Whether an earlier contract in this year's window read other meter
-    sensors than the entry does now, or ran on a meter of the other kind.
-
-    The own row prices each earlier contract on the sensors kept with it, and
-    a quoted contract can only be replayed on the entry's own. When those were
-    rewired at the switch they hold nothing for the earlier contract's days,
-    so the alternative billed them at its fees alone and the page printed a
-    saving of most of those days' bill. The same when the meter was analog on
-    one side of the switch and digital on the other: the own row bills the
-    earlier days on the meter they ran on (the flat capacity charge, the
-    analog kWh rate) and a quoted contract replays them on today's, 21 to 71
-    EUR apart over half a year on the same card. The year-to-date of a quoted
-    side is left out instead.
-
-    The meter's kind is asked of each side for each of the earlier contract's
-    days (``analog_meter``), the social tariff's included, so a household
-    moving between it and a commercial contract on the same analog meter
-    answers alike on both. A copy kept before a question was asked takes the
-    entry's answer (``_UNASKED_FACTS``), a social entry never asked the copy's
-    (``analog_answer``). A replacement day on the entry is no reason on its
-    own: the quote replays the days before it on the analog meter too.
-    """
-    data = entry.data
-    return any(
-        any(
-            analog_meter(period.data, day) != analog_meter(data, day)
-            for day in _days_through(period.start, period.end)
-        )
-        or any(
-            (period.data.get(key) or None) != (data.get(key) or None)
-            for key in METER_SENSOR_KEYS
-        )
-        for period in previous_periods(data, ytd_window_start(entry, today), today)
-    )
 
 
 class _HouseholdMixin:
@@ -198,15 +164,21 @@ class _HouseholdMixin:
         tick, which reads it for its own card alone. Unread here, a supplier
         late with its January card was quoted and ranked on the old year's
         network. So was a product whose cards may print an earlier year's
-        table, which reads the sheet whatever its card. Each reader keeps the
-        sheet per area and year, so a sweep reads it once however many of its
-        rows ask.
+        table, which reads the sheet whatever its card. That is asked of the
+        card quoted: ``entry`` keeps the household's own contract, and a home
+        on another supplier had Belvus quoted on the old year's table. A custom
+        entry taking its network off the sheet reads it for any card. Each
+        reader keeps the sheet per area and year, so a sweep reads it once
+        however many of its rows ask.
         """
         from .snapshot_resolve import _resolve_snapshot
 
         session, year = async_get_clientsession(self.hass), dt_util.now().year
-        await ensure_custom_network(session, entry.data, year)
-        await ensure_delivery_year_sheet(session, entry.data, snap, year)
+        data: Mapping[str, Any] = entry.data
+        if not takes_sheet_network(data):
+            data = {**data, CONF_SUPPLIER: snap.supplier, CONF_CONTRACT: snap.contract}
+        await ensure_custom_network(session, data, year)
+        await ensure_delivery_year_sheet(session, data, snap, year)
         if not wants_month_registers(entry, snap):
             return _resolve_snapshot(entry, snap)
         # A Bolt variable card is billed on the running month's own register
@@ -237,6 +209,52 @@ class _HouseholdMixin:
             view.quoted_rlp_weights(blend),
             view.quoted_spp_weights(),
             blend,
+        )
+
+    async def _day_ahead_for(
+        self,
+        snap: SupplierSnapshot,
+        window: dict[datetime, float],
+        quarter_hourly: bool,
+        *,
+        whole: bool,
+    ) -> bool | None:
+        """What ``_quote_entry`` is told of the day-ahead a quote of ``snap``
+        has, for a card billed on its month's own register indices (Bolt's
+        variable ones): the page's source, be it typed there, unless the own
+        side stays at a printed rate (:func:`_own_rate_printed`). ``None``, the
+        entry's own, for every other.
+
+        ``False`` where the month gives one of the card's legs an index and not
+        the other, for a quote on one period (``whole``, :meth:`_quoted_whole`).
+        Rebuilt on the load curve alone, its energy stood on this month's index
+        and its feed-in on the quarter before's."""
+        coord = getattr(self.config_entry, "runtime_data", None)
+        if (
+            coord is None
+            or quarter_hourly
+            or not prints_a_register_quarter(snap)
+            or not any(self._page_day_ahead())
+            or _own_rate_printed(coord)
+        ):
+            return None
+        inj = snap.injection
+        if not whole or inj is None or not settles_registers(inj):
+            return True
+        source = await self._quote_registers(snap, window)
+        return source is not None and source.gives_both(source.today)
+
+    def _quoted_whole(self, hh: Any) -> bool:
+        """Whether a card crediting figures per register (Bolt's variable ones)
+        is quoted on one period, whole at the quarter it prints where a curve is
+        missing: for a home that sells its export.
+
+        Not beside an own contract on such a card, which its sensors keep on the
+        month for its energy: the candidates follow the own side, as beside a
+        printed rate (:func:`_own_rate_printed`). The formula the home pays
+        read hundreds of euros a year cheaper on another contract's row."""
+        return _sells_export(hh) and (
+            hh.overridden or not credits_registers(hh.raw_snapshot)
         )
 
     def _page_day_ahead(self) -> tuple[str | None, bool]:
@@ -296,19 +314,19 @@ class _HouseholdMixin:
         (:func:`_on_running_index`).
 
         As printed where the page does not hold every day of that index so
-        far, and where the own side bills a rate printed the same way, its
-        entry having no day-ahead source: a key typed on the page moves the
-        candidates alone, and two rates of last month compare better than one
-        of last month and one of this."""
+        far, where the own side bills a rate printed the same way
+        (:func:`_own_rate_printed`), and where the household is credited the
+        card's own figures per register, which stay at the quarter printed
+        (:meth:`_quoted_whole`)."""
+        card = on_own_formulas(card)
         coord = getattr(self.config_entry, "runtime_data", None)
         priced = _on_running_index(card, hh.today_local)
-        if coord is None or priced is None or not any(self._page_day_ahead()):
-            return card
-        own = hh.raw_snapshot
         if (
-            own is not None
-            and month_index_leg(own) is not None
-            and not spots_available(self.config_entry.data)
+            coord is None
+            or priced is None
+            or not any(self._page_day_ahead())
+            or _own_rate_printed(coord)
+            or (credits_registers(card) and self._quoted_whole(hh))
         ):
             return card
         moved, first = priced
@@ -363,6 +381,9 @@ class _HouseholdMixin:
             dso_mode,
             quarter_hourly=quarter_hourly,
             meter=meter,
+            day_ahead=await self._day_ahead_for(
+                snap, hh.spot_dict, quarter_hourly, whole=self._quoted_whole(hh)
+            ),
         )
         resolved = await self._resolve_quoted(target_entry, snap, hh.spot_dict)
         return meter, dso_mode, target_entry, resolved
@@ -375,8 +396,11 @@ class _HouseholdMixin:
             return None
         return float(drawn), float(exported)
 
-    def _own_card(
-        self, coord: Any, entry: ConfigEntry
+    async def _own_card(
+        self,
+        coord: Any,
+        entry: ConfigEntry,
+        window: dict[datetime, float] | None = None,
     ) -> tuple[SupplierSnapshot | None, SupplierSnapshot | None]:
         """The household's own card as parsed, and resolved for ``entry``, a
         what-if's proxy.
@@ -386,8 +410,10 @@ class _HouseholdMixin:
         block covered every kWh of a year typed at 3.500, 284 EUR too low. The
         custom supplier has no card to read again and drops its feed-in unless
         ``entry.data`` says injection, so its is rebuilt from the proxy, or a
-        what-if credits nothing whatever the user picks. A failure keeps the
-        card as configured.
+        what-if credits nothing whatever the user picks. With ``window``, the
+        page's day-ahead, under a regime picked there, whose curves the tick
+        loads none of, it is resolved as any quoted card is. A failure keeps
+        the card as configured.
         """
         from .providers.custom import build_snapshot
         from .snapshot_resolve import _resolve_snapshot
@@ -400,6 +426,8 @@ class _HouseholdMixin:
                 else coord._snapshot_raw
             )
             if card is not None:
+                if window is not None:
+                    return card, await self._resolve_quoted(entry, card, window)
                 # A Bolt month is billed on the coordinator's own registers,
                 # which the proxy has no coordinator to read.
                 with registers_from(register_stamp(coord)):
@@ -482,17 +510,9 @@ class _HouseholdMixin:
         # the household's own meters, which are facts, not hypotheses.
         stored_regime = current.get(CONF_SOLAR_REGIME, SOLAR_REGIME_NONE)
         regime = _effective_regime(current, self._compare)
-        # The household's own side: its meter is a fact, not a hypothesis.
         volumes = self._typed_volumes()
-        # How it pays is one too, answered on this page where the entry does not.
+        # How it pays is a fact too, answered on this page where the entry does not.
         direct_debit = self._compare.get(CONF_DIRECT_DEBIT)
-        quote_entry = _quote_entry(
-            self.config_entry,
-            regime,
-            meter=None,
-            direct_debit=direct_debit,
-            volumes=volumes,
-        )
         overridden = regime != stored_regime
 
         now_utc = dt_util.utcnow()
@@ -744,6 +764,22 @@ class _HouseholdMixin:
         # EnergyVision's fixed block and lost every month billed on the
         # formula, 237 EUR for 1.183.
         parsed_snapshot, raw_snapshot = coord._snapshot_raw, coord._snapshot
+        # The household's own side: its meter is a fact, not a hypothesis.
+        quote_entry = _quote_entry(
+            self.config_entry,
+            regime,
+            meter=None,
+            direct_debit=direct_debit,
+            volumes=volumes,
+            day_ahead=await self._day_ahead_for(
+                parsed_snapshot,
+                spot_dict,
+                settlement_answer(current),
+                whole=regime == SOLAR_REGIME_INJECTION and rolling_inj_kwh > 0,
+            )
+            if overridden and parsed_snapshot is not None
+            else None,
+        )
         # The card the entry is actually configured on, which the baseline
         # leg prices, on the volumes the page bills and as the household pays.
         baseline_raw = raw_snapshot
@@ -755,9 +791,11 @@ class _HouseholdMixin:
             volumes=volumes,
         )
         if baseline_entry is not self.config_entry:
-            _, baseline_raw = self._own_card(coord, baseline_entry)
+            _, baseline_raw = await self._own_card(coord, baseline_entry)
         if quote_entry is not self.config_entry:
-            parsed_snapshot, raw_snapshot = self._own_card(coord, quote_entry)
+            parsed_snapshot, raw_snapshot = await self._own_card(
+                coord, quote_entry, spot_dict if overridden else None
+            )
         current_snapshot, baseline_snapshot = raw_snapshot, baseline_raw
         signing_unread = None
         if current_snapshot is not None and baseline_snapshot is not None:
@@ -944,42 +982,3 @@ class _HouseholdMixin:
             year_spot=year_spot,
             signing_unread=signing_unread,
         )
-
-    async def _ocr_fallback(
-        self,
-        supplier: str,
-        contract: str,
-        region: str,
-        fetched: Any,
-    ) -> Any:
-        """The archive's OCR reading, for a card no parser can read.
-
-        Only for a card that downloaded fine and carries no text layer, which
-        is what ``CardNotReadableError`` means and why this tests the exception
-        rather than its message. Every other failure is a supplier that is
-        unreachable or broken, and a stale reading would be the wrong answer
-        for those.
-
-        The helper the live tick asks first, which honours the entry's
-        card-archive box. An earlier month's card, which prices an entry until
-        this month's is filed, is quoted for its own contract alone, as held.
-        """
-        from .providers.base import CardNotReadableError
-        from .snapshot_stand_ins import card_for_unreadable_month
-
-        if not isinstance(fetched.error, CardNotReadableError):
-            return None
-        try:
-            return await card_for_unreadable_month(
-                async_get_clientsession(self.hass),
-                supplier,
-                contract,
-                region,
-                dt_util.now().date(),
-                self.config_entry,
-            )
-        except Exception as err:  # a blip on the archive is not this row's problem
-            _LOGGER.debug(
-                "card archive read failed for %s/%s: %s", supplier, contract, err
-            )
-            return None

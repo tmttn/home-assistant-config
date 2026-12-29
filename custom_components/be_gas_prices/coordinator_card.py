@@ -53,6 +53,7 @@ from .providers.base import (
     CardNotListedError,
     CardNotReadableError,
     ExtractorError,
+    OtherRegionCardError,
     SupplierExtractor,
     SupplierSnapshot,
 )
@@ -69,9 +70,9 @@ SNAPSHOT_STALE_AGE = timedelta(days=7)
 SNAPSHOT_STALE_AFTER_VALIDITY = timedelta(days=7)
 # What the card fetch of one tick may take. The slowest path measured on a
 # Raspberry Pi 4 under load is Bolt's: its current card in 38 s, and a
-# month's card, which walks back through the versions of a variable card,
-# in up to 54 s more. Twice that, so a slow day still finishes, while a
-# supplier that never finishes answering cannot hold the tick for good.
+# month's card in as long again. Over twice that, so a slow day still
+# finishes, while a supplier that never finishes answering cannot hold the
+# tick for good.
 CARD_FETCH_BUDGET_S = 180
 # The card archive is asked back this many months for a card to stand in.
 _ARCHIVE_MONTHS_BACK = 12
@@ -100,11 +101,13 @@ class _CardMixin:
     _failing_since: date | None
     _failures: int
     _unreachable: int
+    _card_month: str | None
     _fetched_at: datetime | None
     _force_asked: int
     _force_made: int
     _force_refresh: bool
     _just_read: bool
+    _other_region: tuple[str, datetime, str] | None
     _reread_last_card: bool
     _months: MonthCardCache
     _probe_key: str | None
@@ -148,6 +151,13 @@ class _CardMixin:
             and dt_util.now().date() > valid_until + SNAPSHOT_STALE_AFTER_VALIDITY
         )
 
+    def _running_card(self) -> SupplierSnapshot | None:
+        """The card in hand where it is the running month's own: None once
+        its month is over and the next card is not out. A withdrawn
+        contract's last card is the one of every month after it."""
+        card = self._snapshot
+        return None if card is None or (_over(card) and not self.withdrawn) else card
+
     async def _card_is_due(self) -> tuple[bool, str | None]:
         """Whether the card must be fetched, and the probe key seen.
 
@@ -188,6 +198,49 @@ class _CardMixin:
         age = self.snapshot_age()
         return age is None or age >= SNAPSHOT_TTL, key
 
+    async def _current_card(self, key: str | None, month: str) -> tuple[SupplierSnapshot, str]:
+        """``month``'s card (:func:`current_card`), fetched under the probe's
+        ``key``.
+
+        Where the one linked read as another region's, it still is while the
+        key stands, and fetching it on every tick would download it again:
+        the same answer is given for a day, but on a press. The next day it
+        is fetched anew, since a key is a date the region's own card can
+        carry too.
+        """
+        other = self._other_region
+        if other is not None and not self._force_refresh:
+            under, at, message = other
+            if key == under and dt_util.utcnow() - at < SNAPSHOT_TTL:
+                raise OtherRegionCardError(message)
+        self._other_region = None
+        try:
+            return await current_card(
+                self._session,
+                self.extractor,
+                self.contract,
+                self.region,
+                month,
+                use_archive=bool(self._data.get(CONF_CARD_ARCHIVE, DEFAULT_CARD_ARCHIVE)),
+            )
+        except OtherRegionCardError as err:
+            if key is not None:
+                self._other_region = (key, dt_util.utcnow(), str(err))
+            self._force_refresh = False
+            raise
+
+    def _keep_last_month(self) -> None:
+        """File the card in hand under its month once that is over, before
+        the next one replaces it: the month it ends with, or for a card in
+        force until another replaces it the last one it was in force in."""
+        card, at = self._snapshot, self._fetched_at
+        if card is None or at is None:
+            return
+        ends = card.valid_until
+        month = self._card_month if ends is None else f"{ends:%Y-%m}"
+        if month is not None and month < f"{dt_util.now():%Y-%m}":
+            self._months.keep(self.extractor.id, self.contract, self.region, month, card, at)
+
     async def _refresh_snapshot(self) -> None:
         if self.extractor.id == SUPPLIER_CUSTOM:
             # The household's typed card: nothing to fetch, never stale.
@@ -198,6 +251,7 @@ class _CardMixin:
             self.last_error = ""
             self._force_made = self._force_asked
             return
+        self._keep_last_month()
         if self.withdrawn:
             # Nothing to fetch: the last card held, from the store, else the
             # card of the last month it was sold, keeps pricing the contract.
@@ -228,6 +282,7 @@ class _CardMixin:
                     # staleness between two publications, and what ends the
                     # failures of a file put up and taken back meanwhile.
                     self._fetched_at = dt_util.utcnow()
+                    self._card_month = f"{dt_util.now():%Y-%m}"
                     self._failures = 0
                     self.card_unreadable = self.card_missing = False
                     self.last_error = ""
@@ -235,14 +290,7 @@ class _CardMixin:
         month = f"{dt_util.now().date():%Y-%m}"
         try:
             async with asyncio.timeout(CARD_FETCH_BUDGET_S):
-                snapshot, source = await current_card(
-                    self._session,
-                    self.extractor,
-                    self.contract,
-                    self.region,
-                    month,
-                    use_archive=bool(self._data.get(CONF_CARD_ARCHIVE, DEFAULT_CARD_ARCHIVE)),
-                )
+                snapshot, source = await self._current_card(key, month)
         except CardNotReadableError as err:
             self.card_missing = False
             if self.card_read_by_ocr and self._snapshot is not None:
@@ -289,6 +337,7 @@ class _CardMixin:
                 # Else the supplier already serves a later month's card and
                 # no archive has the running month's: the one in hand is it.
                 self._fetched_at = dt_util.utcnow()
+                self._card_month = month
                 self._probe_key = key
                 self._stand_in = False
             # Else the site still shows a month that is over: the later card
@@ -339,7 +388,8 @@ class _CardMixin:
         except (ExtractorError, ArchiveUnavailable) as err:
             _LOGGER.debug("%s card for %s not read: %s", self.extractor.label, month, err)
             return False
-        if row.snapshot is None:
+        if row.snapshot is None or (row.source is None and self._snapshot is not None):
+            # Held by nobody, or only as the card in hand was kept.
             return True
         year, number = (int(part) for part in month.split("-"))
         self._snapshot = row.snapshot
@@ -347,6 +397,7 @@ class _CardMixin:
         self._stand_in = True
         self.card_read_by_ocr = False
         self._fetched_at = dt_util.as_utc(dt_util.start_of_local_day(date(year, number, 1)))
+        self._card_month = month
         return True
 
     async def _adopt_archived_card(self) -> None:
@@ -383,6 +434,7 @@ class _CardMixin:
                     self._card_source = "archive"
                     self._stand_in = True
                     self._fetched_at = read_at
+                    self._card_month = key
                     self.card_read_by_ocr = row.read_by_ocr
                     if row.read_by_ocr and self.card_unreadable:
                         # What a card published as images is priced on: one
@@ -393,6 +445,7 @@ class _CardMixin:
                 elif row.snapshot == self._snapshot and self._fetched_at is not None:
                     # Still the card in hand.
                     self._fetched_at = max(self._fetched_at, read_at)
+                    self._card_month = max(self._card_month or key, key)
                 return
             year, month = (year - 1, 12) if month == 1 else (year, month - 1)
 

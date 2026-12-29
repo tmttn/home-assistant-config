@@ -72,6 +72,7 @@ from .providers._rates import VariableRates
 from .providers._settle import (
     _REGISTERS_AND_BANDS,
     _register_indices,
+    settled_energy,
     settled_registers,
     settled_spp_registers,
     settles_registers,
@@ -126,6 +127,14 @@ class RegisterSource:
                 else (lambda _ts, local: _rlp_hour_weight(weights, local)),
             )
         return self.memo[key]
+
+    def gives_both(self, month: date) -> bool:
+        """Whether it answers for ``month`` on the load curve and on the solar
+        one, so a card can bill its energy and credit its feed-in on it."""
+        return all(
+            self.indices(month.year, month.month, solar=solar) is not None
+            for solar in (False, True)
+        )
 
 
 # The sources lately asked for, the latest first, with the hours each was
@@ -294,18 +303,26 @@ def ahead_of(
     return seeded
 
 
-def wants_month_registers(entry: ConfigEntry, snap: SupplierSnapshot) -> bool:
-    """Whether ``snap`` is billed on its month's own register indices for
-    ``entry``: a quarter-indexed card with its formula, of a supplier that
-    bills each month on its own, for an entry with a day-ahead source on its
-    variable settlement. The quarter-hour one bills each slot on its own spot
-    (``resolve_settlement_grid``)."""
+def prints_a_register_quarter(snap: SupplierSnapshot) -> bool:
+    """Whether ``snap`` prints a quarter's rates and is billed each month on
+    that month's own register indices: a quarter-indexed card with its formula,
+    of a supplier that bills each month on its own (Bolt's variable cards)."""
     energy = snap.energy
     return (
         isinstance(energy, VariableRates)
         and energy.quarter_indexed
         and energy.formula_factor is not None
         and bills_register_months(snap.supplier)
+    )
+
+
+def wants_month_registers(entry: ConfigEntry, snap: SupplierSnapshot) -> bool:
+    """Whether ``snap`` is billed on its month's own register indices for
+    ``entry`` (:func:`prints_a_register_quarter`): one with a day-ahead source
+    on its variable settlement. The quarter-hour one bills each slot on its own
+    spot (``resolve_settlement_grid``)."""
+    return (
+        prints_a_register_quarter(snap)
         and spots_available(entry.data)
         and not _quarter_hourly(entry, snap)
     )
@@ -447,6 +464,24 @@ def resolve_month_registers(
     )
 
 
+def on_own_formulas(card: SupplierSnapshot) -> SupplierSnapshot:
+    """``card``, rebuilt on its month's register indices, with every register
+    that prints a formula of its own at the month's single index, as an entry
+    on the card bills it (``cohort_legs._quarter_leg``): Bolt's cards on sheets
+    name one index for every meter. For a candidate alone, whose rates are
+    billed as they stand: a contract signed earlier reads its register indices
+    off this card (:func:`on_indices_of`)."""
+    energy = card.energy
+    if not isinstance(energy, VariableRates) or not energy.register_months:
+        return card
+    single = _register_indices(energy).get("current")
+    if single is None:
+        return card
+    rebuilt = settled_energy(energy, single)
+    assert isinstance(rebuilt, VariableRates)
+    return replace(card, energy=replace(rebuilt, index_realised=energy.index_realised))
+
+
 def on_indices_of(card: SupplierSnapshot, held: SupplierSnapshot) -> SupplierSnapshot:
     """``card``, a Bolt variable card, with its register rates rebuilt on its
     own formula at the indices ``held``, a card of the month billed, stands
@@ -490,11 +525,7 @@ def bills_own_month(
     other card's quarter is wanted for it (``snapshot_feed_in``). ``card`` is
     the contract's card as parsed or as resolved."""
     source = None if card is None else _month_source(entry, card)
-    return (
-        source is not None
-        and source.indices(month.year, month.month, solar=False) is not None
-        and source.indices(month.year, month.month, solar=True) is not None
-    )
+    return source is not None and source.gives_both(month)
 
 
 def register_stamp(coordinator: Any) -> RegisterSource | None:

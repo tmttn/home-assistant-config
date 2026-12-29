@@ -53,6 +53,7 @@ from .const import (
     CONF_CUSTOM_PRICE,
     CONF_CUSTOM_SUPPLIER,
     CONF_DSO,
+    CONF_POSTCODE,
     CONF_PREVIOUS_CONTRACTS,
     CONF_REGION,
     CONF_RENEWED,
@@ -79,6 +80,7 @@ from .providers.base import (
     CardNotReadableError,
     ExtractorError,
     IndexTable,
+    OtherRegionCardError,
     SupplierExtractor,
     SupplierSnapshot,
 )
@@ -91,12 +93,13 @@ _LOGGER = logging.getLogger(__name__)
 
 # What an earlier contract keeps of the entry: enough to price it the way
 # the current one is, on its signing card and the figures typed from it, or
-# on the card typed for the custom supplier; nothing about the meter, which
-# stays the household's.
+# on the card typed for the custom supplier, and where, which a move changes;
+# nothing about the meter, which stays the household's.
 PERIOD_KEYS = (
     CONF_SUPPLIER,
     CONF_CONTRACT,
     CONF_REGION,
+    CONF_POSTCODE,
     CONF_DSO,
     CONF_CALIBER,
     CONF_CONTRACT_START_DATE,
@@ -279,9 +282,8 @@ def came_from_another_supplier(data: Mapping[str, Any]) -> bool:
 
 def contract_day(data: Mapping[str, Any]) -> date | None:
     """The first day the current contract supplied: its start date, or the
-    last change recorded where the entry names no later one. A contract
-    that took over on 1 January has the date alone, no change being
-    recorded on that day. None where the entry names neither."""
+    last change recorded where the entry names no later one. None where the
+    entry names neither."""
     days = (switch_day(data), parse_date(data.get(CONF_CONTRACT_START_DATE)))
     return max((day for day in days if day is not None), default=None)
 
@@ -304,14 +306,13 @@ def removable_switch(data: Mapping[str, Any], today: date) -> dict[str, Any] | N
     """The earlier contract the last recorded switch closed, when that
     switch falls in ``today``'s year.
 
-    Only such a switch prices anything, so only it can be a mistake worth
-    undoing. One recorded in an earlier year is a change long settled, and
-    removing it would put back a contract left before the year began.
+    Only a day of this year can be recorded, so only such a switch can be a
+    mistake worth undoing. One of an earlier year is a change long settled.
     """
-    periods = previous_contracts(data)
-    if not periods or date.fromisoformat(str(periods[-1]["until"])) < date(today.year, 1, 1):
+    switched = switch_day(data)
+    if switched is None or switched.year < today.year:
         return None
-    return periods[-1]
+    return previous_contracts(data)[-1]
 
 
 def remove_last_switch(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -334,6 +335,9 @@ def remove_last_switch(data: Mapping[str, Any]) -> dict[str, Any]:
         if key not in (*PERIOD_KEYS, CONF_CONTRACT_END_DATE, CONF_PREVIOUS_CONTRACTS)
     }
     new.update({key: last[key] for key in PERIOD_KEYS if key in last})
+    if CONF_POSTCODE in data and CONF_POSTCODE not in last and data.get(CONF_DSO) == last[CONF_DSO]:
+        # A change recorded by a release that did not keep it.
+        new[CONF_POSTCODE] = data[CONF_POSTCODE]
     if len(periods) > 1:
         new[CONF_PREVIOUS_CONTRACTS] = periods[:-1]
     return new
@@ -479,17 +483,29 @@ class PeriodBilling:
     """Prices the earlier contracts of the year on their own suppliers' cards.
 
     Their current cards and index tables are read once a day and kept here;
-    a card not read, and an index table a failure a retry may cure (network,
-    storage, HTTP 5xx, 403, 408, 429) kept from a supplier with none held,
-    are asked again on the next tick. Their past
-    months come from the entry's month card cache, which is keyed by
+    a card not read, unless it read as another region's, and an index table a
+    failure a retry may cure (network, storage, HTTP 5xx, 403, 408, 429) kept
+    from a supplier with none held, are asked again on the next tick. Their
+    past months come from the entry's month card cache, which is keyed by
     supplier and contract already.
     """
 
     def __init__(self, months: MonthCardCache) -> None:
         self._months = months
         self._cards: dict[tuple[str, str, str], tuple[date, SupplierSnapshot]] = {}
+        # The card archive's row standing in for one never read, and the day
+        # it was asked for.
+        self._stand_ins: dict[tuple[str, str, str], tuple[date, SupplierSnapshot]] = {}
+        # The day the card linked for a contract last read as another region's.
+        self._other_region: dict[tuple[str, str, str], date] = {}
         self._tables: dict[str, tuple[date, IndexTable | None]] = {}
+
+    def _current(self, supplier: str, contract: str, region: str) -> SupplierSnapshot | None:
+        """An earlier contract's card of today, as last read, else the one
+        standing in for it, or None."""
+        key = (supplier, contract, region)
+        held = self._cards.get(key) or self._stand_ins.get(key)
+        return None if held is None else held[1]
 
     async def _current_card(
         self,
@@ -504,29 +520,38 @@ class PeriodBilling:
         held = self._cards.get(key)
         if held is not None and held[0] == today:
             return held[1]
-        try:
-            card, _source = await current_card(
-                session, extractor, contract, region, f"{today:%Y-%m}", use_archive=use_archive
-            )
-        except ExtractorError as err:
-            _LOGGER.debug("%s card for an earlier contract not read: %s", extractor.label, err)
-            if held is not None:
-                return held[1]
-            if not use_archive or isinstance(err, CardNotReadableError):
-                # current_card asks the archive itself for a card it
-                # cannot read.
-                return None
-            # Nothing held, as after a restart: the card archive's row for
-            # the month stands in, as it does for the entry's own card, and
-            # the supplier is asked again next tick.
+        if self._other_region.get(key) != today:
             try:
-                return await fetch_archived_card(
+                card, _source = await current_card(
+                    session, extractor, contract, region, f"{today:%Y-%m}", use_archive=use_archive
+                )
+            except ExtractorError as err:
+                _LOGGER.debug("%s card for an earlier contract not read: %s", extractor.label, err)
+                if isinstance(err, OtherRegionCardError):
+                    self._other_region[key] = today
+                elif isinstance(err, CardNotReadableError):
+                    # current_card asks the archive itself for a card it
+                    # cannot read.
+                    return self._current(*key)
+            else:
+                self._cards[key] = (today, card)
+                return card
+        # Nothing held, as after a restart: the card archive's row for the
+        # month stands in, as it does for the entry's own card, read once a
+        # day too. The supplier is asked again next tick, or tomorrow for a
+        # card that read as another region's.
+        stand_in = self._stand_ins.get(key)
+        if held is None and use_archive and (stand_in is None or stand_in[0] != today):
+            try:
+                row = await fetch_archived_card(
                     session, extractor.id, contract, region, f"{today:%Y-%m}"
                 )
-            except ArchiveUnavailable:
-                return None
-        self._cards[key] = (today, card)
-        return card
+            except ArchiveUnavailable as err:
+                _LOGGER.debug("Card archive row for an earlier contract not read: %s", err)
+            else:
+                if row is not None:
+                    self._stand_ins[key] = (today, row)
+        return self._current(*key)
 
     async def _table(
         self, session: aiohttp.ClientSession, extractor: SupplierExtractor, today: date
@@ -595,29 +620,31 @@ class PeriodBilling:
 
     def sheet_cards(self, data: dict[str, Any], today: date) -> list[tuple[SupplierSnapshot, str]]:
         """The earlier contracts of the year whose card may take its network
-        off its DSO's sheet, as that card and DSO, for
-        ``network_sheet.takes_network_sheet`` to decide: a custom one's typed
-        card, and a withdrawn one's last card where it is held, which bills
-        the months after it was last sold."""
+        off its DSO's sheet, as a card and DSO, for
+        ``network_sheet.reads_network_sheet`` to decide: a custom one's typed
+        card, a withdrawn one's last, which bills the months after it was
+        sold, and the latest held of another's."""
         from .providers import get as get_extractor
 
         out: list[tuple[SupplierSnapshot, str]] = []
-        for period, _start, _end in periods_this_year(data, today):
+        for period, start, end in periods_this_year(data, today):
             try:
                 extractor = get_extractor(str(period[CONF_SUPPLIER]))
             except ExtractorError:
                 continue
-            contract = str(period[CONF_CONTRACT])
-            card = None
+            dso = str(period[CONF_DSO])
             if extractor.id == SUPPLIER_CUSTOM:
-                card = build_custom_snapshot(period)
-            elif (
-                last := last_month_sold(extractor, contract, region := str(period[CONF_REGION]))
-            ) is not None:
-                row = self._months.get(extractor.id, contract, region, last)
-                card = None if row is None else row.snapshot
+                out.append((build_custom_snapshot(period), dso))
+                continue
+            contract, region = str(period[CONF_CONTRACT]), str(period[CONF_REGION])
+            last = last_month_sold(extractor, contract, region)
+            # The month it was left in is held there only once it is over.
+            months = [last] if last else reversed(_months_between(start, end))
+            rows = [self._months.get(extractor.id, contract, region, month) for month in months]
+            held = [row.snapshot for row in rows if row is not None and row.snapshot is not None]
+            card = held[0] if held else self._current(extractor.id, contract, region)
             if card is not None:
-                out.append((card, str(period[CONF_DSO])))
+                out.append((card, dso))
         return out
 
     def priced_from(self, data: dict[str, Any], today: date) -> list[Any]:
@@ -642,7 +669,7 @@ class PeriodBilling:
                 key: self._months.get(extractor.id, contract, region, key)
                 for key in _card_keys(period, start, end, extractor)
             }
-            current = self._cards.get((extractor.id, contract, region))
+            current = self._current(extractor.id, contract, region)
             table = self._tables.get(extractor.id)
             held.append(
                 [
@@ -654,7 +681,7 @@ class PeriodBilling:
                         for key, row in rows.items()
                         if row is not None and row.snapshot is not None
                     },
-                    None if current is None else snapshot_to_json(current[1]),
+                    None if current is None else snapshot_to_json(current),
                     None if table is None else table[1],
                 ]
             )
