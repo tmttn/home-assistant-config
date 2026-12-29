@@ -21,12 +21,19 @@ the automations below work alongside it.
   try to arm (Ring rejects it, and bypass is set to "Never"); it pushes which
   doors are open instead.
 - The garage door contact (`binary_sensor.garagepoort_contact`) is not a Ring
-  sensor, so it never blocks arming. When Ring confirmed arming and the garage
-  door is still open, it pushes "Garagepoort staat open" (time-sensitive, tag
-  `garage_door`) with a "Sluit de poort" button (`GARAGE_DOOR_CLOSE`). On
-  departure "Garage: close the door when everyone has left" already tried after
-  2 minutes, so this only shows when that close failed; at night it backs up the
-  goodnight check.
+  sensor, so it never blocks arming. When Ring confirmed arming and the contact
+  still reports open, it pushes "Garagepoort lijkt open" (time-sensitive, tag
+  `garage_door`). At night the push asks to look first and has a "Sluit de
+  poort" button (`GARAGE_DOOR_CLOSE`); on departure it has no button.
+- On firmware 1.2.14 the garage contact (Shelly BLU DoorWindow ZB) sometimes
+  missed a closing and kept reporting open. The opener only knows one pulse, so
+  "closing" a door that is already closed opens it. Nothing therefore closes the
+  door automatically: 2 minutes after departure "Garage: warn when everyone has
+  left and the door looks open" only pushes a warning. The contact runs firmware
+  1.2.23 since 2026-12-27; automatic closing can return once it has proved
+  reliable, or once a second sensor confirms that the door is open. Zigbee2MQTT
+  has no update for this model: use the Shelly BLE Debug app (press the button 4
+  times to open Bluetooth pairing).
 - After the arm call it waits up to 90 seconds for Ring to report `arming`,
   `armed_away` or `armed_home`. If Ring doesn't report one, it pushes a failure
   (time-sensitive), for example when ring-mqtt is briefly `unavailable`.

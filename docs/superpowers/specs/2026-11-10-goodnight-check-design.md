@@ -21,7 +21,7 @@ bedroom lights off 5 s after selecting the mode, with a 4 s transition.
 | Check | Source | Line in the push | Button |
 | --- | --- | --- | --- |
 | Doors open | `binary_sensor.openclose_{front,back,storage,living_room}_door` | 🚪 Open: Voordeur, … | — |
-| Garage door open | `binary_sensor.garagepoort_contact` | listed as "Garagepoort" in 🚪 Open | Garage dicht → `GARAGE_DOOR_CLOSE` (handled by "Garage: close the door from the push": one checked pulse, result push) |
+| Garage door open | `binary_sensor.garagepoort_contact` | listed as "Garagepoort" in 🚪 Open, plus a line asking to check that it is really open (the contact can miss a closing) | Garage dicht → `GARAGE_DOOR_CLOSE` (handled by "Garage: close the door from the push": one checked pulse, result push) |
 | Tesla unlocked (home only) | `lock.bizzylectric_doors` | 🔓 Tesla niet op slot | Op slot → `lock.lock` |
 | Tesla windows open (home only) | `binary_sensor.bizzylectric_windows`, `cover.bizzylectric_windows` | 🪟 Tesla-ramen open | Ramen dicht → `cover.close_cover` |
 | Tesla trunk open (home only) | `cover.bizzylectric_trunk` | 🚗 Tesla-koffer open | Koffer dicht → `cover.close_cover` |
