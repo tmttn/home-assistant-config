@@ -52,7 +52,7 @@ white_lights_living_room:
     data:
       entity_id:
       - light.living_room_lights
-      color_temp: 366
+      color_temp_kelvin: 2732
   max: 10
 increase_brightness:
   alias: Increase the brightness of a group of lights
