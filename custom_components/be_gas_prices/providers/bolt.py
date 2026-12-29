@@ -25,7 +25,8 @@
 
 """Bolt gas tariff card extractor.
 
-Bolt prints one gas card per product for all three regions, all linked on
+Bolt prints one gas card per product for all three regions, and in the layout
+of January 2027 for one region, all linked on
 https://www.boltenergie.be/fr/listes-des-prix, where :func:`fetch` looks.
 
 Since 18 December 2026 the listing links each card on Bolt's CDN, once per
@@ -104,8 +105,8 @@ from ..const import (
     REGION_FLANDERS,
     REGION_WALLONIA,
     REGIONS,
-    VAT_RATE_REDUCED,
 )
+from ._bolt_energy import FEE_RE, INDEX, fixed_rates, indexed_rates, region_card_rates
 from ._minimum_fee import minimum_fee
 from ._network import (
     FLUVIUS_LABELS,
@@ -122,16 +123,12 @@ from ._network import (
     require_region,
 )
 from ._parse import (
-    SIGN_CHARS,
     cell_value,
     finite_number,
     fold_accents,
-    formula_gives,
     month_date,
-    parse_sign,
     require_contract,
     search_once_per_line,
-    stated_unit,
     to_float,
 )
 from ._pdf import (
@@ -173,9 +170,6 @@ _CDN_REGIONS = {REGION_FLANDERS: "vlg", REGION_BRUSSELS: "bru", REGION_WALLONIA:
 # The last month files.boltenergie.be holds and its newest variable version.
 _FILES_LAST_MONTH = date(2026, 12, 1)
 _FILES_LAST_VERSION = 14
-
-# The index the variable cards name, and the name fetch_index files it under.
-_INDEX = "TTF"
 
 # A card is about 1.7 MB and Bolt's CDN is slow now and then.
 _PDF_TIMEOUT = 60
@@ -551,13 +545,22 @@ def parse_snapshot(
     if _OLDER_TITLE_RE.search(text) is not None and _HEADING_START_RE.search(text) is None:
         return _parse_older(contract, region, text, source_url)
     card_month = _card_month(text, contract)
+    own = _card_region(text)
+    if own is not None and own != region:
+        # The one linked where the listing has none for the region.
+        raise CardNotListedError(f"Bolt: the card is for {own}, not {region}")
     fixed = contract.kind == "fixed"
+    energy: FixedRates | IndexedRates
+    if own is not None:
+        energy = region_card_rates(text, fixed=fixed)
+    else:
+        energy = fixed_rates(text) if fixed else indexed_rates(text, card_month)
     return SupplierSnapshot(
         supplier="bolt",
         contract=contract_id,
-        energy=_fixed(text) if fixed else _indexed(text, card_month),
+        energy=energy,
         dsos=_dsos(text, region),
-        taxes=_taxes(text, region),
+        taxes=_taxes(text, region, own),
         source_url=source_url,
         publication_label=f"{card_month:%Y-%m}",
         # A variable card is in force until Bolt publishes the next.
@@ -576,132 +579,47 @@ def parse_snapshot(
 # name begins after all the spaces that follow "Carte Tarifaire": one that
 # began with a space was no product's, and refused all the same.
 _HEADING_START_RE = re.compile(r"Carte Tarifaire\s+")
-_HEADING_RE = re.compile(r"(.*?\S)\s+(\S+)\s+(\d{4})\s*/Résidentiel\s*/Gaz")
+_HEADING_RE = re.compile(
+    r"(?P<product>.*?\S)\s+(?P<month>\S+)\s+(?P<year>\d{4})\s*/Résidentiel\s*/Gaz"
+)
+# The layout of January 2027's first card, for one region: "Carte tarifaire de
+# consommation / Bolt Variable Online / Flandres Gaz Résidentiel /
+# Caractéristiques / Mois de souscription : Janvier 2027". pypdf puts the
+# product and the region on one line. The other two regions are named as the
+# earlier cards head their levies; no card of theirs has been seen. The product
+# ends on a character that is no space and the spaces after it are taken whole,
+# so that a long run of them is read once rather than from each place in it.
+_REGION_HEADING_RE = re.compile(
+    r"Carte tarifaire de consommation\s+(?P<product>\S(?:[^\n]{0,60}?\S)??)\s++"
+    r"(?P<region>Flandres|Wallonie|Bruxelles)\s+Gaz\s+Résidentiel\s+Caractéristiques\s+"
+    r"Mois de souscription\s*:\s*(?P<month>\S+)\s+(?P<year>\d{4})"
+)
+_REGION_NAMES = {
+    "Flandres": REGION_FLANDERS,
+    "Wallonie": REGION_WALLONIA,
+    "Bruxelles": REGION_BRUSSELS,
+}
+
+
+def _card_region(text: str) -> str | None:
+    """The region a card is printed for, None on a card of every region."""
+    heading = _REGION_HEADING_RE.search(text)
+    return None if heading is None else _REGION_NAMES[heading["region"]]
 
 
 def _card_month(text: str, contract: _ContractDef) -> date:
     """The month of the card's title, once the title names this product."""
-    match = search_once_per_line(text, _HEADING_START_RE, _HEADING_RE)
+    match = _REGION_HEADING_RE.search(text) or search_once_per_line(
+        text, _HEADING_START_RE, _HEADING_RE
+    )
     if match is None:
         raise ExtractorError("Bolt: card title not found")
-    if match.group(1) != contract.heading:
-        raise ExtractorError(f"Bolt {contract.contract_id}: the card is for {match.group(1)}")
-    month = MONTH_NAMES.get(fold_accents(match.group(2)))
+    if match["product"] != contract.heading:
+        raise ExtractorError(f"Bolt {contract.contract_id}: the card is for {match['product']}")
+    month = MONTH_NAMES.get(fold_accents(match["month"]))
     if month is None:
-        raise ExtractorError(f"Bolt: card month {match.group(2)!r} not understood")
-    return month_date(match.group(3), month, "Bolt")
-
-
-_PRICE_RE = re.compile(r"Prix mensuel\s+(\d+,\d+)")
-_FEE_RE = re.compile(r"€\s*(\d+(?:,\d+)?)\s*/\s*mois")
-
-
-def _price_and_fee(text: str) -> tuple[float, float]:
-    """The printed price in EUR/kWh and the platform fee per year."""
-    price = _PRICE_RE.search(text)
-    fee = _FEE_RE.search(text)
-    if price is None or fee is None:
-        raise ExtractorError("Bolt: price or platform fee not found")
-    return to_float(price.group(1)) / 100.0, to_float(fee.group(1)) * 12.0
-
-
-# The fixed card's price has no formula to be worked out again from, so its
-# unit is read from the legend of the chart the price sits in, "Gaz
-# provenant du marché de gros (c€/kWh)". A price restated in €/kWh would
-# read a hundredth of itself. Every fixed card from April to November 2026
-# prints the legend once, starting 36 characters behind the price, or 81
-# ahead of it on Bolt Plenty Fixe since August 2026, and only "c€/kWh" is
-# taken. The reach leaves room for a few lines more either side.
-_PRICE_UNIT_RE = re.compile(r"Gaz\s+provenant\s+du\s+marché\s+de\s+gros\s*\(([^()\n]*)\)")
-_PRICE_UNIT = "c€/kWh"
-_PRICE_UNIT_REACH = 300
-
-
-def _price_unit(text: str) -> str | None:
-    """The unit the chart's legend states for the "Prix mensuel"."""
-    figure = _PRICE_RE.search(text)
-    if figure is None:
-        return None
-    reach = _PRICE_UNIT_REACH
-    return stated_unit(text, _PRICE_UNIT_RE, figure.span(1), before=reach, after=reach)
-
-
-def _fixed(text: str) -> FixedRates:
-    price, fee = _price_and_fee(text)
-    unit = _price_unit(text)
-    if unit != _PRICE_UNIT:
-        raise ExtractorError(f"Bolt: price unit {unit!r}, expected {_PRICE_UNIT!r}")
-    return FixedRates(price=price, yearly_fixed_fee=fee)
-
-
-# "Simple 65,38 €/MWh TTF *1,049 + 10,10" under "Type de compteur TTF Q3 2026
-# Formule tarifaire (€/MWh, HTVA)": the TTF value the printed price is set at,
-# then the formula. The "€/MWh" the pattern requires is the TTF value's, the
-# unit of the index the factor multiplies, so a card restating that value
-# in another unit is refused here already.
-_FORMULA_RE = re.compile(
-    r"^Simple\s+(\d+,\d+)\s*€/MWh\s+"
-    r"(TTF\s*\*\s*(\d+,\d+)\s*([" + SIGN_CHARS + r"])\s*(\d+,\d+))\s*$",
-    re.MULTILINE,
-)
-# The formula's own unit is the heading of its column, which is read
-# rather than assumed: a formula restated in c€/kWh, as OCTA+'s were in
-# November 2026, would still match, its base read a tenth of what it is.
-# The heading starts 123 characters ahead of the factor, 124 on the June
-# 2026 cards ("TTF * 1,09"), with a line of the paragraph beside the table
-# in between. Every variable card from June to November 2026 prints it
-# "(€/MWh, HTVA)", and only that spelling is taken. The reach leaves room
-# for two more lines of that paragraph, and no other heading of the card
-# reads "Formule tarifaire (".
-_FORMULA_UNIT_RE = re.compile(r"Formule\s+tarifaire\s*\(([^()\n]*)\)")
-_FORMULA_UNIT = "€/MWh, HTVA"
-_FORMULA_UNIT_REACH = 300
-# A formula restated under a heading left as it was still reads, so the
-# formula also has to give back the "Prix mensuel" at the TTF value printed
-# before it. On every variable card from June to November 2026 it does
-# within 0,08%, the rounding of a price printed to the hundredth. The share
-# a slip moves the price by shrinks as the TTF printed rises: a base alone
-# a tenth of itself, as a formula restated in c€/kWh on a TTF in c€/kWh
-# would read, is 11,5% off at the 65,38 of November 2026 and under 10% from
-# 77 on, so the bound stays close to the rounding.
-_FORMULA_TOLERANCE = 0.005
-# The cards titled June 2026 are held to a wider one: the second June card
-# of Bolt Variable and Bolt Variable Online prints 5,16, version 11's price
-# at the same TTF, beside its own "TTF * 1,09 + 10,90", which gives 5,60,
-# 8,6% more. Formula and price both read as printed there.
-_JUNE_2026 = date(2026, 6, 1)
-_JUNE_2026_TOLERANCE = 0.1
-
-
-def _indexed(text: str, card_month: date) -> IndexedRates:
-    formula = _FORMULA_RE.search(text)
-    if formula is None:
-        raise ExtractorError("Bolt: variable card formula not found")
-    unit = stated_unit(text, _FORMULA_UNIT_RE, formula.span(3), before=_FORMULA_UNIT_REACH)
-    if unit != _FORMULA_UNIT:
-        raise ExtractorError(f"Bolt: formula unit {unit!r}, expected {_FORMULA_UNIT!r}")
-    price, fee = _price_and_fee(text)
-    # The card states no VAT rate; the residential one the law sets is what
-    # reproduces its printed price. EUR/MWh to EUR/kWh, grossed.
-    vat = 1.0 + VAT_RATE_REDUCED
-    base = parse_sign(formula.group(4)) * to_float(formula.group(5))
-    rates = IndexedRates(
-        factor=to_float(formula.group(3)) / 1000.0 * vat,
-        base=base / 1000.0 * vat,
-        index=_INDEX,
-        price=price,
-        yearly_fixed_fee=fee,
-        formula=formula.group(2),
-        vat_grossed=("factor", "base"),
-    )
-    value = to_float(formula.group(1))
-    tolerance = _JUNE_2026_TOLERANCE if card_month == _JUNE_2026 else _FORMULA_TOLERANCE
-    if not formula_gives(price, rates.factor, value, rates.base, tolerance=tolerance):
-        raise ExtractorError(
-            f"Bolt: {rates.formula} gives {rates.at(value) * 100:.2f} c€/kWh at TTF "
-            f"{value} €/MWh, not the {price * 100:.2f} printed"
-        )
-    return rates
+        raise ExtractorError(f"Bolt: card month {match['month']!r} not understood")
+    return month_date(match["year"], month, "Bolt")
 
 
 # Per tier the proportional term then the fixed one, then transport and the
@@ -756,14 +674,22 @@ def _tax_cell(text: str, label: str, columns: tuple[str, ...], region: str) -> f
     return cell_value(match.group(1 + columns.index(region)))
 
 
-def _taxes(text: str, region: str) -> TaxOverlay:
-    columns = _tax_columns(text)
+_CONTRIBUTION = r"Contribution sur l.énergie \(c€/kWh\)"
+
+
+def _taxes(text: str, region: str, own: str | None) -> TaxOverlay:
+    """The levies for ``region``, ``own`` being the one region of a card
+    printed for one, whose rows hold a single value."""
+    columns = _tax_columns(text) if own is None else (own,)
     excise = _tax_cell(text, r"Accise fédérale \(c€/kWh\)", columns, region)
     if excise is None:
         raise ExtractorError("Bolt: no excise for the region")
     # A dash is the card saying no contribution, which the law made so from
-    # August 2026; the row itself is still required.
-    contribution = _tax_cell(text, r"Contribution sur l.énergie \(c€/kWh\)", columns, region)
+    # August 2026; the row itself is still required, except on a card of one
+    # region, which leaves it out.
+    contribution = None
+    if own is None or re.search(_CONTRIBUTION, text) is not None:
+        contribution = _tax_cell(text, _CONTRIBUTION, columns, region)
     connection_fee = 0.0
     if region == REGION_WALLONIA:
         fee = _tax_cell(text, r"Redevance de raccordement \(c€/kWh\)", columns, region)
@@ -870,7 +796,7 @@ def _parse_older(
     else:
         card_month = month_date(month.group(5), int(month.group(4)), "Bolt")
     price = _OLDER_PRICE_RE.search(text)
-    fee = _FEE_RE.search(text)
+    fee = FEE_RE.search(text)
     if price is None or fee is None:
         raise ExtractorError("Bolt: price or platform fee not found")
     dsos = read_dsos(
@@ -967,10 +893,10 @@ def parse_index(listing: str, today: date, belgium: tzinfo) -> IndexTable:
             values[month] = value
     if not values:
         raise ExtractorError("Bolt: the gas price history holds no past month")
-    table = {_INDEX: values}
+    table = {INDEX: values}
     closed = f"{today.replace(day=1) - timedelta(days=1):%Y-%m}"
     if today.day <= _UNSETTLED_UNTIL_DAY and closed in values:
-        table[stand_in_name(_INDEX)] = {closed: values.pop(closed)}
+        table[stand_in_name(INDEX)] = {closed: values.pop(closed)}
     return table
 
 
