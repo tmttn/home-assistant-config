@@ -229,6 +229,17 @@ views:
         type: custom:fold-entity-row
       show_header_toggle: false
       type: entities
+    - color: indigo
+      entity: input_boolean.guest_bedroom_rest_mode
+      hold_action:
+        action: more-info
+      icon: mdi:power-sleep
+      icon_tap_action:
+        action: toggle
+      name: Ruststand logeerkamer
+      tap_action:
+        action: toggle
+      type: tile
     - entities:
       - entity: schedule.alarm_clock_schedule
         name: Wekkerschema
