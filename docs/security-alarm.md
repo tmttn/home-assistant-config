@@ -25,12 +25,15 @@ the automations below work alongside it.
   still reports open, it pushes "Garagepoort lijkt open" (time-sensitive, tag
   `garage_door`). At night the push asks to look first and has a "Sluit de
   poort" button (`GARAGE_DOOR_CLOSE`); on departure it has no button.
-- The garage contact sometimes misses a closing and keeps reporting open. The
-  opener only knows one pulse, so "closing" a door that is already closed opens
-  it. Nothing therefore closes the door automatically: 2 minutes after
-  departure "Garage: warn when everyone has left and the door looks open" only
-  pushes a warning. Automatic closing can return once a second sensor confirms
-  that the door is open.
+- On firmware 1.2.14 the garage contact (Shelly BLU DoorWindow ZB) sometimes
+  missed a closing and kept reporting open. The opener only knows one pulse, so
+  "closing" a door that is already closed opens it. Nothing therefore closes the
+  door automatically: 2 minutes after departure "Garage: warn when everyone has
+  left and the door looks open" only pushes a warning. The contact runs firmware
+  1.2.23 since 2026-12-27; automatic closing can return once it has proved
+  reliable, or once a second sensor confirms that the door is open. Zigbee2MQTT
+  has no update for this model: use the Shelly BLE Debug app (press the button 4
+  times to open Bluetooth pairing).
 - After the arm call it waits up to 90 seconds for Ring to report `arming`,
   `armed_away` or `armed_home`. If Ring doesn't report one, it pushes a failure
   (time-sensitive), for example when ring-mqtt is briefly `unavailable`.
