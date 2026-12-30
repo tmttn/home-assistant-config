@@ -157,6 +157,9 @@ set_high_temperature:
 leaving:
   alias: Leaving the house
   sequence:
+  - action: switch.turn_off
+    target:
+      entity_id: switch.espresso_machine
   - action: script.set_low_temperature
   - action: script.turn_off_everything
 arriving:
