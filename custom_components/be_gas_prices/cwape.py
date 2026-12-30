@@ -71,7 +71,8 @@ from homeassistant.util import dt as dt_util
 
 from . import xlsx
 from .const import DSO_ORES, DSO_RESA
-from .providers._pdf import error_text, fetch_bytes, fetch_text, shown_url
+from .providers._messages import error_text, shown_url
+from .providers._pdf import fetch_bytes, fetch_text
 from .providers.base import SheetNetwork, stand_in_text
 
 _LOGGER = logging.getLogger(__name__)
@@ -274,7 +275,8 @@ async def read_listing(session: aiohttp.ClientSession) -> list[_Document]:
 def parse_listing(text: str) -> list[_Document]:
     """The listing's gas grids that apply to one year, each with its
     operator, year, address and the number the service gave its
-    document."""
+    document. Raises where there is none: an error answered as JSON would
+    read as the CWaPE publishing no grid."""
     payload: Any = json.loads(text)
     documents: list[_Document] = []
     for item in payload if isinstance(payload, list) else ():
@@ -301,6 +303,8 @@ def parse_listing(text: str) -> list[_Document]:
                 str(grd), int(span[1]), _SITE + str(path), 0 if node is None else int(node[1])
             )
         )
+    if not documents:
+        raise ValueError("it lists no gas grid")
     return documents
 
 

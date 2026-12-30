@@ -63,7 +63,7 @@ from typing import Any, NamedTuple
 
 import aiohttp
 
-from ..const import DEFAULT_VAT_RATE, REGION_WALLONIA
+from ..const import REGION_WALLONIA
 from ._html import fetch_and_parse, parse_page
 from ._pdf import to_float
 from .base import (
@@ -186,29 +186,36 @@ def spge_components(*, cva: float | None, fse: float | None, label: str) -> tupl
 
 # Where the Walloon pages state their VAT rate: "TVA : 6 %", "TVA de 6%",
 # "TVA (6 %", "TVA 6%" in CILE's table, AIEM's "HTVA 6%" after each figure,
-# Callmepower's "6 % TVA" and SWDE's English "VAT For water supply, it
-# amounts to 6 %", the first number after the word. The gaps are bounded,
-# as everywhere here.
+# Callmepower's "6 % TVA", SWDE's English "VAT For water supply, it
+# amounts to 6 %", the first number after the word, and its French "TVA
+# Pour la fourniture d'eau, elle s'élève à 6 %". The gaps are bounded, as
+# everywhere here. They read few wordings on purpose: any percentage beside
+# the word is taken for water's rate, so a wider one takes more of the wrong
+# ones, and a page they miss is refused below.
 _VAT_RES = (
     re.compile(
         r"\bH?TVA\s{0,3}(?:de|:|\()?\s{0,3}(\d{1,2}(?:[.,]\d{1,2})?)\s{0,3}%", re.IGNORECASE
     ),
     re.compile(r"(\d{1,2}(?:[.,]\d{1,2})?)\s{0,3}%\s{0,3}TVA\b", re.IGNORECASE),
     re.compile(r"\bVAT\b[^%\d]{0,40}(\d{1,2}(?:[.,]\d{1,2})?)\s{0,3}%"),
+    re.compile(r"\bTVA\b[^%\d]{0,40}\bs.élève\sà\s{0,3}(\d{1,2}(?:[.,]\d{1,2})?)\s{0,3}%"),
 )
 
 
 def stated_vat_rate(text: str, *, label: str) -> float:
-    """The VAT rate a Walloon page states, or ``DEFAULT_VAT_RATE`` when it
-    states none (IDEN's page does not). A page stating two
-    rates cannot say which its own figures carry, so it fails the fetch."""
+    """The VAT rate a Walloon page states.
+
+    When the patterns above find no rate, the page has been reworded, maybe
+    to another one, and a page stating two cannot say which its own figures
+    carry, so both fail the fetch.
+    """
     found = {
         vat_from_percent(label, to_float(match.group(1)))
         for pattern in _VAT_RES
         for match in pattern.finditer(text)
     }
     if not found:
-        return DEFAULT_VAT_RATE
+        raise ExtractorError(f"{label} states no VAT rate that can be read")
     if len(found) > 1:
         raise ExtractorError(f"{label} states more than one VAT rate: {sorted(found)}")
     return found.pop()
@@ -563,7 +570,7 @@ def build_tariff(
 
     Materialises the redevance as ``20·CVD + 30·CVA``, the CVA and FSE
     being what :func:`spge_components` read off the card and ``vat_rate``
-    what :func:`stated_vat_rate` did. ``year`` is ``None`` when the page
+    the rate the card is billed at. ``year`` is ``None`` when the page
     states none, and the clock's then. ``valid_from`` dates a rate that took
     effect inside it; it defaults to 1 January, which is when the CWaPE
     cards normally turn over. A card dated last year, a page not yet updated

@@ -75,15 +75,9 @@ from .const import (
     CONVERSION_FACTOR_MAX,
     CONVERSION_FACTOR_MIN,
 )
+from .providers._messages import error_text, shown_text, shown_url
 from .providers._parse import to_float
-from .providers._pdf import (
-    checked_request,
-    error_text,
-    read_capped,
-    read_text_capped,
-    shown_text,
-    shown_url,
-)
+from .providers._pdf import checked_request, read_capped, read_text_capped
 from .providers.base import ExtractorError
 
 _INTERMEDIATES = Path(__file__).with_name("certs") / "godaddy_intermediates.pem"
@@ -264,6 +258,8 @@ async def fetch_month(
     Read in a worker thread: the parse is Python, a few tenths of a second
     at the cap on a Raspberry Pi, and the event loop runs between its steps.
     """
-    url = f"{ATRIAS_API_URL}/download/{quote(path, safe='')}"
+    # Half a surrogate pair, which the list's JSON can hold, is asked for as
+    # "?" and answered as any file that is not there.
+    url = f"{ATRIAS_API_URL}/download/{quote(path, safe='', errors='replace')}"
     payload = await _get(session, context, url, key)
     return await asyncio.to_thread(parse_gcv_file, payload)

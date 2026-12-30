@@ -50,6 +50,7 @@ from homeassistant.core import (
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_CONTRACT,
@@ -227,6 +228,9 @@ class BePricesCoordinator(
         # publishes it is a CoordinatorEntity: setting this and asking for a
         # listener update is the whole delivery path, with no dispatcher.
         self.daily_compare: Any = None
+        # The day the last tick that asked for the card and priced on it began,
+        # which that ranking waits for (_priced_since, __init__.py).
+        self.priced_day = date.min
         # What the contracts the household held earlier in the year cost
         # (contract_periods.py), priced once a day in the background because
         # it fetches the old supplier's cards, and kept with the periods it was
@@ -318,6 +322,9 @@ class BePricesCoordinator(
         self._snapshot_registers: RegisterSource | None = None
         self._snapshot_fetched_at: datetime | None = None
         self._snapshot_read_on: str | None = None
+        # The card last filed under its month once that was over, and the month
+        # (_file_ended_card).
+        self._filed_card: tuple[str, SupplierSnapshot] | None = None
         self._snapshot_probe_key: str | None = None
         # Which schema the snapshot in hand was parsed under, and what
         # _save_persistent stamps back. Only a replayed blob ever moves it off
@@ -476,7 +483,8 @@ class BePricesCoordinator(
         self._price_history_day: date | None = None
         # The first month watched: the running one when the check first ran,
         # the next one after the supplier, contract or region changed. The
-        # months before are never written again.
+        # months before are never written again, but those a backfill wrote
+        # without their Synergrid curve.
         self._price_history_since: date | None = None
         # The last month the leg the tick prices was indexed, so a card that
         # stops being so leaves the months before it watched.
@@ -573,6 +581,7 @@ class BePricesCoordinator(
             return self.data
         self._tick_asked = False
         self._last_fetch_at = self.hass.loop.time()
+        began = dt_util.now().date()
         # Lifecycle note: a slow tick that started before an OptionsFlow
         # change of supplier / contract / region / meter sensors can
         # finish *after* HA's reload swapped self.entry.runtime_data to
@@ -587,7 +596,7 @@ class BePricesCoordinator(
             # One recorder read per meter for the whole tick, each window the
             # tick asks for answered from it (energy_meters._recorder_rows).
             with memoise_meter_reads({}):
-                return await self._update_body()
+                data = await self._update_body()
         except UpdateFailed as err:
             # Snapshot age is independent of the current tick's
             # success: if the snapshot was already stale and *this*
@@ -609,6 +618,8 @@ class BePricesCoordinator(
                     self._last_error = shown_text(str(err))
                 self._sync_stale_issue(self._snapshot_overdue())
             raise
+        self.priced_day = began
+        return data
 
     async def _async_refresh(self, *args: Any, **kwargs: Any) -> None:
         """A refresh, to its end even when whoever asked for it is cancelled.

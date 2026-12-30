@@ -42,12 +42,12 @@ from contextvars import ContextVar
 from pathlib import Path
 from ssl import SSLContext
 from typing import Any
-from urllib.parse import quote
 
 import aiohttp
 import pypdf
 from yarl import URL
 
+from ._messages import error_text, shown_url
 from ._parse import (
     to_float,
 )
@@ -115,14 +115,14 @@ def is_transient_fetch_error(message: str) -> bool:
     one (parse error, 404, non-PDF payload) that needs a code fix.
 
     The fetch helpers in this module wrap aiohttp surface errors with three
-    stable prefixes: ``network error fetching`` (timeout / reset / DNS, or a
-    web page that links nowhere), ``storage error fetching`` (the object
-    store behind the url refused the read) and ``HTTP <status>``. A bare
-    ``network error`` is always transient. Among HTTP statuses, 5xx plus
-    408 / 429 / 403 are transient (the Cloudflare-fronted suppliers
-    intermittently answer an otherwise healthy resource with a 403 anti-bot
-    challenge or a 429 that succeeds on retry); 404 / 410 mean the card was
-    renamed or withdrawn and must fail fast.
+    stable prefixes: ``network error fetching`` (timeout / reset / DNS, a web
+    page that links nowhere, or an empty answer for a card), ``storage error
+    fetching`` (the object store behind the url refused the read) and
+    ``HTTP <status>``. A bare ``network error`` is always transient. Among
+    HTTP statuses, 5xx plus 408 / 429 / 403 are transient (the
+    Cloudflare-fronted suppliers intermittently answer an otherwise healthy
+    resource with a 403 anti-bot challenge or a 429 that succeeds on retry);
+    404 / 410 mean the card was renamed or withdrawn and must fail fast.
     """
     if message.startswith("network error fetching"):
         return True
@@ -165,59 +165,6 @@ def is_not_filed_error(message: str) -> bool:
     fault, and a walk that moved past it would keep the card before it for
     good."""
     return message.startswith("HTTP ") and is_missing_card_error(message)
-
-
-# How much of an address, or of an error, a message shows. A link read off a
-# page can be as long as the page, and aiohttp's error for a malformed answer
-# quotes the whole chunk the server sent; a message reaches last_error, the
-# Repairs cards, the diagnostics and the log. The longest real address,
-# Elegant's archive, was 358 characters on 6 November 2026.
-_SHOWN = 500
-
-
-def shown_text(text: str) -> str:
-    """``text`` cut to :data:`_SHOWN` characters, for a message."""
-    return text if len(text) <= _SHOWN else f"{text[:_SHOWN]}..."
-
-
-def shown_url(url: str) -> str:
-    """``url`` as a message quotes it, cut like any other text (:func:`shown_text`).
-
-    Percent-encoded wherever a URL may not hold the character as it is, so
-    markup that a page put in a link reaches a Repairs card as escapes
-    rather than as a link or an image there.
-    """
-    return shown_text(quote(url, safe=":/?#@!$&'()*+,;=%~"))
-
-
-def error_text(err: BaseException) -> str:
-    """The exception's message, or its class name when it carries none.
-
-    aiohttp raises its timeouts argless, and ``str()`` of an argless
-    exception is ``""``. Interpolated into a message that ends in ``": "``
-    that produced a user-facing sentence trailing off after the colon, on
-    all three surfaces that show ``last_error``: the ``snapshot_stale``
-    Repairs card, the ``current_price`` sensor attribute, and diagnostics.
-    Naming the class is the smallest thing that stays informative: the
-    caller's own prefix already says what was being attempted.
-
-    A ClientResponseError, TooManyRedirects among them, gives its class and
-    status alone: on an answer it could not parse, aiohttp quotes the
-    offending status line, header or chunk, which is the server's to choose.
-    A status of 0 is aiohttp's default, TooManyRedirects', and is left out.
-    A ServerDisconnectedError quotes a head cut short, reason phrase and
-    headers, and a ClientPayloadError the chunk of a body it could not
-    parse, so each is named alone. Anything else is cut like an address
-    (:func:`shown_text`).
-    """
-    if isinstance(err, aiohttp.ClientResponseError) and err.status:
-        return f"{type(err).__name__} {err.status}"
-    if isinstance(
-        err,
-        aiohttp.ClientResponseError | aiohttp.ServerDisconnectedError | aiohttp.ClientPayloadError,
-    ):
-        return type(err).__name__
-    return shown_text(str(err) or type(err).__name__)
 
 
 async def guarded[T](label: str, call: Awaitable[T]) -> T:
@@ -342,6 +289,8 @@ _RELOADS_RE = re.compile(
 # What fetch_text's message ends with for a page that links nowhere and does
 # not reload itself: the site turned the reader away.
 TURNED_AWAY = "the site sent a page without links, such as a refusal"
+# What fetch_pdf_bytes's message ends with for an answer without a byte.
+EMPTY_ANSWER = "empty answer"
 
 
 def _links_nowhere(body: str) -> bool:
@@ -636,6 +585,10 @@ async def fetch_pdf_bytes(session: aiohttp.ClientSession, url: str, *, timeout: 
     Shared by the three ``fetch_pdf_text*`` variants.
     """
     payload = await fetch_bytes(session, url, timeout=timeout)
+    if not payload:
+        # A server at fault, which says nothing of the card: taken for a
+        # card not there, a signing day was priced without it for a day.
+        raise ExtractorError(f"network error fetching {shown_url(url)}: {EMPTY_ANSWER}")
     if not is_pdf_payload(payload):
         # An object store refusing the read is the one non-PDF payload no
         # code change can fix, so it gets its own prefix and lands on the

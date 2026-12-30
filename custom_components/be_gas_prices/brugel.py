@@ -75,6 +75,7 @@ from typing import Final
 import aiohttp
 from homeassistant.util import dt as dt_util
 
+from .providers._messages import error_text
 from .providers._parse import SIGN_CHARS, parse_sign, to_float
 from .providers._pdf import fetch_pdf_bytes, is_not_filed_error, render_in_thread
 from .providers._pdf_render import extract_pdf_text
@@ -159,7 +160,10 @@ async def ensure_network(session: aiohttp.ClientSession, year: int) -> None:
                 if terms is None:
                     unread.append(wanted)
             except (ExtractorError, aiohttp.ClientError, TimeoutError) as err:
-                _LOGGER.debug("Brugel %d gas tariff sheet not read: %s", wanted, err)
+                # A warning, since what stands in for it bills in silence,
+                # unless none is filed for the year, as in its first days.
+                log = _LOGGER.debug if is_not_filed_error(str(err)) else _LOGGER.warning
+                log("Brugel %d gas tariff sheet not read: %s", wanted, error_text(err))
                 terms = None
             if terms is None:
                 _failed_at[wanted] = dt_util.utcnow()
