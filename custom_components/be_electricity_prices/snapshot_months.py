@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from functools import partial
@@ -64,8 +63,8 @@ from .const import (
     SOLAR_REGIME_COMPENSATION,
     SUPPLIER_CUSTOM,
 )
-from .providers import after_last_card, withdrawn_on
-from .providers._pdf import fetch_text, is_transient_fetch_error
+from .providers import withdrawn_on
+from .providers._pdf import fetch_text, is_missing_card_error
 from .providers._settle import (
     has_unsettled_index,
     indexed_energy,
@@ -117,43 +116,6 @@ from .snapshot_store import (
 from .spot_stats import _injection_on_month_mean
 
 _LOGGER = logging.getLogger(__name__)
-
-
-def archived_months_present(
-    hass: HomeAssistant,
-    supplier: str,
-    contract: str,
-    region: str,
-    months: Sequence[date],
-) -> set[tuple[int, int]]:
-    """Which of ``months`` this contract has a REAL archived card for.
-
-    Read-only over the cache ``_snapshot_for_month`` already fills, so it costs
-    nothing beyond the walk that has happened anyway.
-
-    The distinction matters because ``fetch_for_month is not None`` is a
-    property of the SUPPLIER, not of the contract or the month, and seventeen
-    candidate contracts pass it and then have no month-addressable card:
-    Bolt's whole variable folder returns None before any I/O because its cards
-    carry a version suffix rather than a date, and the year-to-date path
-    silently substitutes the current card for every past month. That reads as
-    a real figure and is 8,5% to 23,3% out - against a row-to-row gap of about
-    16 EUR, enough to move a row several places in a column the user can sort,
-    with nothing on screen to tell the two kinds of row apart.
-
-    A month is present only when the cache holds an actual snapshot for it.
-    A cached ``None`` is the proxy case and is deliberately not counted,
-    except after a withdrawn product's last card (``after_last_card``), which
-    bills every later month for good: no card is ever held for one, and
-    counting it out took the year-to-date figure off every candidate the
-    comparison holds to that contract's months."""
-    cache = _monthly_snapshots(hass)
-    out: set[tuple[int, int]] = set()
-    for month in months:
-        key = (supplier, contract, region, f"{month.year:04d}-{month.month:02d}")
-        if cache.get(key) is not None or after_last_card(supplier, contract, month):
-            out.add((month.year, month.month))
-    return out
 
 
 def _row_read_by_ocr(row: dict[str, Any]) -> bool:
@@ -308,6 +270,21 @@ async def _settled_in_place(
     return replace(settled, provisional=settled.provisional or held.provisional)
 
 
+# Whether an archive answer that was no row has been told: a proxy's page can
+# stand in the place of every row, each asked for again at every tick.
+_no_row_told = False
+
+
+def _no_row(url: str, reason: object) -> ExtractorError:
+    """The error for an answer in a row's place that is none, logged once
+    until a row is read."""
+    global _no_row_told
+    log = _LOGGER.debug if _no_row_told else _LOGGER.warning
+    log("card archive answered %s with something else than a card: %s", url, reason)
+    _no_row_told = True
+    return ExtractorError(f"no card archive row at {url}: {reason}")
+
+
 async def _archived_card_from_github(
     session: aiohttp.ClientSession,
     supplier: str,
@@ -331,10 +308,13 @@ async def _archived_card_from_github(
     None on a 404, which is a month the archive predates, a contract it does
     not cover or a row never written, on a row that no longer decodes or
     holds a figure that is not a finite number of its unit's size, and on a
-    live row whose card names another month. A transient failure propagates
-    so the caller's negative cache treats it like a supplier archive blip and
-    asks again later.
+    live row whose card names another month. Any other failure propagates, so
+    the caller's negative cache treats it like a supplier archive blip and
+    asks again later, and so does an answer that is no row at all: empty, cut
+    short, or a login page. Read as a month without a card, it left that
+    month on the current card for a day.
     """
+    global _no_row_told
     url = (
         f"{CARD_ARCHIVE_URL}/{supplier}/{contract}/{region}/"
         f"{year_month.year:04d}-{year_month.month:02d}.json"
@@ -342,16 +322,21 @@ async def _archived_card_from_github(
     try:
         body = await fetch_text(session, url, limit=CARD_ARCHIVE_MAX_ROW_BYTES)
     except ExtractorError as err:
-        if is_transient_fetch_error(str(err)):
-            raise
-        return None
+        if is_missing_card_error(str(err)):
+            return None
+        raise
     try:
         row = json.loads(body)
+    except (ValueError, RecursionError) as err:
+        # RecursionError: nested deeper than the JSON decoder's stack.
+        raise _no_row(url, err) from err
+    if not isinstance(row, dict) or "_schema_version" not in row:
+        raise _no_row(url, "it holds none")
+    _no_row_told = False
+    try:
         snapshot = _archived_snapshot_from_dict(row)
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as err:
-        # RecursionError: a row nested deeper than the JSON decoder's stack,
-        # which is no ValueError and stopped the walk back to an older row. Nor
-        # is OverflowError, an endless wait in months.
+        # OverflowError: an endless wait in months, which is no ValueError.
         _LOGGER.debug("card archive row %s does not decode: %s", url, err)
         return None
     # A live row is filed under the month its card names, so one naming

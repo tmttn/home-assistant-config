@@ -101,7 +101,7 @@ from ._pdf import (
     printed_vat_rate,
 )
 from ._rates import Contract, IndexedRates
-from ._validity import earliest_priced_month, end_of_month, month_card, passed_over
+from ._validity import earliest_priced_month, end_of_month, month_card
 from .base import (
     DsoOverlay,
     ExtractorError,
@@ -109,6 +109,7 @@ from .base import (
     SupplierExtractor,
     SupplierSnapshot,
     TaxOverlay,
+    no_card_listed,
 )
 
 _LISTING_URL = "https://trevion.be/tariefkaarten/"
@@ -190,9 +191,12 @@ def _check(contract_id: str, region: str) -> None:
 async def fetch(session: aiohttp.ClientSession, contract_id: str, region: str) -> SupplierSnapshot:
     """The newest card on the listing."""
     _check(contract_id, region)
-    cards = _listed_cards(await fetch_text(session, _LISTING_URL))
+    listing = await fetch_text(session, _LISTING_URL)
+    cards = _listed_cards(listing)
     if not cards:
-        raise ExtractorError("Trevion: no Gas Flex card on the listing")
+        raise no_card_listed(
+            "Trevion: no Gas Flex card on the listing", "/Tariefkaart-Gas-" in listing
+        )
     return await _read(session, contract_id, region, cards[max(cards)])
 
 
@@ -253,22 +257,20 @@ async def _named_values(session: aiohttp.ClientSession, first: date) -> dict[str
     month it is for."""
     cards = await _cards_back_to(session, first)
     values: dict[str, float] = {}
-    empty: ExtractorError | None = None
     for month, url in cards.items():
         if month < first:
             continue
         try:
             text = await fetch_pdf_text(session, url)
         except ExtractorError as err:
-            # One dead link or empty file on the listing is no reason to
-            # lose every other month; a supplier that is down is.
-            empty = passed_over(err) or empty
+            # One dead link on the listing is no reason to lose every other
+            # month; a supplier that is down is.
+            if is_transient_fetch_error(str(err)):
+                raise
             continue
         found = published_index(text)
         if found is not None:
             values[f"{found[0]:%Y-%m}"] = found[1]
-    if empty is not None and not values:
-        raise empty
     return values
 
 

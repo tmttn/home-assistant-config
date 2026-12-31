@@ -81,7 +81,7 @@ from .flow_contracts import (
 )
 from .providers import get as get_extractor
 from .providers import settlement_answer
-from .providers._pdf import memoise_text_fetches
+from .providers._pdf import error_text, memoise_text_fetches
 from .providers._rates import DynamicRates, SpotMonthlyRates
 from .providers._resolve import prices_direct_debit
 from .providers._settle import has_unsettled_index
@@ -353,7 +353,7 @@ class _SweepEngine(_YearMixin):
                         RankedRow(
                             label=_candidate_label(supplier, contract, quarter_hourly),
                             annual=None,
-                            status=f"could not be priced: {err}",
+                            status=f"could not be priced: {error_text(err)}",
                         )
                     )
         if failed:
@@ -547,7 +547,7 @@ class _SweepEngine(_YearMixin):
             # work with, and the live tick answers that by serving the
             # archive's OCR reading. This page has to do the same or the
             # supplier shows up as an error on the one screen that says
-            # whether to switch to it: Ecofix's four contracts read
+            # whether to switch to it: Ecofix's contracts read
             # "card has no text layer" where every rival showed a price.
             archived = await self._ocr_fallback(supplier, contract, region, fetched)
             if archived is None:

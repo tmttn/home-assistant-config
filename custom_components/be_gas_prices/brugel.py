@@ -89,9 +89,10 @@ _URL: Final = (
 )
 # 2026's sheet is filed under the first, 2027's under the second.
 _NAMES: Final = ("Gaz", "gaz")
-# The years read off the period's grid, none having a sheet of its own.
 # 2024's sheet is published as page images and is not read: holding 2023's
 # instead would have it stand in for 2024.
+_IMAGES_YEAR: Final = 2024
+# The years read off the period's grid, none having a sheet of its own.
 _GRID_URLS: Final = {
     2025: "https://brugel.brussels/publication/document/notype/2024/fr/Grille-tarifaire-2025-2029-Gaz.pdf",
 }
@@ -140,9 +141,10 @@ def cached_network(year: int, *, stand_in: bool = True) -> SheetNetwork | None:
 async def ensure_network(session: aiohttp.ClientSession, year: int) -> None:
     """Read ``year``'s sheet unless it is held or failed lately, and the year
     before's while it is not served. A sheet served that gives no network is
-    logged once a backoff, with the earlier year's that stands in. Never
-    raises."""
+    logged once a backoff, with the earlier year's that stands in, and so is
+    one not served where the year before's is not held. Never raises."""
     unread: list[int] = []
+    unfiled = False
     for wanted in (year, year - 1):
         if wanted in _held:
             break
@@ -161,8 +163,13 @@ async def ensure_network(session: aiohttp.ClientSession, year: int) -> None:
                     unread.append(wanted)
             except (ExtractorError, aiohttp.ClientError, TimeoutError) as err:
                 # A warning, since what stands in for it bills in silence,
-                # unless none is filed for the year, as in its first days.
-                log = _LOGGER.debug if is_not_filed_error(str(err)) else _LOGGER.warning
+                # unless none is filed for the year, as in its first days,
+                # or it is the one known not to read.
+                none_filed = is_not_filed_error(str(err))
+                if wanted == year:
+                    unfiled = none_filed
+                expected = none_filed or wanted == _IMAGES_YEAR
+                log = _LOGGER.debug if expected else _LOGGER.warning
                 log("Brugel %d gas tariff sheet not read: %s", wanted, error_text(err))
                 terms = None
             if terms is None:
@@ -175,6 +182,13 @@ async def ensure_network(session: aiohttp.ClientSession, year: int) -> None:
             "Brugel serves a %d gas tariff sheet that gives no network, %s",
             wanted,
             stand_in_text(max((held for held in _held if held < wanted), default=None)),
+        )
+    if unfiled and not {year, year - 1} & _held.keys():
+        # A year whose sheet is not out yet has the year before's.
+        _LOGGER.warning(
+            "Brugel serves no %d gas tariff sheet, %s",
+            year,
+            stand_in_text(max((held for held in _held if held < year), default=None)),
         )
 
 

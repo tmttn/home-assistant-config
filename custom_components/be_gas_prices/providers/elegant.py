@@ -203,9 +203,11 @@ def _card_url(html: str, contract: _ContractDef) -> str:
     )
     found: dict[int, str] = {int(upload): url for url, upload in pattern.findall(html)}
     if not found:
+        # Any name but an electricity card's, a gas card renamed being what
+        # the search for a moved card reads off the listing.
         raise no_card_listed(
             f"Elegant: no {contract.name} gas card on the listing",
-            re.search("_residential", html, re.IGNORECASE),
+            re.search("(?<!electricity)_residential", html, re.IGNORECASE),
         )
     return found[max(found)]
 
@@ -321,7 +323,9 @@ async def _read_on(
     path = _archived_chart_path(body, contract)
     if path is None:
         return None
-    url = f"{_ARCHIVE_CHART_URL}?tariffChartPath={quote(path, safe='')}"
+    # Half a surrogate pair, which the answer's JSON can hold, is asked for as
+    # "?": an address that has no card.
+    url = f"{_ARCHIVE_CHART_URL}?tariffChartPath={quote(path, safe='', errors='replace')}"
     return await _read(session, contract.contract_id, region, url)
 
 

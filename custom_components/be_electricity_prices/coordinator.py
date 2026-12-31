@@ -77,6 +77,7 @@ from .coordinator_tick import _TickMixin
 from .energy_meters import memoise_meter_reads
 from .meter_warm import KeptRows
 from .month_registers import RegisterSource
+from .period_cards import KeptCards
 from .providers import (
     ExtractorError,
     SupplierSnapshot,
@@ -236,6 +237,8 @@ class BePricesCoordinator(
         # it fetches the old supplier's cards, and kept with the periods it was
         # priced for. Persisted, so a restart the same day serves it.
         self._previous_priced: PricedPeriods | None = None
+        # The card of the month each of them ended in (period_cards.py).
+        self._previous_cards: KeptCards = {}
         self._previous_pricing: asyncio.Task[None] | None = None
         # Which periods the last pricing was started for, and when, so one
         # that could not price them waits for the next hourly tick.
@@ -511,9 +514,9 @@ class BePricesCoordinator(
         self._quarter_grid_days: set[date] = set()
         self._peak_kw: float = 0.0
         self._peak_month: date | None = None
-        # Completed months' peaks, keyed by their ISO first-of-month, capped at
-        # the 11 most recent. Together with the running _peak_kw they form the
-        # rolling twelve Fluvius averages to bill the capacity tariff.
+        # Completed months' peaks, keyed by their ISO first-of-month, as far
+        # back as coordinator_peak keeps them. The eleven most recent and the
+        # running _peak_kw are the twelve Fluvius averages to bill this month.
         self._peak_history: dict[str, float] = {}
         self._last_error: str = ""
         # Set by async_unload_entry. A slow in-flight tick can resume after

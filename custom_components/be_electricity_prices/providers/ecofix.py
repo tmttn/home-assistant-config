@@ -29,16 +29,20 @@ Ecofix publishes residential electricity tariff cards at stable URLs:
 
     https://portal.ecofixgp.be/docs/prices/current/EL_Ecofix_<PRODUCT>_NL.pdf
 
-Four products are sold today:
+Eight products are sold today:
 
   - Motion         : dynamic, 15-min Belpex-indexed, phone customer service.
   - Motion Online  : dynamic, 15-min Belpex-indexed, online-only.
   - Flexy          : variable, monthly RLP-weighted Belpex average.
   - Flexy Online   : variable, online-only, with its own coefficients and fee.
+  - Be Motion      : Motion on a three-year contract, dearer.
+  - Be Motion+     : Be Motion at a higher price, none printed for Ecofix Digi.
+  - Be Flexy       : Flexy on a three-year contract, dearer.
+  - Be Flexy+      : Be Flexy at a higher price, none printed for Ecofix Digi.
 
 Cards cover Flanders + Wallonia in one PDF (no Brussels rows). The same DSO
-and tax overlay is repeated across the three monthly cards; only the
-energy formula and yearly fixed fee differ between them.
+and tax overlay is repeated across the monthly cards; only the energy
+formula and what is charged a year differ between them.
 
 The PDF text layout requires pdfplumber's row reconstruction
 (``fetch_pdf_text_layout``); pypdf returns the Wallonia DSO block in
@@ -55,6 +59,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import date
+from urllib.parse import unquote
 
 import aiohttp
 
@@ -119,16 +124,49 @@ class _ContractDef:
     label: str
     kind: TariffKind
     slug: str  # filename stem after EL_Ecofix_
+    # False for a card the tariff-card page does not link, which the portal
+    # serves at its address all the same.
+    listed: bool = True
+    # False for an Online card, the only one without a box for Ecofix Digi.
+    digi_box: bool = True
 
 
 _CONTRACTS: tuple[_ContractDef, ...] = (
     _ContractDef("ecofix_motion", "Ecofix Motion", "dynamic", "Motion"),
     _ContractDef(
-        "ecofix_motion_online", "Ecofix Motion Online", "dynamic", "Motion_Online"
+        "ecofix_motion_online",
+        "Ecofix Motion Online",
+        "dynamic",
+        "Motion_Online",
+        digi_box=False,
     ),
     _ContractDef("ecofix_flexy", "Ecofix Flexy", "variable", "Flexy"),
     _ContractDef(
-        "ecofix_flexy_online", "Ecofix Flexy Online", "variable", "Flexy_Online"
+        "ecofix_flexy_online",
+        "Ecofix Flexy Online",
+        "variable",
+        "Flexy_Online",
+        digi_box=False,
+    ),
+    _ContractDef(
+        "ecofix_be_motion", "Ecofix Be Motion", "dynamic", "Be_Motion", listed=False
+    ),
+    _ContractDef(
+        "ecofix_be_motion_plus",
+        "Ecofix Be Motion+",
+        "dynamic",
+        "Be_Motion+",
+        listed=False,
+    ),
+    _ContractDef(
+        "ecofix_be_flexy", "Ecofix Be Flexy", "variable", "Be_Flexy", listed=False
+    ),
+    _ContractDef(
+        "ecofix_be_flexy_plus",
+        "Ecofix Be Flexy+",
+        "variable",
+        "Be_Flexy+",
+        listed=False,
     ),
 )
 
@@ -144,8 +182,9 @@ def _document_url(contract: _ContractDef) -> str:
 # keeps the match on a path rather than on prose. Digits and hyphens are in the
 # class deliberately: with a letters-only stem an Ecofix product named for its
 # term (EL_Ecofix_Flexy_24_NL.pdf) matches nothing and the catalogue check goes
-# green on it, which is the exact failure this replaces.
-_CARD_URL_RE = re.compile(r"/EL_Ecofix_([A-Za-z0-9_-]+)_NL\.pdf")
+# green on it, which is the exact failure this replaces. So are the plus of Be
+# Motion+ and the percent it is escaped with.
+_CARD_URL_RE = re.compile(r"/EL_Ecofix_([A-Za-z0-9_+%-]+)_NL\.pdf")
 
 
 _DUTCH_MONTHS: dict[str, int] = {name: i for i, name in enumerate(NL_MONTHS, 1)}
@@ -217,7 +256,9 @@ async def discover(session: aiohttp.ClientSession) -> set[str]:
     except ExtractorError as err:
         _LOGGER.warning("Ecofix discover: %s unreachable: %s", _LISTING_URL, err)
         return await _head_probe_ids(session)
-    return {f"ecofix_{slug.lower()}" for slug in _CARD_URL_RE.findall(listing)}
+    known = {c.slug: c.contract_id for c in _CONTRACTS}
+    slugs = {unquote(slug) for slug in _CARD_URL_RE.findall(listing)}
+    return {known.get(slug, f"ecofix_{slug.lower()}") for slug in slugs}
 
 
 async def _head_probe_ids(session: aiohttp.ClientSession) -> set[str]:
@@ -246,7 +287,10 @@ def parse_snapshot(
         text, contract.kind
     )
     energy = _extract_energy(
-        text, contract.kind, yearly_fee, vat_multiplier(text, _VAT_RE)
+        text,
+        contract.kind,
+        yearly_fee + _digi_per_year(text, boxed=contract.digi_box),
+        vat_multiplier(text, _VAT_RE),
     )
     injection = _extract_injection(text, contract.kind)
     _require_block_units(text)
@@ -437,6 +481,41 @@ def _extract_fee_and_flanders_renewables(
     fee = max(parsed)
     renewable_cents = min(parsed)
     return fee, renewable_cents / 100.0
+
+
+# The box under the prices that sells the app, "Ecofix Digi (€/maand)" on Motion
+# and Flexy, which their amount follows on a line of its own at the foot of the
+# box, some 330 characters on. The Online cards say in a sentence that they give
+# no right to it, with neither unit nor amount wherever its lines break.
+_DIGI_BOX_RE = re.compile(r"^Ecofix\s+Digi\b[^\n]*", re.MULTILINE)
+_DIGI_AMOUNT_RE = re.compile(r"^\s*(\d+,\d+)\s*$", re.MULTILINE)
+_DIGI_BOX_CHARS = 800
+
+
+def _digi_per_year(text: str, *, boxed: bool) -> float:
+    """What Ecofix Digi costs a year, in EUR including VAT, 0.0 on a card that
+    charges nothing for it.
+
+    It is no option: Ecofix states it is contained in every Motion and Flexy
+    contract ("standaard vervat in onze Flexy- en Motion-contracten"), on top
+    of the yearly fee. The box of Be Motion+ and Be Flexy+ names neither a
+    unit nor an amount, and nothing is billed for it. A box naming the unit
+    without an amount, or an amount without the unit, is refused, since either
+    would bill nothing, and so is a ``boxed`` card whose box is not found: a
+    line the archive's reading left out took 71,88 EUR a year off the fee.
+    """
+    box = _DIGI_BOX_RE.search(text)
+    if box is None:
+        if boxed:
+            raise ExtractorError("Ecofix: the Ecofix Digi box is not on the card")
+        return 0.0
+    charged = "(€/maand)" in "".join(box.group().split())
+    amount = _DIGI_AMOUNT_RE.search(text, box.end(), box.end() + _DIGI_BOX_CHARS)
+    if charged != (amount is not None):
+        raise ExtractorError(
+            "Ecofix: the Ecofix Digi box states an amount or its unit, not both"
+        )
+    return to_float(amount.group(1)) * 12 if amount else 0.0
 
 
 # ---- publication / validity --------------------------------------------------

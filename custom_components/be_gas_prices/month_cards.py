@@ -47,7 +47,6 @@ from homeassistant.util import dt as dt_util
 from .const import CARD_ARCHIVE_URL
 from .providers._messages import error_text
 from .providers._pdf import (
-    EMPTY_ANSWER,
     checked_request,
     guarded,
     is_transient_fetch_error,
@@ -67,10 +66,6 @@ _LOGGER = logging.getLogger(__name__)
 # again: the archive can capture a month late, and a supplier can reissue.
 _ABSENT_TTL = timedelta(days=1)
 
-# How many months, the running one included, are looked back over for a card
-# to stand in.
-CARD_MONTHS_BACK = 12
-
 # A row is a few kB: the largest of the 3,037 the archive held on 5 November
 # 2026 was 4 kB. One past this is refused as it streams rather than parsed
 # on the event loop.
@@ -82,7 +77,8 @@ CardSource = Literal["supplier", "archive"]
 @dataclass(frozen=True)
 class MonthCard:
     """A month's card and where it came from, or an absent month. A card
-    with no source is the one the entry held as its month ended (``keep``)."""
+    with no source is one the entry, or an earlier contract of it, was
+    priced on (``keep``)."""
 
     snapshot: SupplierSnapshot | None
     source: CardSource | None
@@ -94,6 +90,11 @@ class MonthCard:
 
 class ArchiveUnavailable(Exception):
     """GitHub did not answer, or not with a row; the month may well be there."""
+
+
+class NoArchivedRow(ArchiveUnavailable):
+    """GitHub answered with something that is no row, as a page in its place
+    or one cut short. That says nothing of the other months' rows."""
 
 
 class ArchivedRow(NamedTuple):
@@ -112,13 +113,13 @@ class ArchivedRow(NamedTuple):
 _NO_ROW_TOLD: set[str] = set()
 
 
-def _no_row(url: str, reason: str) -> ArchiveUnavailable:
+def _no_row(url: str, reason: str) -> NoArchivedRow:
     """The error for an answer that is no row, as a proxy's page may stand in
     the place of every one for good."""
     log = _LOGGER.debug if url in _NO_ROW_TOLD else _LOGGER.warning
     log("card archive row %s not read: %s", url, reason)
     _NO_ROW_TOLD.add(url)
-    return ArchiveUnavailable(f"no card archive row at {url}: {reason}")
+    return NoArchivedRow(f"no card archive row at {url}: {reason}")
 
 
 async def fetch_archived_card(
@@ -141,8 +142,8 @@ async def fetch_archived_row(
     month: str,
 ) -> ArchivedRow | None:
     """The card archive's row for one month, or None where it holds none this
-    release reads. Raises ArchiveUnavailable where the answer is no row at
-    all, as a page in its place or one cut short."""
+    release reads. Raises ArchiveUnavailable where GitHub does not answer,
+    NoArchivedRow where the answer is no row at all."""
     url = f"{CARD_ARCHIVE_URL}/{supplier}/{contract}/{region}/{month}.json"
     try:
         async with checked_request(session, url, timeout=20) as resp:
@@ -204,8 +205,7 @@ async def current_card(
     with an OCR engine every day and files the reading as an ordinary row,
     leaving out every line on which the engine refused a mark, so a figure
     in the row was read whole. Raises the fetch's error where there is no
-    such row, or the entry keeps the archive out, and from the archive's
-    where it did not answer.
+    such row, or the entry keeps the archive out.
 
     A card put up before its month began (OCTA+'s, on the last day of the
     month before) is not yet in force: the running month's own card, from
@@ -223,7 +223,7 @@ async def current_card(
             row = await fetch_archived_row(session, extractor.id, contract, region, month)
         except ArchiveUnavailable as unavailable:
             _LOGGER.debug("card archive unavailable: %s", unavailable)
-            raise err from unavailable
+            row = None
         if row is None:
             raise err from None
         return row.snapshot, "ocr" if row.read_by_ocr else "archive"
@@ -263,14 +263,44 @@ def card_of_month(card: SupplierSnapshot, month: str) -> bool:
     return card.valid_until is not None and f"{card.valid_until:%Y-%m}" == month
 
 
+def own_card(card: SupplierSnapshot, month: str) -> bool:
+    """Whether a card served in ``month`` is the month's own: it ends with
+    it, or has no end date, being in force until the next one, and names no
+    later month."""
+    if card.valid_until is None:
+        return card.publication_label <= month
+    return card_of_month(card, month)
+
+
+def newer(card: SupplierSnapshot, held: SupplierSnapshot) -> bool:
+    """Whether ``card`` is a later card than ``held``: by its end date, or by
+    the month it names where a card has none, being in force until the next
+    one (Bolt's variable cards)."""
+    if card.valid_until is None or held.valid_until is None:
+        return card.publication_label > held.publication_label
+    return card.valid_until > held.valid_until
+
+
+def over(card: SupplierSnapshot, today: date) -> bool:
+    """Whether the month ``card`` prices has ended by ``today``."""
+    return card.valid_until is not None and today > card.valid_until
+
+
+def stays_in_hand(held: SupplierSnapshot, card: SupplierSnapshot, today: date) -> bool:
+    """Whether the card ``held`` stays where the supplier serves ``card``: it
+    still shows a month that is over, or took the later card back, or it
+    already serves a later month's and no archive has the running month's,
+    which is the one in hand."""
+    if over(card, today) and newer(held, card):
+        return True
+    return card_of_month(held, f"{today:%Y-%m}") and newer(card, held)
+
+
 class MonthCardCache:
     """Past months' cards for one entry, in memory and in its store."""
 
     def __init__(self) -> None:
         self._rows: dict[str, MonthCard] = {}
-        # When the supplier first and last answered with an empty file for a
-        # card.
-        self._empty: dict[str, tuple[datetime, datetime]] = {}
 
     @staticmethod
     def _key(supplier: str, contract: str, region: str, month: str) -> str:
@@ -292,12 +322,15 @@ class MonthCardCache:
         the last such one, where neither archive has answered: a supplier
         without an archive serves it no more. The month is still asked for,
         at once and then daily as an absent one is, and an answer replaces
-        this card."""
+        this card. A card that is not the month's own is not filed, nor an
+        older version of one without an end date than the one filed."""
         key = self._key(supplier, contract, region, month)
         held = self._rows.get(key)
+        if not own_card(snapshot, month):
+            return
         if held is None or held.snapshot is None:
             self._rows[key] = MonthCard(snapshot, None, fetched_at, reread=True)
-        elif held.source is None:
+        elif held.source is None and not newer(held.snapshot, snapshot):
             # The supplier corrected it while it still served that month's.
             self._rows[key] = replace(held, snapshot=snapshot)
 
@@ -358,10 +391,7 @@ class MonthCardCache:
             try:
                 snapshot = await guarded(extractor.label, fetcher(session, contract, region, day))
             except ExtractorError as err:
-                if not self._stays_empty(key, str(err), now) or unavailable is not None:
-                    unavailable = err
-            else:
-                self._empty.pop(key, None)
+                unavailable = err
             if snapshot is not None:
                 source = "supplier"
         if snapshot is None and unavailable is not None:
@@ -380,22 +410,6 @@ class MonthCardCache:
             )
         self._rows[key] = row
         return row
-
-    def _stays_empty(self, key: str, message: str, now: datetime) -> bool:
-        """Whether the supplier has answered with an empty file for a day: a
-        file it put up empty, which is no card, rather than a server at
-        fault. Asked for every tick for good, it left the contract signed
-        that month with a card not read just now, whatever was typed. Two
-        answers days apart, for a month only an action asks for, are two
-        faults."""
-        if not message.endswith(EMPTY_ANSWER):
-            self._empty.pop(key, None)
-            return False
-        first, last = self._empty.get(key, (now, now))
-        if now - last > 2 * _ABSENT_TTL:
-            first = now
-        self._empty[key] = (first, now)
-        return now - first >= _ABSENT_TTL
 
     def to_json(self) -> dict[str, Any]:
         """The held cards for the entry's store; absent months are not kept

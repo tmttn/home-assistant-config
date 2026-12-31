@@ -98,12 +98,12 @@ from .providers import (
 from .providers import (
     get as get_extractor,
 )
-from .snapshot_months import archived_months_present
 from .snapshot_resolve import analog_meter
 from .snapshot_store import _monthly_snapshots
 from .spot_stats import index_window_start, own_day_ahead, quarter_start
 from .synergrid import RlpWeights, SppWeights
 from .year_end_cost import _compute_year_end_cost
+from .year_gaps import archived_months_present
 from .ytd_cost import _compute_current_year_cost
 
 _LOGGER = logging.getLogger(__name__)
@@ -647,15 +647,16 @@ class _CostsMixin:
         new one lands.
 
         A pricing that could not price one of the periods at all, or priced
-        it on the entry's current card or off cards standing in for its
-        signing card because a read failed just now, is not kept for the day:
-        the year reads unknown, or bills those days on another card, while it
-        stands, so the next hourly tick asks again rather than tomorrow's. A
-        period no archive kept any card of is settled on that stand-in and
-        asked again the next day, as its cards will not turn up within the
-        hour. Not sooner: the pricing asks for a refresh when it lands, and
-        that refresh is a tick, so without the wait a period that cannot be
-        priced was fetched and walked again every few seconds.
+        it on a card from before its days, on the entry's current card or off
+        cards standing in for its signing card because a read failed just now,
+        is not kept for the day: the year reads unknown, or bills those days
+        on another card, while it stands, so the next hourly tick asks again
+        rather than tomorrow's. A period no archive kept any card of is
+        settled on that stand-in and asked again the next day, as its cards
+        will not turn up within the hour. Not sooner: the pricing asks for a
+        refresh when it lands, and that refresh is a tick, so without the wait
+        a period that cannot be priced was fetched and walked again every few
+        seconds.
         """
         key = periods_key(periods)
         peak = self._previous_peak_kw(periods)
