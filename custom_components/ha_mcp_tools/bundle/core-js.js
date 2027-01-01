@@ -1,4 +1,4 @@
-// core-js-bundle 3.51.0 sha512-4MBq7/i9ceGF7MQIGj6bpHsKTiuvEWJ3zeH2g/z//jvN9n/rGnVQdnil9agwoG3fJmu+nx6haRP6DMQLUDOGjw== build 2
+// core-js-bundle 3.51.0 sha512-4MBq7/i9ceGF7MQIGj6bpHsKTiuvEWJ3zeH2g/z//jvN9n/rGnVQdnil9agwoG3fJmu+nx6haRP6DMQLUDOGjw== build 3
 /**
  * core-js 3.51.0
  * © 2013–2025 Denis Pushkarev (zloirock.ru), 2025–2026 CoreJS Company (core-js.io). All rights reserved.

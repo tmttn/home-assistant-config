@@ -3,8 +3,8 @@
 Home Assistant core remains the authorization server — the user signs in on
 core's own ``/auth/authorize`` page exactly as before. What changes is what the
 CLIENT learns and calls: the unified ``{OAUTH_BASE}/authorize`` redirects the
-browser into core, and ``{OAUTH_BASE}/token`` forwards the exchange
-server-side. Two problems this kills:
+browser into core, and ``{OAUTH_BASE}/token`` has core answer the exchange.
+Two problems this kills:
 
 * **Cached-endpoint stickiness.** A client that cached our advertised
   endpoints keeps reaching component-owned routes after an auth-mode switch,
@@ -653,10 +653,8 @@ def rewrite_token_response_body(
     """Replace a core token response's ``refresh_token`` with an envelope.
 
     Returned unchanged for anything without a string ``refresh_token`` to wrap
-    (core's refresh response is access_token/token_type/expires_in only today).
-    Applied to EVERY server-side-forwarded 200 rather than just the code leg,
-    so a core that starts rotating refresh tokens stays covered without a
-    second change here.
+    (before 2027.1, core's refresh response had none). Applied to EVERY
+    server-side-forwarded 200, the refresh leg included.
     """
     try:
         parsed = json.loads(body)
@@ -681,8 +679,7 @@ def rewrite_token_response_body(
         return body
     core_refresh_token = parsed.get("refresh_token")
     if not isinstance(core_refresh_token, str):
-        # Expected on the refresh leg: core answers access_token/token_type/
-        # expires_in with nothing to wrap. Silent by design.
+        # Expected on the refresh leg before 2027.1: nothing to wrap.
         return body
     parsed["refresh_token"] = wrap_refresh_token(
         signing_key, core_refresh_token, forward_client_id, presented_client_id
@@ -700,7 +697,7 @@ class RefreshDisposition(Enum):
     redirect_uri; the caller must answer ``invalid_grant`` locally instead of
     relaying a guaranteed core failure into its failed-login accounting
     (#2217 review — previously only DCR blobs got that answer, so CIMD
-    identities of the same shape were 307'd into core on every token expiry).
+    identities of the same shape failed in core on every token expiry).
     Reachable only for pre-envelope refresh tokens (#2248), which one
     re-authorize migrates to an envelope that names its identity outright.
     """
