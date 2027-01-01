@@ -179,12 +179,14 @@ def after_last_card(
     return withdrawn is not None and month > last_card_month(withdrawn)
 
 
-def prints_earlier_network(supplier_id: str | None, contract_id: str | None) -> bool:
-    """Whether some of this product's cards print an earlier year's network
-    table (``Contract.earlier_network_cards``), read from the registry for
-    the reason :func:`offers_quarter_hourly` gives."""
+def prints_earlier_network(
+    supplier_id: str | None, contract_id: str | None, region: str
+) -> bool:
+    """Whether some of this product's cards for ``region`` print an earlier
+    year's network table (``Contract.earlier_network_cards``), read from the
+    registry for the reason :func:`offers_quarter_hourly` gives."""
     contract = _contract(supplier_id, contract_id)
-    return contract is not None and contract.earlier_network_cards
+    return contract is not None and region in contract.earlier_network_cards
 
 
 def signing_cards(
@@ -396,6 +398,17 @@ def holds_signing_card(supplier_id: str | None) -> bool:
         return False
     extractor = EXTRACTORS.get(supplier_id or "")
     return extractor is None or not extractor.one_card_for_all
+
+
+def feed_in_unstated(supplier_id: str | None, snapshot: SupplierSnapshot) -> bool:
+    """Whether the card leaves out a feed-in price its contract may well pay,
+    as OCTA+'s and Mega's do since January 2027. Not one that can be paying
+    none (``SupplierExtractor.may_pay_no_feed_in``), nor a custom contract,
+    whose box was left empty."""
+    if snapshot.injection is not None or supplier_id == SUPPLIER_CUSTOM:
+        return False
+    extractor = EXTRACTORS.get(supplier_id or "")
+    return extractor is None or not extractor.may_pay_no_feed_in
 
 
 def takes_signing_rate(data: Mapping[str, Any]) -> bool:

@@ -257,14 +257,14 @@ class TaxOverlay:
     # the law is held, and the coordinator refuses to publish a price that
     # still carries it.
     protected_excise_unread: bool = False
-    # True on a residential card that prints neither federal levy, so
-    # ``federal_excise`` and ``energy_contribution`` are placeholders of 0.
-    # Both are set by law and owed by every household whatever the card
-    # says, so the resolver bills the delivery month's from the law and
-    # clears this: the rate of the text in force from ``resolve_federal_excise``,
-    # the archived wording's schedule and contribution before it
-    # (``_stand_in_levies``). The coordinator publishes nothing while it is
-    # still set.
+    # True on a residential card that prints neither federal levy, or prints
+    # the excise and heads the energy contribution without its figure, so
+    # what it leaves out is a placeholder of 0. Both are set by law and owed
+    # by every household whatever the card says, so the resolver bills what is
+    # missing from the law and clears this: the rate of the text in force from
+    # ``resolve_federal_excise``, the archived wording's schedule and
+    # contribution before it (``_stand_in_levies``). The coordinator publishes
+    # nothing while it is still set on a running card without its excise.
     federal_levies_unread: bool = False
     energy_fund_eur_per_month: float = 0.0
     # 0.0 means the snapshot's prices are already VAT-incl (the convention
@@ -714,6 +714,11 @@ class SupplierExtractor:
     # over the year they name. No signing card then holds a price
     # (``providers.holds_signing_card``).
     one_card_for_all: bool = False
+    # Set where a card that prints no feed-in price can be one that pays none,
+    # and not one whose price is stated elsewhere: the social tariff, no law
+    # setting its feed-in, and DATS 24, which paid one in Flanders only. Its
+    # household is told of no credit missing (``providers.feed_in_unstated``).
+    may_pay_no_feed_in: bool = False
     # Set when the supplier has announced it is leaving the residential
     # market: the date its contracts stop being supplied, and the registry
     # id of the supplier taking them over. Two effects, both deliberate:

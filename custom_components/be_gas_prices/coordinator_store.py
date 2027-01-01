@@ -29,6 +29,7 @@ digests that say whether a figure held for it still stands.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -40,6 +41,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
+from homeassistant.util.file import WriteError
+from homeassistant.util.json import SerializationError
 
 from . import excise_law, fluvius, law_archive, network_archive, tarbel, vat_rates
 from .bill import add_months
@@ -92,6 +95,7 @@ class _StoreMixin:
     _snapshot: SupplierSnapshot | None
     _stand_in: bool
     _store: Store[dict[str, Any]]
+    _writing: asyncio.Lock
     backfill_stamp: str | None
     card_missing: bool
     card_read_by_ocr: bool
@@ -295,7 +299,19 @@ class _StoreMixin:
             # What the card archive kept of the network sheets, only where a
             # contract of the year takes its network from one.
             payload["network_archive"] = network_archive.held_table()
-        await self._store.async_save(payload)
+        try:
+            async with self._writing:
+                await self._store.async_save(payload)
+        except (OSError, SerializationError, WriteError) as err:
+            # Home Assistant logged the last two itself until 2027.1, which
+            # raises them, and has always raised a storage folder it cannot
+            # make as the plain OSError. A full disk is no reason to lose the
+            # prices in memory.
+            _LOGGER.error(
+                "the card and the figures held could not be saved, and a restart "
+                "goes back to those saved last: %s",
+                err,
+            )
 
     def _restore_price_history(self, held: Any) -> None:
         """Adopt the stored price history check (``price_history.py``)."""
@@ -350,6 +366,12 @@ class _StoreMixin:
     async def async_save(self) -> None:
         """Write the store now, outside a tick."""
         await self._save_persistent()
+
+    async def async_written(self) -> None:
+        """Wait for a write of the store under way, which runs in a thread
+        that nothing stops, and for those queued behind it."""
+        async with self._writing:
+            pass
 
     def _sheet_dsos(self, today: date) -> list[str]:
         """The DSO of each contract of the year with a card that takes its

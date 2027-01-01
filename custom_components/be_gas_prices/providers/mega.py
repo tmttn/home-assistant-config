@@ -213,6 +213,9 @@ _CONTRACTS: tuple[_ContractDef, ...] = (
         "Off-peak Impact",
         "Offpeak Impact Flex",
         regions=frozenset({REGION_WALLONIA}),
+        # Off the listing with the January 2027 cards, while the CDN has its
+        # card of that month, "valables pour tout contrat signé en 01/2027".
+        last_card="122026-Offpeak-Impact-Var",
     ),
     _ContractDef("mega_smart_fixed", "Mega Smart Fixed", "fixed", "Smart Fixed", "Smart Fixed"),
     _ContractDef("mega_cosy_fixed", "Mega Cosy Fixed", "fixed", "Cosy Fixed", "Cosy Fixed"),
@@ -347,7 +350,8 @@ def issued_urls(current: str, until: date) -> list[str]:
     without an issue date.
 
     Both months in the filename move: the ``-MMYYYY-`` segment and the month
-    of the suffix's issue date. A suffix with no date is the month's only
+    of the suffix's issue date, which a link may still have of an earlier
+    month ("012027-Smart0112"). A suffix with no date is the month's only
     name.
     """
     match = None
@@ -356,7 +360,7 @@ def issued_urls(current: str, until: date) -> list[str]:
     if match is None:
         raise ExtractorError(f"Mega: no month in card URL {current}")
     product, *variant = re.split(
-        rf"(?<=[A-Za-z])\d{{2}}{match.group(1)}(?=[-.])", current[match.end() :], maxsplit=1
+        r"(?<=[A-Za-z])\d{2}(?:0[1-9]|1[0-2])(?=[-.])", current[match.end() :], maxsplit=1
     )
     name = f"{current[: match.start()]}-{until:%m%Y}-{product}"
     if not variant:
@@ -400,7 +404,12 @@ async def _last_issue(session: aiohttp.ClientSession, current: str, until: date)
 
 
 async def fetch(session: aiohttp.ClientSession, contract_id: str, region: str) -> SupplierSnapshot:
-    """The card the listing links today for ``contract_id`` in ``region``."""
+    """The card the listing links today for ``contract_id`` in ``region``.
+
+    The listing of 1 January 2027 had moved the month in its links and not
+    the issue dates: "012027-Smart0112" led to a page saying the card was
+    being generated, while January's card stood under "012027-Smart0101". So
+    where the link has no card, the last one issued this month is read."""
     contract = require_contract(_CONTRACTS_BY_ID, contract_id, "Mega")
     if contract.withdrawn is not None:
         raise ExtractorError(
@@ -408,6 +417,8 @@ async def fetch(session: aiohttp.ClientSession, contract_id: str, region: str) -
             "only its past cards are read"
         )
     url = card_url(await fetch_text(session, _LISTING_URL), contract_id, region)
+    if not await _is_filed(session, url):
+        url = await _last_issue(session, url, dt_util.now().date()) or url
     return await _read(session, contract_id, region, url)
 
 
@@ -547,9 +558,14 @@ def _card_month(flat: str) -> date:
 
 _PRICE_RE = re.compile(rf"Coût énergie \(c€/kWh\){_GAP}({_FIG})\s*\n")
 _FEE_RE = re.compile(rf"Redevance fixe \(€/an\){_GAP}({_FIG})\s*\n")
+# Since January 2027 the formula starts with the yearly fee before VAT, the one
+# the energy block prints with it: "66,04€ + ZTP x 1,08 + 1,6 c€/kWh" beside
+# "Redevance fixe (€/an) 70".
 _FORMULA_RE = re.compile(
     rf"formule tarifaire pour le gaz est la suivante \(HTVA\) ?: "
-    rf"((ZTP|TTF)1? x ({_FIG}) ([{SIGN_CHARS}]) ({_FIG}) c€/kWh)"
+    rf"(?:(?P<fee>{_FIG}) ?€ \+ )?"
+    rf"(?P<formula>(?P<index>ZTP|TTF)1? x (?P<factor>{_FIG}) "
+    rf"(?P<sign>[{SIGN_CHARS}]) (?P<base>{_FIG}) c€/kWh)"
 )
 # The index the formula names, as the card defines it. The January 2024 card
 # calls it TTF1 in the formula, as the indexation page does, and TTF there. It has to be the
@@ -589,22 +605,24 @@ def _energy(text: str, flat: str, contract: _ContractDef, vat: float) -> FixedRa
     definition = _INDEX_DEFINITION_RE.search(flat)
     if formula is None or definition is None:
         raise ExtractorError("Mega: indexation formula not found")
-    if formula.group(2) != definition.group(1):
+    if formula["index"] != definition.group(1):
         raise ExtractorError("Mega: the formula and its index definition disagree")
+    if formula["fee"] and abs(to_float(formula["fee"]) * vat - yearly_fee) > 0.02:
+        raise ExtractorError("Mega: the formula and the energy block disagree on the yearly fee")
     # The price at the last month the index is known for is a fact; the
     # headline is a twelve-month forecast, kept for a card that stops
     # printing the other.
     last_known = _LAST_KNOWN_RE.search(flat)
     printed = to_float(last_known.group(1)) if last_known else headline
-    base = parse_sign(formula.group(4)) * to_float(formula.group(5))
+    base = parse_sign(formula["sign"]) * to_float(formula["base"])
     return IndexedRates(
         # c EUR/kWh on an index in c EUR/kWh is EUR/kWh per 1000 EUR/MWh.
-        factor=to_float(formula.group(3)) / 1000.0 * vat,
+        factor=to_float(formula["factor"]) / 1000.0 * vat,
         base=base / 100.0 * vat,
-        index=_INDEX_NAMES[formula.group(2)],
+        index=_INDEX_NAMES[formula["index"]],
         price=printed / 100.0,
         yearly_fixed_fee=yearly_fee,
-        formula=formula.group(1),
+        formula=formula["formula"],
     )
 
 

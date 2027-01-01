@@ -33,16 +33,13 @@ overlays live in ``_mega_overlays.py``; ``mega.py`` keeps the URL resolution,
 the archive and ``parse_snapshot``, which calls into both.
 
 The split changed no behaviour. The settled legs a closed month takes off
-the card after it (``_settled_energy``, ``_settled_injection``) live here
-too, beside the sentence they read.
+the card after it live in ``_mega_settle.py``.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import replace
 from datetime import date
-from typing import Any
 
 from ._parse import GAP, SIGN_CHARS, parse_sign, stated_unit, to_float
 from ._pdf import (
@@ -89,14 +86,15 @@ _INJECTION_FORMULA_RE = re.compile(
 )
 
 
-# The Day Ahead both formulas multiply is stated once, after them: "la
+# The Day Ahead both formulas multiply is stated once, after them up to 2026: "la
 # dernière valeur connue du paramètre pour le mois précédent (le 31/10 entre
 # 23h45 et 24h) est la suivante (en c€/kWh): 23.226", in c€/kWh on every card
 # since July 2025, the first archived. It ends 444 to 819 characters after
 # the consumption factor and 1215 to 2308 after the feed-in one, which the
 # card prints first, a distance that has moved by 500 from one month to the
-# next. The sentence is the only one on the card stating a unit in brackets,
-# so the reach can be wide.
+# next. From January 2027 it stands before the consumption formula, 538 to
+# 1105 characters. The sentence is the only one on the card stating a unit in
+# brackets, so the reach can be wide.
 _INDEX_UNIT_RE = re.compile(
     r"valeur\s+connue\s+du\s+param[eè]tre\s+pour\s+le\s+mois\s+pr[ée]c[ée]dent"
     r"\s*\([^()]{0,40}\)\s*est\s+la\s+suivante\s*\(en\s+([^()]{0,20})\)"
@@ -106,8 +104,14 @@ _INDEX_UNIT_REACH = 3500
 
 
 def _index_unit(text: str, formula: re.Match[str]) -> str | None:
-    """The unit the card states the Day Ahead in, behind ``formula``."""
-    return stated_unit(text, _INDEX_UNIT_RE, formula.span(1), after=_INDEX_UNIT_REACH)
+    """The unit the card states the Day Ahead in, either side of ``formula``."""
+    return stated_unit(
+        text,
+        _INDEX_UNIT_RE,
+        formula.span(1),
+        before=_INDEX_UNIT_REACH,
+        after=_INDEX_UNIT_REACH,
+    )
 
 
 def _parse_formula(match: re.Match[str] | None) -> tuple[float, float] | None:
@@ -131,8 +135,11 @@ def _parse_formula(match: re.Match[str] | None) -> tuple[float, float] | None:
 # :func:`_cents_base` reads the misprint only on a base no such formula could
 # have. The labels are matched in any case, the unit as the cards print it.
 _FORMULA_UNIT = r"((?-i:c?€/kWh))"
-# The index, which the cards up to December 2023 call Belpex.
-_INDEX = r"(?:Epex|Belpex)"
+# The index, which the cards up to December 2023 call Belpex. From January 2027
+# the yearly fee stands before it, excluding VAT: "65€ + Epex * 1,1095 + 2,75
+# c€/kWh". Looked for at the start of a figure only, or a long run of digits is
+# read again from each of them.
+_INDEX = r"(?:(?<![\d.,])[\d.,]+\s*€\s*\+\s*)?(?:Epex|Belpex)"
 # The page footer, "Sources d'énergie pour : ... www.mega.be", which falls in
 # the middle of the sentence on some cards.
 _FOOTER = r"(?:Sources\s+d.énergie(?:(?!www\.mega\.be)[^€]){0,450}www\.mega\.be\s*)?"
@@ -214,11 +221,16 @@ _IMPACT_BAND_RES = {
 }
 
 
-# "ponderee par le RLP (publie par Synergrid)". Accents survive the text
+# "ponderee par le RLP (publie par Synergrid)", and from January 2027 "les
+# volumes de consommation attribues au mois concerne sont repartis entre les
+# quarts d'heure selon le profil de reference applicable (RLP0N ou SLP pour
+# l'exclusif nuit)", on the SME cards too. Accents survive the text
 # layer inconsistently and the line wraps, so tolerate both spellings and any
 # run of whitespace.
 _RLP_CLAUSE_RE = re.compile(
-    r"pond[\u00e9e]r[\u00e9e]e?\s+par\s+le\s+RLP", re.IGNORECASE
+    r"pond[\u00e9e]r[\u00e9e]e?\s+par\s+le\s+RLP"
+    r"|selon\s+le\s+profil\s+de\s+r[\u00e9e]f[\u00e9e]rence\s+applicable\s+\(RLP0N\b",
+    re.IGNORECASE,
 )
 
 
@@ -234,9 +246,9 @@ def _rlp_indexed(text: str) -> bool:
     """Whether the card says its monthly index is weighted by the RLP profile.
 
     Read from the card rather than assumed per product: Mega prints the clause
-    on its variable residential and professional cards and drops it on the SME
-    ones, and a product that stops printing it should go back to the plain
-    mean without an edit here.
+    on its variable residential and professional cards and left it off the SME
+    ones up to December 2026, and a product that stops printing it should go
+    back to the plain mean without an edit here.
     """
     return bool(_RLP_CLAUSE_RE.search(re.sub(r"\s+", " ", text)))
 
@@ -269,8 +281,8 @@ def _variable_cohort_coefficients(
 
     Reading it as a plain mean billed 2,4 to 7,6 percent under the index Mega
     settles at, about 21 EUR a year at 3500 kWh. :func:`_rlp_indexed` reads the
-    clause from the card, so a product that drops it, as the SME cards do,
-    keeps the plain mean.
+    clause from the card, so a product that drops it, as the SME cards did up
+    to December 2026, keeps the plain mean.
     """
     match = _VARIABLE_MONO_FORMULA_RE.search(re.sub(r"\s+", " ", text))
     base = None if match is None else _cents_base(match)
@@ -356,6 +368,15 @@ def _impact_band_coefficients(
     return out
 
 
+def _require_a_billed_price(realized: dict[str, float], formula: bool) -> None:
+    """Refuse a variable or Impact card of which neither the formula nor the
+    prices it settled a month at were read. Its table alone is a forecast for
+    twelve months, and the professional cards of January 2027, whose formulas
+    are worded another way, were billed at it as at a fixed price."""
+    if not (realized or formula):
+        raise ExtractorError("Mega: no formula and no settled price on a variable card")
+
+
 def _extract_energy(
     text: str, kind: TariffKind, *, professional: bool = False
 ) -> EnergyRates:
@@ -413,20 +434,19 @@ def _extract_energy(
             else None
         )
         coefficients = _impact_band_coefficients(text, professional=professional)
+        # All three bands or none. The re-priced leg prices each band off its
+        # own pair, and a partial set would leave the engine falling back to
+        # the PIC formula for the two it could not read: the dearest band
+        # applied to the cheapest hours.
+        month_indexed = None not in coefficients.values()
+        _require_a_billed_price(realized, month_indexed)
         return ImpactRates(
             pic=pic,
             medium=medium,
             eco=eco,
             yearly_fixed_fee=yearly_fee,
             formula=formula,
-            # All three bands or none. The re-priced leg prices each band off
-            # its own pair, and a partial set would leave the engine falling
-            # back to the PIC formula for the two it could not read: the
-            # dearest band applied to the cheapest hours.
-            month_indexed=all(
-                coefficients[f"{band}_factor"] is not None
-                for band in ("pic", "medium", "eco")
-            ),
+            month_indexed=month_indexed,
             # The same "ponderee par le RLP" paragraph as the variable cards.
             rlp_indexed=_rlp_indexed(text),
             rlp_blend=_RLP_BLEND,
@@ -455,6 +475,7 @@ def _extract_energy(
             day_night_under_impact=impact_pair,
         )
     f_factor, f_base = _variable_cohort_coefficients(text, professional=professional)
+    _require_a_billed_price(realized, f_factor is not None)
     bands = _variable_band_coefficients(text, professional=professional)
     ceiling = _energy_price_ceiling(text)
     return VariableRates(
@@ -638,140 +659,6 @@ def _realized_rates(text: str) -> dict[str, float]:
         if m is not None:
             out[key] = to_float(m.group(1).replace(";", ",")) / 100.0
     return out
-
-
-# The coefficient pair each settled band is the formula of, per leg kind.
-_BAND_COEFFICIENTS: dict[type, dict[str, tuple[str, str]]] = {
-    VariableRates: {
-        "mono": ("formula_factor", "formula_base"),
-        "peak": ("formula_factor_peak", "formula_base_peak"),
-        "offpeak": ("formula_factor_offpeak", "formula_base_offpeak"),
-        "exclusive_night": (
-            "formula_factor_exclusive_night",
-            "formula_base_exclusive_night",
-        ),
-    },
-    ImpactRates: {
-        "pic": ("pic_factor", "pic_base"),
-        "medium": ("medium_factor", "medium_base"),
-        "eco": ("eco_factor", "eco_base"),
-    },
-}
-
-
-def _settled_energy(
-    energy: EnergyRates, realized: dict[str, float], stating: EnergyRates
-) -> EnergyRates:
-    """M's energy leg at the figures the M+1 card states for it.
-
-    Those figures are that card's own formulas at M's index, not M's: Online
-    Flex Flanders states 0,1864 for August 2026, the September card's
-    2,703 c base at 135,09 EUR/MWh, where August's own 2,438 c base gives
-    0,18375 at the same index. So the leg is flagged ``settled_as_stated``
-    and bills the stated figures with or without an ENTSO-E key, while its
-    coefficients stay M's, which a contract signed in M keeps, and the index
-    the stating card's coefficients solve the figures to is recorded as
-    ``index_realised``, which such a contract bills M at. A band the sentence
-    leaves out is priced through the stating card's pair, or M's own where
-    that card's text layer lost it. A stating card printing no formula for
-    the leg gives no index, and the caller asks another region's.
-    """
-    pairs = _BAND_COEFFICIENTS.get(type(energy), {})
-    basis = energy
-    carried = type(stating) is type(energy) and getattr(stating, "month_indexed", False)
-    if carried:
-        coefficients: dict[str, Any] = {}
-        for band, values in _band_pairs(stating).items():
-            coefficients.update(zip(pairs[band], values, strict=True))
-        basis = replace(energy, **coefficients)
-    rates: dict[str, Any] = {
-        "current" if band == "mono" else band: rate
-        for band, rate in _with_unstated_bands(realized, basis).items()
-        if band in pairs
-    }
-    if not rates:
-        return energy
-    rates["settled_as_stated"] = True
-    rates["index_realised"] = _stated_index(realized, basis) if carried else None
-    return replace(energy, **rates)
-
-
-def _settled_injection(
-    injection: InjectionRates, stated: float, stating: InjectionRates | None
-) -> InjectionRates:
-    """M's feed-in leg at the figure the M+1 card states for it.
-
-    The same shape as the energy leg: July 2026's stated 3,01 c is the August
-    card's "Epex SPP x 0,80 - 2" at the 62,65 EUR/MWh EBEM and Trevion
-    publish for July, where July's own 0,85 gives 3,33. The leg is credited
-    the stated figure, keeps July's pair for a contract signed in July, and
-    records the index the stating card's formula solves it to. A stating
-    card printing no formula, or one on another index than M's, gives none.
-    """
-    index = None
-    if (
-        stating is not None
-        and stating.spp_indexed
-        and not injection.month_indexed
-        and stating.factor
-        and stating.base is not None
-    ):
-        index = (stated - stating.base) / stating.factor
-    return replace(
-        injection, current=stated, settled_as_stated=True, index_realised=index
-    )
-
-
-def _band_pairs(energy: EnergyRates) -> dict[str, tuple[float, float]]:
-    """Each band's coefficient pair the leg prints, by band."""
-    pairs = {
-        band: (getattr(energy, factor), getattr(energy, base))
-        for band, (factor, base) in _BAND_COEFFICIENTS.get(type(energy), {}).items()
-    }
-    return {
-        band: pair
-        for band, pair in pairs.items()
-        if pair[0] is not None and pair[1] is not None
-    }
-
-
-def _stated_index(realized: dict[str, float], energy: EnergyRates) -> float | None:
-    """The index the first band ``realized`` states solves to through the
-    leg's coefficients, or ``None``."""
-    return next(
-        (
-            (realized[band] - base) / factor
-            for band, (factor, base) in _band_pairs(energy).items()
-            if band in realized and factor
-        ),
-        None,
-    )
-
-
-def _with_unstated_bands(
-    realized: dict[str, float], energy: EnergyRates
-) -> dict[str, float]:
-    """``realized`` with every band it leaves out re-priced at the month's
-    index, solved from a band it states through the leg's coefficients,
-    which on the archive path are the stating card's.
-
-    The June 2026 Flanders Cosy Flex and Smart Flex cards print "Compteur
-    mono- horaire : 16.76.38" for May, which is refused, beside a readable
-    Jour and Nuit. Keeping the May card's own mono billed May at April's
-    settled 13,81 c/kWh where the bands put it at 15,38. All bands solve to
-    one index on every other month, so the missing one is the formula at it.
-    A card printing no coefficients leaves ``realized`` as it is.
-    """
-    index = _stated_index(realized, energy)
-    if index is None:
-        return realized
-    return {
-        **{
-            band: factor * index + base
-            for band, (factor, base) in _band_pairs(energy).items()
-        },
-        **realized,
-    }
 
 
 def _extract_impact_tier(text: str, tier: str) -> float | None:

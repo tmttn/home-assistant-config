@@ -71,7 +71,7 @@ from .fees import (
     compensation_lacks_kva,
 )
 from .markdown_text import escape_markdown
-from .providers import asks_direct_debit
+from .providers import asks_direct_debit, feed_in_unstated
 from .providers import get as get_extractor
 from .providers._pdf import shown_text
 from .providers._rates import Contract
@@ -393,7 +393,13 @@ class _IssuesMixin:
         """
         taxes = None if self._snapshot is None else self._snapshot.taxes
         protected = taxes is not None and taxes.protected_excise_unread
-        household = taxes is not None and taxes.federal_levies_unread
+        # One leaving out the contribution alone has its excise, and the levy
+        # it leaves out was abolished before any month still running.
+        household = (
+            taxes is not None
+            and taxes.federal_levies_unread
+            and not taxes.federal_excise
+        )
         self._sync_issue(
             "excise_law_unread",
             protected or household,
@@ -494,17 +500,30 @@ class _IssuesMixin:
         (``contract_withdrawn_no_spots``). Asked of the leg the tick prices:
         a contract signed on a Trevion LifePowr card of March to May 2026,
         which printed no figure, has none though today's card prints one.
+
+        Worded apart for a card that states no feed-in price at all, as OCTA+'s
+        do since January 2027, which no day-ahead price helps
+        (``feed_in_unstated``).
         """
         card = self._billing_snapshot()
         inj = None if card is None else card.injection
+        unstated = card is not None and feed_in_unstated(
+            self.entry.data.get(CONF_SUPPLIER), card
+        )
         self._sync_issue(
             "feed_in_uncredited",
             self.entry.data.get(CONF_SOLAR_REGIME) == SOLAR_REGIME_INJECTION
-            and inj is not None
-            and inj.factor is not None
-            and (inj.slot_indexed or (inj.current is None and inj.peak is None))
-            and not self._card_is_final()
-            and not spots_available(self.entry.data),
+            and (
+                unstated
+                or (
+                    inj is not None
+                    and inj.factor is not None
+                    and (inj.slot_indexed or (inj.current is None and inj.peak is None))
+                    and not self._card_is_final()
+                    and not spots_available(self.entry.data)
+                )
+            ),
+            translation_key="feed_in_not_printed" if unstated else None,
         )
 
     def _sync_compensation_kva_issue(self) -> None:

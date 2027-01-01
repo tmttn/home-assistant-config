@@ -30,17 +30,22 @@ record is read back.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
+from homeassistant.util.file import WriteError
+from homeassistant.util.json import SerializationError
 
 from .const import DOMAIN
 from .providers import WaterTariff
 from .providers.base import finite_figure, tariff_from_dict
 from .ytd_fold import _YtdCycle
+
+_LOGGER = logging.getLogger(__name__)
 
 # Bumped only if the persisted YTD cycle dict changes shape incompatibly.
 # The minor version carries shape changes so a rollback degrades to a
@@ -61,6 +66,11 @@ _METERED_STORE_VERSION = 1
 _CARD_STORE_VERSION = 1
 
 
+# What a write that failed raises. Home Assistant hands the OSError on in every
+# version, when .storage itself is gone and cannot be made.
+_WRITE_ERRORS = (OSError, SerializationError, WriteError)
+
+
 class _YtdStore(Store[dict[str, Any]]):
     """Store for the YTD cycle anchor, with a place to migrate its shape.
 
@@ -73,12 +83,27 @@ class _YtdStore(Store[dict[str, Any]]):
     knows and re-bootstraps from the recorder.
     """
 
+    _migrated: dict[str, Any] | None = None
+
     async def _async_migrate_func(
         self, old_major_version: int, old_minor_version: int, old_data: dict[str, Any]
     ) -> dict[str, Any]:
-        if old_minor_version < 2:
-            return _migrate_cycle_to_v2(old_data)
-        return old_data
+        self._migrated = _migrate_cycle_to_v2(old_data) if old_minor_version < 2 else old_data
+        return self._migrated
+
+    async def async_load(self) -> dict[str, Any] | None:
+        """Load the record, a migrated one also when it cannot be written.
+
+        Home Assistant writes what it migrated before returning it, and since
+        2027.1 the load fails with that write. The year it read is good.
+        """
+        try:
+            return await super().async_load()
+        except _WRITE_ERRORS as err:
+            if self._migrated is None:
+                raise  # it was not read either
+            _LOGGER.error("could not write %s: %s", self.key, err)
+            return self._migrated
 
 
 def _migrate_cycle_to_v2(old: dict[str, Any]) -> dict[str, Any]:
@@ -176,6 +201,33 @@ def _ytd_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
         f"{DOMAIN}.{entry_id}.ytd",
         minor_version=_YTD_STORE_MINOR_VERSION,
     )
+
+
+async def async_write(store: Store[dict[str, Any]], data: dict[str, Any]) -> bool:
+    """Write ``data`` to ``store`` now, and return False when that failed.
+
+    Home Assistant raises a failed write since 2027.1. What is in memory is
+    as good as before, so no refresh or unload ends on one. An older release
+    logs most and tells nobody, so there it returns True.
+    """
+    try:
+        await store.async_save(data)
+    except _WRITE_ERRORS as err:
+        _LOGGER.error("could not write %s: %s", store.key, err)
+        return False
+    return True
+
+
+async def async_wait_for_writes(*stores: Store[dict[str, Any]]) -> None:
+    """Return once none of ``stores`` is being written.
+
+    Home Assistant cancels an entry's refresh right after its unload, which
+    ends the wait for a write and not the write: its thread went on, and
+    brought back a file the removal had deleted meanwhile.
+    """
+    while writing := next((s for s in stores if s._write_lock.locked()), None):
+        async with writing._write_lock:
+            pass
 
 
 async def async_remove_stores(hass: HomeAssistant, entry_id: str) -> None:

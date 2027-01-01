@@ -669,7 +669,7 @@ def _with_slot_formula(text: str, current: float) -> InjectionRates:
     )
 
 
-def _extract_injection(text: str) -> InjectionRates | None:
+def _extract_injection(text: str) -> InjectionRates:
     """The feed-in leg as the fixed card bills it, per quarter-hour.
 
     The fixed card applies the injection formula per quarter-hour ("Dans la
@@ -719,7 +719,7 @@ def _extract_injection(text: str) -> InjectionRates | None:
         text,
     )
     if not legacy:
-        return None
+        raise ExtractorError("Bolt: feed-in price not found")
     return _with_slot_formula(text, to_float(legacy.group(1)) / 100.0)
 
 
@@ -857,8 +857,9 @@ _PROMO_AMOUNT_RE = re.compile(
     rf"|(?P<amount>{_PROMO_FIGURE}){_PROMO_UNIT}(?P<cent>c?)€)",
     re.IGNORECASE | re.DOTALL,
 )
+# "une réduction sur l'injection de 1,0 c€/kWh" on a feed-in sheet of 2027.
 _PROMO_INJECTION_RE = re.compile(
-    r"injection\b.{0,80}?suppl[ée]mentaire\b.{0,120}?"
+    r"injection\b(?:.{0,80}?suppl[ée]mentaire\b.{0,120}?|\s+de\s+)"
     rf"({_PROMO_FIGURE}){_PROMO_UNIT}c€",
     re.IGNORECASE | re.DOTALL,
 )

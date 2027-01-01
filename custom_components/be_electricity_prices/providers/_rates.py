@@ -112,7 +112,7 @@ class Contract:
     # VNR's estimate for its month), the withdrawn
     # DATS 24 Groen Variabel, Engie's EPEXDAM cards, Luminus MaxxFlex,
     # SmartFlex and BasicFlex, OCTA+ Smart Variable / Flux / Eco Flux / Boost
-    # Flex / Eco Boost Flex / Basic Online, Eneco Flex and Flex One,
+    # Flex / Boost Flex Plus / Eco Boost Flex / Basic Online, Eneco Flex and Flex One,
     # TotalEnergies's five BELPEXM_RLP variable cards, and every Mega Flex plus
     # Off-peak Impact, whose cards name the settled month outright ("pour le
     # mois de <MONTH>"). Bolt's variable cards are the same on the delivery
@@ -212,10 +212,10 @@ class Contract:
     # customer the supplier already had, each time one is chosen: it then counts
     # from the month of the card (``signing_month.credited_from``).
     renewal_credit_from: date = date.max
-    # True when some of this product's cards print an earlier year's network
-    # table (``SupplierSnapshot.network_year``), so an entry on it reads its
-    # area's sheet to bill those months on.
-    earlier_network_cards: bool = False
+    # The regions where some of this product's cards print an earlier year's
+    # network table (``SupplierSnapshot.network_year``), so an entry on it
+    # there reads its area's sheet to bill those months on.
+    earlier_network_cards: frozenset[str] = frozenset()
 
     def signing_cards(self) -> tuple[date, date] | None:
         """The first and last month whose card gives a household that signed

@@ -37,9 +37,7 @@ from __future__ import annotations
 import logging
 from dataclasses import fields
 from datetime import date, datetime
-from typing import Any, override
-
-from homeassistant.helpers.storage import Store
+from typing import Any
 
 from .const import WELCOME_CREDIT_PRO_RATA
 from .providers._rates import (
@@ -62,53 +60,6 @@ from .providers.base import (
 from .snapshot_figures import _check_figures
 
 _LOGGER = logging.getLogger(__name__)
-
-
-class _MigratingStore(Store[dict[str, Any]]):
-    """Store subclass that drops blobs written under an older version.
-
-    Every field in the persisted snapshot is re-derivable from a fresh
-    extractor fetch, so wiping the cache on a major-version mismatch is
-    safe, and without a migrator HA's Store raises NotImplementedError out of
-    ``async_load``, which fails the entry's setup. Returning an empty dict
-    from ``_async_migrate_func`` makes ``async_load`` return ``{}`` and the
-    coordinator re-fetches on its first refresh. The held costs and the
-    Synergrid profiles use it too: both are rebuilt by the next refresh.
-    """
-
-    async def _async_migrate_func(
-        self,
-        old_major_version: int,
-        old_minor_version: int,  # HA signature.
-        old_data: dict[str, Any],  # dropped wholesale.
-    ) -> dict[str, Any]:
-        if old_major_version < self.version:
-            return {}
-        return old_data
-
-    # Whether the last async_save_checked failed to reach the disk.
-    _write_failed: bool
-
-    async def async_save_checked(self, data: dict[str, Any]) -> bool:
-        """``async_save``, saying whether the data was written.
-
-        HA's Store logs a failed write (a full or read-only disk, a value the
-        encoder refuses) and returns as if it had succeeded. A caller that
-        remembers what it wrote so it can skip an identical save would then
-        never try that write again.
-        """
-        self._write_failed = False
-        await self.async_save(data)
-        return not self._write_failed
-
-    @override
-    async def _async_write_data(self, data: dict[str, Any]) -> None:
-        try:
-            await super()._async_write_data(data)
-        except Exception:
-            self._write_failed = True
-            raise
-
 
 # Bump when a new field is added to the serialized snapshot so old caches
 # get invalidated and re-fetched on first load instead of silently lacking
@@ -569,7 +520,11 @@ class _MigratingStore(Store[dict[str, Any]]):
 # v106: Energy Knights' plain cards of October 2025 bill no green premium.
 # v107: AIEG's night rate of May 2026 at TotalEnergies, printed as the day rate.
 # v108: Ecofix Digi, charged by the month beside Motion's and Flexy's yearly fee.
-_SNAPSHOT_SCHEMA_VERSION = 108
+# v109: Bolt's Walloon and Brussels cards of 2027 name 2026's network table.
+# v110: Dots' cards of January 2027 no longer bill twice the certificate costs
+# their formula includes, and carry the green option again; Mega's professional
+# Flex ones carry their monthly formula.
+_SNAPSHOT_SCHEMA_VERSION = 110
 
 # The oldest stored schema a rejected blob may still be replayed from when no
 # fetch can ever replace it (see _SnapshotMixin._replay_stale_snapshot). v16 is
@@ -621,7 +576,7 @@ _INJECTION_DEFAULTS = {f.name: f.default for f in fields(InjectionRates)}
 # The same rule for the tax overlay, from v73.
 # And on the tax overlay, for the same reason: only a social tariff card the
 # law was not read for carries ``protected_excise_unread``, only a card
-# printing no federal levy ``federal_levies_unread``, and only a card whose
+# leaving a federal levy out ``federal_levies_unread``, and only a card whose
 # energy row carries the green energy cost ``renewables_in_energy``, so every
 # other row stays byte-identical to what an earlier version wrote.
 _TAXES_OPTIONAL_KEYS = (

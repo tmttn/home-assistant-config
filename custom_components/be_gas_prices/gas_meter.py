@@ -45,8 +45,8 @@ from functools import partial
 from itertools import pairwise
 from typing import Any, Literal
 
-from homeassistant.components.sensor import ATTR_STATE_CLASS, SensorStateClass
-from homeassistant.const import UnitOfEnergy, UnitOfVolume
+from homeassistant.components.sensor import SensorStateClass
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION, UnitOfEnergy, UnitOfVolume
 from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -61,18 +61,26 @@ MeterKind = Literal["volume", "energy"]
 # is cubic metres already: there is nothing to convert and nothing to misread.
 _ALREADY_CUBIC_METRES = frozenset({None, "m3"})
 
+# Where a sensor gives its state class. Home Assistant's own constant for it
+# warns since 2027.1 and goes in 2028.2, and the enum that replaces it is not
+# in the oldest release supported.
+_STATE_CLASS_ATTRIBUTE = "state_class"
+
 # The recorder compiles statistics of a sensor with any of these, and of
 # no other.
 _COMPILED = frozenset(c.value for c in SensorStateClass)
 
-# How long a coordinator tick waits for the energy manager singleton. A failed
-# first load of .storage/energy leaves it waiting forever, and one tick is the
-# most that should cost. The wait is all the timeout gives up: the load runs
-# in a task of its own, shared by every tick, because cancelling it would
-# leave the singleton waiting forever for every caller, the Energy dashboard
-# included.
+# How long a coordinator tick waits for the energy manager singleton. The wait
+# is all the timeout gives up: the load runs in a task of its own, shared by
+# every tick. Before Home Assistant 2026.7 a first load of .storage/energy
+# that failed or was cancelled leaves the singleton waiting forever for every
+# caller, the Energy dashboard included.
 _ENERGY_MANAGER_TIMEOUT_S = 10.0
 _ENERGY_MANAGER_LOAD: HassKey[asyncio.Task[Any]] = HassKey("be_gas_prices_energy_manager")
+# What the load gives when the energy component failed to load its settings,
+# and whether asking for them again can work.
+_NOT_LOADED = object()
+_LOADS_AGAIN = (MAJOR_VERSION, MINOR_VERSION) >= (2026, 7)
 
 # A change is one sum less another, and on a bucket that did not move it
 # can come out a float step off zero after imported or adjusted statistics
@@ -98,13 +106,16 @@ def meter_kind(unit: str | None) -> MeterKind | None:
 async def discover_energy_gas_meter(hass: HomeAssistant) -> tuple[str | None, int | None]:
     """The first gas source of the Energy dashboard, and how many it lists.
 
-    (None, 0) when none is configured or the energy component is not
-    available, (None, None) while the energy manager is still loading and
-    the count is not known. One meter is billed; the count lets the caller
-    say that the others are ignored.
+    (None, 0) when none is configured, the energy component is not
+    available or its settings failed to load or hold no list of sources,
+    (None, None) while the energy manager is still loading and the count is
+    not known. One meter is billed; the count lets the caller say that the
+    others are ignored.
     """
     load = hass.data.get(_ENERGY_MANAGER_LOAD)
-    if load is None:
+    if load is None or (_LOADS_AGAIN and load.done() and load.result() is _NOT_LOADED):
+        # A load that failed is made again: from Home Assistant 2027.1 a full
+        # disk is enough to fail it, and may have room by now.
         load = hass.data[_ENERGY_MANAGER_LOAD] = hass.async_create_background_task(
             _energy_manager(hass), "be_gas_prices energy manager"
         )
@@ -117,11 +128,23 @@ async def discover_energy_gas_meter(hass: HomeAssistant) -> tuple[str | None, in
     data = getattr(manager, "data", None)
     if not data:
         return None, 0
+    # From Home Assistant 2027.1 the list has another name, and each source
+    # says what it counts beside its type, which any meter shares.
+    sources = data.get("sources", data.get("energy_sources"))
+    if not isinstance(sources, list):
+        _LOGGER.warning(
+            "the Energy dashboard's settings could not be read, so its gas meter is "
+            "not used: choose the gas meter in the entry's settings"
+        )
+        return None, 0
     stats = [
         str(source["stat_energy_from"])
-        for source in data.get("energy_sources") or []
+        for source in sources
         if isinstance(source, dict)
-        and source.get("type") == "gas"
+        and (
+            source.get("type") == "gas"
+            or (source.get("resource") == "gas" and source.get("type") == "meter")
+        )
         and source.get("stat_energy_from")
     ]
     if not stats:
@@ -130,20 +153,32 @@ async def discover_energy_gas_meter(hass: HomeAssistant) -> tuple[str | None, in
 
 
 async def _energy_manager(hass: HomeAssistant) -> Any | None:
-    """The energy manager, or None when the energy component is not available
-    or failed to load it. The failure is logged here, where no caller may be
-    left to see it."""
+    """The energy manager, None when the energy component is not available,
+    or _NOT_LOADED when it failed to load it. The failure is logged here,
+    where no caller may be left to see it."""
     try:
         from homeassistant.components.energy import (  # type: ignore[attr-defined]
             async_get_manager,
         )
     except ImportError:
         return None
+    failure: BaseException
     try:
         return await async_get_manager(hass)
+    except asyncio.CancelledError as err:
+        # Another integration gave up on the load this one waits for too,
+        # unless it is this task that is cancelled, by a shutdown.
+        task = asyncio.current_task()
+        if task is None or task.cancelling():
+            raise
+        failure = err
     except Exception as err:  # whatever the energy component raised
-        _LOGGER.debug("energy manager unavailable: %s", err)
-        return None
+        failure = err
+    _LOGGER.warning(
+        "the Energy dashboard's settings, where the gas meter is looked up, could not be loaded: %r",
+        failure,
+    )
+    return _NOT_LOADED
 
 
 def recorder_loaded(hass: HomeAssistant) -> bool:
@@ -263,10 +298,10 @@ def carries_outages(hass: HomeAssistant, entity_id: str) -> bool:
 def _state_class(hass: HomeAssistant, entity_id: str) -> object:
     state = hass.states.get(entity_id)
     if state is not None:
-        return state.attributes.get(ATTR_STATE_CLASS)
+        return state.attributes.get(_STATE_CLASS_ATTRIBUTE)
     entry = er.async_get(hass).async_get(entity_id)
     capabilities = None if entry is None else entry.capabilities
-    return None if capabilities is None else capabilities.get(ATTR_STATE_CLASS)
+    return None if capabilities is None else capabilities.get(_STATE_CLASS_ATTRIBUTE)
 
 
 def compiled(hass: HomeAssistant, sid: str) -> bool:

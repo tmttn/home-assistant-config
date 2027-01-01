@@ -61,7 +61,13 @@ from .const import (
     DEFAULT_PERSONS,
     INTEGRATION_VERSION,
 )
-from .coordinator_store import _card_from_record, _cycle_from_record, _MeteredDays
+from .coordinator_store import (
+    _card_from_record,
+    _cycle_from_record,
+    _MeteredDays,
+    async_wait_for_writes,
+    async_write,
+)
 from .daily_rows import _admitted_changes
 from .meter_reads import (
     RecorderUnavailable,
@@ -171,6 +177,8 @@ class _YtdMixin:
     _recorder_ok: bool | None
     _resetting_meter: str | None
     _store: Store[dict[str, Any]]
+    _metered_store: Store[dict[str, Any]]
+    _card_store: Store[dict[str, Any]]
     _ytd: _YtdCycle
     _ytd_arbitrate: bool
     _ytd_card: tuple[WaterTariff, str | None] | None
@@ -240,8 +248,18 @@ class _YtdMixin:
         clamped.
         """
         if self._cycle_dirty:
-            self._cycle_dirty = False
-            await self._store.async_save(self._cycle_state())
+            await self._write_cycle()
+
+    async def async_finish_writes(self) -> None:
+        """Wait for the write a refresh may have under way, on unload."""
+        await async_wait_for_writes(self._store, self._metered_store, self._card_store)
+
+    async def _write_cycle(self) -> None:
+        """Write the cycle now. It stays to be written when that fails, and
+        when a meter event moves it on meanwhile."""
+        self._cycle_dirty = False
+        if not await async_write(self._store, self._cycle_state()):
+            self._cycle_dirty = True
 
     def _cycle_state(self) -> dict[str, Any]:
         return {
@@ -498,9 +516,8 @@ class _YtdMixin:
             recorder_has_statistic=recorder_has_statistic,
         )
         if self._cycle_dirty and self._owns_the_entry():
-            self._cycle_dirty = False
             folded = self._ytd
-            await self._store.async_save(self._cycle_state())
+            await self._write_cycle()
             if self._ytd != folded:
                 # That save yielded to the loop and a meter event handled
                 # while it ran moved the cycle on. Publish the cycle as it

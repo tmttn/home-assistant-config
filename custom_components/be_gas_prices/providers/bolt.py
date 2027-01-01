@@ -137,6 +137,8 @@ from ._pdf import (
     fetch_pdf_text_layout,
     fetch_text,
     head_freshness_key,
+    head_headers,
+    is_missing_card_error,
 )
 from ._rates import Contract, FixedRates, IndexedRates, TariffKind
 from ._validity import belgium_zone, card_or_none, day_card, end_of_month, month_card
@@ -166,6 +168,8 @@ _CDN_RE = re.compile(
     r"([a-z_]+)_res_ng_fr_(vlg|bru|wal)_(\d{8})\.pdf"
 )
 _CDN_REGIONS = {REGION_FLANDERS: "vlg", REGION_BRUSSELS: "bru", REGION_WALLONIA: "wal"}
+# The day from which a card is one region's alone.
+_PER_REGION_FROM = date(2027, 1, 1)
 # The last month files.boltenergie.be holds.
 _FILES_LAST_MONTH = date(2026, 12, 1)
 # Its variable versions and the first day each was in force, the newest first:
@@ -266,6 +270,29 @@ def _cdn_card(
     return None
 
 
+async def _region_card(
+    session: aiohttp.ClientSession, listing: str, contract: _ContractDef, region: str, by: date
+) -> tuple[str, date] | None:
+    """:func:`_cdn_card`, moved to ``region``'s own name where the listing
+    links another region's card alone and the CDN has one under it: Bolt's
+    own products are listed under Flanders only, and their January 2027
+    cards for the two others are on the CDN beside it. It answers 403 to a
+    name it does not hold."""
+    card = _cdn_card(listing, contract, region, by)
+    if card is None or card[1] < _PER_REGION_FROM:
+        return card
+    own = re.sub(r"(?<=_res_ng_fr_)[a-z]+(?=_)", _CDN_REGIONS[region], card[0])
+    if own == card[0]:
+        return card
+    try:
+        await head_headers(session, own)
+    except ExtractorError as err:
+        if str(err).startswith("HTTP 403 ") or is_missing_card_error(str(err)):
+            return card
+        raise
+    return own, card[1]
+
+
 async def _current_url(session: aiohttp.ClientSession, contract: _ContractDef, region: str) -> str:
     """The card the listing links for ``contract``: on the CDN the newest
     dated by today in Belgium, else the latest on files.boltenergie.be, for a
@@ -273,7 +300,7 @@ async def _current_url(session: aiohttp.ClientSession, contract: _ContractDef, r
     ("202603_2"). One linked ahead of its day is no card in force yet."""
     listing = await fetch_text(session, _LISTING_URL)
     today = dt_util.now(await belgium_zone("Bolt")).date()
-    if (cdn := _cdn_card(listing, contract, region, today)) is not None:
+    if (cdn := await _region_card(session, listing, contract, region, today)) is not None:
         return cdn[0]
     if linked := _files_links(listing, contract):
         return _card_url(contract, max(linked)[2])
@@ -375,7 +402,8 @@ async def _read_on(
     month = day.replace(day=1)
     urls: list[str] = []
     if month >= _FILES_LAST_MONTH:
-        cdn = _cdn_card(await fetch_text(session, _LISTING_URL), contract, region, day)
+        listing = await fetch_text(session, _LISTING_URL)
+        cdn = await _region_card(session, listing, contract, region, day)
         if cdn is not None and cdn[1].replace(day=1) == month:
             urls.append(cdn[0])
     if month <= _FILES_LAST_MONTH:
@@ -430,7 +458,8 @@ async def _cdn_in_force(
     its own can still come (January and October 2026's came on the 2nd).
     Bolt retitles it monthly (version 14 "Octobre 2026", then "Novembre"),
     so a month that is over is the card archive's."""
-    if (link := _cdn_card(await fetch_text(session, _LISTING_URL), contract, region, by)) is None:
+    listing = await fetch_text(session, _LISTING_URL)
+    if (link := await _region_card(session, listing, contract, region, by)) is None:
         return None
     titled = _card_month(await fetch_pdf_text(session, link[0], timeout=_PDF_TIMEOUT), contract)
     running = dt_util.now(await belgium_zone("Bolt")).date().replace(day=1)
@@ -478,7 +507,7 @@ def parse_snapshot(
     card_month = _card_month(text, contract)
     own = _card_region(text)
     if own is not None and own != region:
-        # The one linked where the listing has none for the region.
+        # The one linked where Bolt has none for the region.
         raise OtherRegionCardError(f"Bolt: the card is for {own}, not {region}")
     fixed = contract.kind == "fixed"
     energy: FixedRates | IndexedRates
@@ -490,7 +519,7 @@ def parse_snapshot(
         supplier="bolt",
         contract=contract_id,
         energy=energy,
-        dsos=_dsos(text, region),
+        dsos=_dsos(text, region, own),
         taxes=_taxes(text, region, own),
         source_url=source_url,
         publication_label=f"{card_month:%Y-%m}",
@@ -516,10 +545,9 @@ _HEADING_RE = re.compile(
 # The layout of January 2027's first card, for one region: "Carte tarifaire de
 # consommation / Bolt Variable Online / Flandres Gaz Résidentiel /
 # Caractéristiques / Mois de souscription : Janvier 2027". pypdf puts the
-# product and the region on one line. The other two regions are named as the
-# earlier cards head their levies; no card of theirs has been seen. The product
-# ends on a character that is no space and the spaces after it are taken whole,
-# so that a long run of them is read once rather than from each place in it.
+# product and the region on one line. The product ends on a character that is
+# no space and the spaces after it are taken whole, so that a long run of them
+# is read once rather than from each place in it.
 _REGION_HEADING_RE = re.compile(
     r"Carte tarifaire de consommation\s+(?P<product>\S(?:[^\n]{0,60}?\S)??)\s++"
     r"(?P<region>Flandres|Wallonie|Bruxelles)\s+Gaz\s+Résidentiel\s+Caractéristiques\s+"
@@ -554,8 +582,10 @@ def _card_month(text: str, contract: _ContractDef) -> date:
 
 
 # Per tier the proportional term then the fixed one, then transport and the
-# metering fee ("-" in Wallonia).
+# metering fee ("-" in Wallonia), whose column a Walloon card of January 2027
+# leaves out with its heading.
 _COLUMNS = (T1_PROP, T1_FIXED, T2_PROP, T2_FIXED, TRANSPORT, METERING)
+_METERING_HEADING = "Relevé de compteur"
 _LABELS: dict[str, dict[str, str]] = {
     REGION_FLANDERS: FLUVIUS_LABELS,
     REGION_WALLONIA: {**ORES_LABELS, "TECTEO RESA": DSO_RESA},
@@ -563,19 +593,22 @@ _LABELS: dict[str, dict[str, str]] = {
 }
 
 
-def _read_dsos(text: str, region: str) -> dict[str, DsoOverlay]:
+def _read_dsos(
+    text: str, region: str, columns: tuple[str, ...] = _COLUMNS
+) -> dict[str, DsoOverlay]:
     return read_dsos(
         text,
         _LABELS[region],
-        _COLUMNS,
+        columns,
         supplier="Bolt",
         after="Distribution et transport",
         before="Taxes et redevances",
     )
 
 
-def _dsos(text: str, region: str) -> dict[str, DsoOverlay]:
-    dsos = _read_dsos(text, region)
+def _dsos(text: str, region: str, own: str | None) -> dict[str, DsoOverlay]:
+    without = own == REGION_WALLONIA and _METERING_HEADING not in text
+    dsos = _read_dsos(text, region, _COLUMNS[:-1] if without else _COLUMNS)
     require_region(dsos, region, "Bolt")
     return dsos
 
@@ -643,12 +676,18 @@ _OSP_ROW_RE = re.compile(
 )
 
 
+# "Obligations de service publique", "public €/an" from January 2027, and the
+# heading of the text below the tables.
+_OSP_START_RE = re.compile(r"Obligations de service publi(?:que|c)\b")
+_OSP_END_RE = re.compile(r"Informations sur les (?:éléments|composantes)")
+
+
 def _osp(text: str) -> dict[str, float]:
-    start = text.find("Obligations de service publique")
-    if start < 0:
+    start = _OSP_START_RE.search(text)
+    if start is None:
         raise ExtractorError("Bolt: Brussels levy table not found")
-    end = text.find("Informations sur les éléments", start)
-    block = text[start:] if end < 0 else text[start:end]
+    end = _OSP_END_RE.search(text, start.end())
+    block = text[start.end() : None if end is None else end.start()]
     amounts = [to_float(value) for value in _OSP_ROW_RE.findall(block)]
     return osp_table(amounts, supplier="Bolt", rows=8)
 

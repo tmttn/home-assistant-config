@@ -79,8 +79,8 @@ from .energy_meters import memoise_meter_reads, meter_settings, noting_failed_re
 from .flow_contracts import (
     _ranking_candidates,
 )
+from .providers import feed_in_unstated, settlement_answer
 from .providers import get as get_extractor
-from .providers import settlement_answer
 from .providers._pdf import error_text, memoise_text_fetches
 from .providers._rates import DynamicRates, SpotMonthlyRates
 from .providers._resolve import prices_direct_debit
@@ -727,18 +727,23 @@ def _provisional(snapshot: Any, hh: Any) -> bool:
 
 
 def _feed_in_left_out(snapshot: Any, credit: float | None, hh: Any) -> bool:
-    """Whether a row's figure leaves out a feed-in credit its card grants.
+    """Whether a row's figure leaves out a feed-in credit its contract pays,
+    for a household that sells its export and measured some.
 
-    ``_compare_injection_credit`` answers None for a card that pays nothing
-    for feed-in, which is the true bill with that supplier, and for a
-    spot-indexed credit it could not price, which is not. Only the second is
-    a figure short of a credit, and only a household that sells its export
-    and measured some has one to be short of.
+    ``_compare_injection_credit`` answers None for a spot-indexed credit it
+    could not price, and for a card that prints no feed-in price. OCTA+'s and
+    Mega's print none since January 2027, the price being on a card of its own
+    that neither publishes, so such a row is no more the whole bill than the
+    first and ranks too high beside cards that are credited. A card that can be
+    paying none is (``feed_in_unstated``).
     """
     return (
         credit is None
         and _sells_export(hh)
-        and getattr(snapshot, "injection", None) is not None
+        and (
+            snapshot.injection is not None
+            or feed_in_unstated(snapshot.supplier, snapshot)
+        )
     )
 
 

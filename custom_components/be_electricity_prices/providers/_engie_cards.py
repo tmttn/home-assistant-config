@@ -240,9 +240,9 @@ def _extract_energy(
     prices = nums[:-1] if len(nums) >= 2 and row_unit is None else nums
     start = consumption.start()
     if _GREEN_OPTION_HEAD_RE.search(text, max(0, start - _HEADER_REACH), start):
-        # The pro Direct Online cards, and the pro Easy and Flow ones up to
-        # September 2025, head a green option column, "Option énergie
-        # verte(4)", before the renewables one. The household takes it or
+        # The pro Direct Online cards, and the pro Easy and Flow and the
+        # residential Direct ones up to September 2025, head a green option
+        # column, "Option énergie verte(4)", before the renewables one. The household takes it or
         # not, so the rates are read without it and resolve_green_option adds
         # it where the registry asks.
         prices = prices[:-1]
@@ -372,7 +372,7 @@ def _formula_fields(coefs: dict[str, tuple[float, float]]) -> dict[str, Any]:
 
 def _extract_injection(
     text: str, kind: TariffKind, *, professional: bool = False
-) -> InjectionRates | None:
+) -> InjectionRates:
     # The first "Injection(3)" row is the applicable rate (a second row is
     # the annual estimate, "Prix annuels estimés", the same formulas on the
     # VREG's estimated annual index). Its columns mirror the consumption row:
@@ -490,7 +490,7 @@ def _extract_injection(
             )
         )
     if current is None and factor is None and peak is None:
-        return None
+        raise ExtractorError("Engie: feed-in price not found")
     none2: tuple[float | None, float | None] = (None, None)
     peak_c, trans_c, off_c = slot_coefs if slot_coefs is not None else (none2,) * 3
     if register_coefs is not None:
